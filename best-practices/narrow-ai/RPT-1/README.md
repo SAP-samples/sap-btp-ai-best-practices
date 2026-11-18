@@ -4,6 +4,7 @@ This area showcases three ways to work with SAP's RPT-1 table-completion models 
 
 - [python](./python): native SAP AI SDK notebook for RPT-1 inference.
 - [python/rest](./python/rest): direct REST notebooks for the current models on SAP AI Core: SAP-RPT-1.5/1.6 (explanations, confidence intervals, deep context), SAP-RPT-TS time-series forecasting, and Playground-style decisions.
+- [python/hana](./python/hana): tabular RPT called from SAP HANA Cloud SQL with the built-in procedure `AI_TABULAR_PREDICTION`, including the remote source setup.
 - [Java](./Java): Java SDK example for inference-only RPT-1 predictions against an existing deployment.
 - [typescript](./typescript): TypeScript SDK example for inference-only RPT-1 predictions against an existing deployment.
 
@@ -22,4 +23,5 @@ The current Java SDK resolves the deployed model through `RptModel` and AI Core 
 
 - Choose [python](./python) for the native SAP AI SDK abstractions in Python.
 - Choose [python/rest](./python/rest) for features the SDKs do not model yet: SAP-RPT-1.5/1.6 explanations and `context_mode`, the `sap-rpt-ts` time-series model, and decisions.
+- Choose [python/hana](./python/hana) when the data is in SAP HANA Cloud and the predictions are needed in SQL (classification and regression).
 - Choose [Java](./Java) or [typescript](./typescript) if you want to use the official SAP AI SDK abstractions for RPT-1 inference.

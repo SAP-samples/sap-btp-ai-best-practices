@@ -1,0 +1,5 @@
+# Secrets: connection settings and SAP AI Core service keys
+.env
+*key*.json
+# Python caches
+__pycache__/
