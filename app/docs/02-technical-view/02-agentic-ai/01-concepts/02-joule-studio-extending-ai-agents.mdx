@@ -1,0 +1,221 @@
+---
+title: "Joule Studio: Extending AI Agents"
+description: "Best practices for extending SAP-delivered AI agents with Joule Studio without modifying the standard agent."
+hide_title: true
+---
+
+import Link from "@docusaurus/Link";
+import useBaseUrl from "@docusaurus/useBaseUrl";
+import PageContributors from "@site/src/components/PageContributors";
+import LoginWall from "@site/src/components/LoginWall";
+import Icon from "@site/src/components/Icon";
+import "@ui5/webcomponents-icons/dist/document-text.js";
+import "@ui5/webcomponents-icons/dist/learning-assistant.js";
+import "@ui5/webcomponents-icons/dist/education.js";
+
+<div className="hero-header">
+  <h1>Joule Studio: Extending AI Agents</h1>
+</div>
+
+<div className="section-with-background">
+  <div className="row">
+    <div className="col col--8">
+      <h2>Steps</h2>
+      <ol className="steps-list">
+        <li><Link to="#1-overview">Overview</Link></li>
+        <li><Link to="#2-btp-pre-requisites">Pre-requisites</Link></li>
+        <li><Link to="#3-key-choices-and-guidelines">Key Choices and Guidelines</Link></li>
+        <li><Link to="#4-implementation">Implementation</Link></li>
+      </ol>
+    </div>
+    <div className="col col--4">
+      <ul className="resource-links">
+        <li>
+          <a href="https://learning.sap.com/courses/introducing-joule-studio/understanding-sap-delivered-agent-extensions_f7823672-7abd-4449-bb3a-59b33190e74e" target="_blank" rel="noopener noreferrer">
+            <Icon name="education" />
+            <span>Learning Journey</span>
+          </a>
+        </li>
+        <li>
+          <a href="https://developers.sap.com/tutorials/joule-studio-agent-extension/" target="_blank" rel="noopener noreferrer">
+            <Icon name="learning-assistant" />
+            <span>Developer Center Tutorial</span>
+          </a>
+        </li>
+        <li>
+          <a href="https://help.sap.com/docs/joule-studio/joule-studio/agent-extensions" target="_blank" rel="noopener noreferrer">
+            <Icon name="document-text" />
+            <span>SAP Help Page</span>
+          </a>
+        </li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+This best practice explains how to extend an SAP-delivered agent in Joule Studio without modifying the standard agent. It covers choosing an extension point, defining the extension through Intent-Based Development, deploying it to the SAP-managed runtime, and validating the extended agent in Joule Work. For creating new agents, see the <Link to={useBaseUrl("/docs/technical-view/agentic-ai/concepts/joule-studio-ai-agents")}>Joule Studio: Creating AI Agents</Link> best practice.
+
+## <span className="step-number">1</span> <span className="step-title">Overview</span> {#1-overview}
+
+### Description
+
+Joule Studio enables organizations to extend SAP-delivered agents with business-specific instructions, additional tools, and logic that runs before or after agent execution. Extensions are separate artifacts (technically named "assets") within a Joule Studio Solution. The SAP-delivered agent's source code is not exposed to the extension developer and remains unchanged with an extension creation.
+
+<LoginWall placement="below" showPreview>
+
+Joule Studio uses Intent-Based Development (IBD) to turn the extension intent into requirements, a specification, and extension artifacts. Once deployed, the extension applies when users invoke the standard agent in Joule Work.
+
+Instruction extensions are generally available (GA). Tool and hook extensions are planned and are not yet GA (status as of November 2026). The extension points available depend on the selected agent.
+
+### Expected Outcome
+
+After following this best practice, developers will be able to:
+
+- Decide when to extend an SAP-delivered agent versus creating a new agent.
+
+- Select the extension point that fits the business requirement and is supported by the agent and environment.
+
+- Apply Intent-Based Development and keep the intent, PRD, specification, and extension artifacts consistent.
+
+- Test and manage the extension while preserving the standard agent's capabilities.
+
+### Benefits
+
+- **Reuse standard capabilities:** Start with SAP-delivered business process capabilities and build the additional behavior your organization needs.
+
+- **Clean-core extensions:** Add custom behavior without modifying the SAP-delivered agent's implementation.
+
+- **Business-specific behavior:** Apply company policies, output conventions, and scenario context to standard agents.
+
+- **Managed deployment and lifecycle:** Deploy through Joule Studio and manage deployment status, history, and monitoring in the SAP-managed environment.
+
+### Key Concepts
+
+- **SAP-delivered agent:** A standard agent provided by SAP for a business scenario, such as sourcing negotiation or accounts payable invoice processing.
+
+- **Agent extension:** A separate artifact that adds behavior at the extension points supported by the target agent.
+
+- **Solution and Asset:** A solution is the deployable unit containing the extension asset and any supporting assets required by the use case.
+
+- **Intent-Based Development (IBD):** SAP's structured workflow that turns a natural-language business intent into requirements, a technical specification, solution artifacts, testing, and deployment.
+
+- **Model Context Protocol (MCP):** The protocol through which tools are made available to agents. Tool extensions add MCP tools to the standard agent's capabilities, where supported.
+
+## <span className="step-number">2</span> <span className="step-title">BTP Pre-requisites</span> {#2-btp-pre-requisites}
+
+### Commercial
+
+Your organization has the following commercial entitlements in place:
+
+- You have a valid license for an SAP product that supports Joule integration in one of the supported regions.
+
+- You have purchased the AI Unit SKU (8019164) or Joule Base.
+
+- You have an active SAP BTP Enterprise Agreement (SAP BTPEA), Cloud Platform Enterprise Agreement (CPEA), or Pay-As-You-Go for SAP BTP contract.
+
+- You have subscribed to the Joule Studio SKU (8021813), linked to your BTPEA, CPEA, or Pay-As-You-Go contract.
+
+### Technical
+
+- Provision the core components, Joule Work, and Joule Studio through SAP for Me, and link them to an SAP Cloud Identity Services tenant.
+
+- Assign the required user groups in SAP Cloud Identity Services: `joule_end_user` and `JouleStudioDeveloper` to create extensions, and additionally `JouleStudioAdministrator` to deploy them. Users without the Administrator role can create extension solutions but cannot deploy them. See [Agent Extensions](https://help.sap.com/docs/joule-studio/joule-studio/agent-extensions) for the required roles.
+
+- Confirm that the SAP-delivered agent is available in the Agent Catalog and supports the required extension point.
+
+- Confirm access to the business systems used by the standard agent. For tool or hook extensions, confirm that the required MCP tools or workflows are enabled and authorized in the environment.
+
+Refer to the [help page](https://help.sap.com/docs/joule-studio/joule-studio/provision-joule-studio) for details on provisioning.
+
+### High-level reference architecture
+
+<a href={useBaseUrl("agentic-ai/joule-studio-extending-ai-agents/joule-studio-agent-extension-architecture.png")} target="_blank" rel="noopener noreferrer" title="Open the architecture diagram at full resolution">
+  <img src={useBaseUrl("agentic-ai/joule-studio-extending-ai-agents/joule-studio-agent-extension-architecture.png")} alt="Reference architecture for extending SAP-delivered agents with Joule Studio, Extensibility Hub, Managed Runtimes and Agent Gateway" width={1594} height={1028} style={{width: "100%", height: "auto"}} />
+</a>
+
+Source: [SAP Discovery Center — Extend Agents with Joule Studio](https://discovery-center.cloud.sap/missiondetail/6362/100350/)
+
+**Summary:** Developers create extensions in Joule Studio within Joule Work. SAP-delivered agents run in the Managed Runtimes and consume deployed extensions. At runtime, Joule Orchestrator routes the user's request to the agent through Agent Gateway. SAP Cloud Identity Services provides authentication and trust.
+
+**Reading the diagram for a Joule Studio agent extension:**
+
+1. **Build.** Select an SAP-delivered agent and describe the additional behavior using Intent-Based Development.
+
+2. **Deploy.** Deploy the extension through Joule Studio so the target agent can consume it.
+
+3. **Invoke.** Users continue to access the standard agent through Joule Work. The agent applies its supported, deployed extensions.
+
+## <span className="step-number">3</span> <span className="step-title">Key Choices and Guidelines</span> {#3-key-choices-and-guidelines}
+
+### Choose between extending an SAP-delivered agent and creating a new agent
+
+**Recommendation:** Extend a standard agent when it already supports the business process and the gap can be addressed through its available extension points. Examples include adding negotiation guidelines to a sourcing agent or a notification after invoice processing. Explore the SAP-delivered agents in the [Discovery Center](https://discovery-center.cloud.sap/ai-agents/).
+
+Create a new agent when there is no related SAP-delivered agent or the required business process is outside the standard agent's scope or cannot be implemented through its supported extension points.
+
+### Select the extension point based on the business requirement
+
+Review the selected agent's capabilities in the Agent Catalog before defining the extension requirements. Not every agent supports all extension types.
+
+| **Extension point** | **Use it for** | **Example** |
+| --- | --- | --- |
+| Instructions (GA) | Scenario context, business rules, guardrails, and output conventions | Apply company negotiation guidelines to a sourcing agent. |
+| Tools (planned) | Additional actions or business information through MCP | Add a tax-validation tool to an invoice agent. |
+| Pre-hooks (planned) | Deterministic logic before agent execution | Validate or enrich the input before the agent processes it. |
+| Post-hooks (planned) | Deterministic logic after agent execution | Notify the AP team when an invoice cannot be matched. |
+
+**Recommendation:** Use instructions when the requirement is about agent behavior or context. Use tools for additional system access and hooks for processing that must run before or after the agent. Tool and hook examples apply only where these capabilities are enabled.
+
+For productive implementations, this best practice currently applies to instruction extensions. Tool and hook examples describe planned or pre-release capabilities and should not be interpreted as generally available functionality.
+
+### Use Guided mode for productive extensions
+
+**Recommendation:** Use Guided mode so Joule Studio asks clarifying questions before building the extension. Name the standard agent, the additional behavior, the information it should use, and what a correct result looks like. Keep Quick Create for demos.
+
+### Establish landscape and lifecycle governance before development
+
+Develop and validate extensions in a non-production landscape. Test the requested behavior and confirm that existing agent scenarios still work. Review compatibility and repeat the relevant checks when SAP updates the standard agent.
+
+Only one extension is currently supported per standard agent. Extension sharing, transport, and dedicated agent-extension evals are roadmap items. Manage deployment history and status in Joule Studio, monitor the extended agent, and undeploy extensions that are no longer required.
+
+## <span className="step-number">4</span> <span className="step-title">Implementation</span> {#4-implementation}
+
+### Create a Solution in Joule Studio Web (Browser flow)
+
+In the browser flow, no local setup or coding agent is required. The example below extends the Sourcing Negotiation Agent with instructions for an executive summary of supplier bid analyses.
+
+1. **Start a new solution.** In Joule Studio, choose **Extension** in the *What do you want to create?* dialog.
+
+2. **Select the agent.** In *Create an Agent Extension*, open the Agent Catalog next to the Agent field. Search for the Sourcing Negotiation Agent, review its description and supported extension points, and choose **Select Agent**. Confirm support for instructions.
+
+3. **Select Guided and state the intent.** Enter a meaningful extension name, leave Quick Create disabled, and describe the required behavior. For example:
+
+   > Extend the standard Sourcing Negotiation Agent with instructions to provide an executive summary for supplier bid analyses. Include compliance and audit considerations, competitive positioning, and potential risks. Use the existing bid analysis information and present the summary in a clear, structured format. Preserve the agent's standard functionality. Do not add tools or workflows.
+
+4. **Answer the clarifying questions with specifics.** Define the intended users, the summary content, the relevant company policies, and the expected behavior when information is incomplete. Correct any assumptions that do not match the business requirement.
+
+5. **Review the PRD and specification.** Check the requested summary, acceptance criteria, and preservation of the standard bid analysis. Confirm that the proposed implementation uses an instruction extension.
+
+6. **Generate and inspect the solution.** Review the extension artifacts in the File Explorer and the generated instructions. Use **Edit** under *Instructions and Context* to refine them. Check that the solution does not include tools or workflows outside the agreed scope.
+
+7. **Deploy.** Switch from **Develop** to **Manage**, review the deployment status, and choose **Deploy** in the non-production landscape. Confirm that deployment completes successfully. If you do not have the Administrator role, hand the solution over to an administrator for deployment.
+
+8. **Test the deployed agent.** Invoke the Sourcing Negotiation Agent in Joule Work with an authorized user. Use representative bid analyses to check summary content, missing information, and adherence to the stated policies. Confirm that the original negotiation recommendations remain available. Use **Manage** to review deployment history, monitoring, and traces.
+
+Where tool and hook extensions are enabled, follow the same intent, review, testing, and deployment flow. For tools, review the MCP server's tool descriptions before adding it. For hooks, specify the trigger, required action, and failure behavior in the intent. The [AP Invoice Agent tutorial](https://developers.sap.com/tutorials/joule-studio-agent-extension/) illustrates adding a tax-validation MCP server and a post-hook workflow that creates an SAP Task Center task for an unmatched invoice. Its lab uses a pre-release environment.
+
+## Related Best Practices
+
+- <Link to={useBaseUrl("/docs/technical-view/agentic-ai/concepts/joule-studio-ai-agents")}>Joule Studio: Creating AI Agents</Link>
+
+<br />
+
+<div className="section-with-background gradient-violet-blue">
+
+## Contributors
+
+<PageContributors contributorIds={["karthik-thirunavukkarasan"]} />
+
+</div>
+
+</LoginWall>

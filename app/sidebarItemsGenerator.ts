@@ -5,6 +5,7 @@ const sidebarItemsGenerator: NonNullable<Options["sidebarItemsGenerator"]> = asy
   type Items = typeof generatedItems;
   const agenticPageOrder = [
     "technical-view/agentic-ai/concepts/agentic-ai-concepts-explained",
+    "technical-view/agentic-ai/concepts/joule-studio-extending-ai-agents",
     "technical-view/agentic-ai/concepts/joule-studio-ai-agents",
     "technical-view/agentic-ai/concepts/pro-code-ai-agents",
     "technical-view/agentic-ai/concepts/joule-agent-builder"
