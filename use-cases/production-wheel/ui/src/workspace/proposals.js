@@ -2,9 +2,12 @@
  * Plant-profile change proposals made by the Workspace Assistant.
  *
  * The assistant validates a change and emits a `profile_proposal` chat event; nothing
- * is saved until the user clicks Approve on the card rendered here. Approve posts the
- * typed change to `/api/plant-profiles/{id}/changes` with the revision the proposal was
- * made against, so a profile edited in the meantime is rejected instead of overwritten.
+ * is saved until the user clicks Approve on the card rendered here. A card carries one
+ * typed change (`change`) or several (`changes`, saved together as one revision).
+ * Approve posts them to `/api/plant-profiles/{id}/changes` with the revision the
+ * proposal was made against. The server applies a card that only adds new rules on top
+ * of a newer revision; any other card on a profile edited in the meantime is rejected
+ * instead of overwriting it.
  * The Settings constraint list reuses `ruleSummary` and `changeRequest` for removals.
  */
 import { el } from "./dom.js";
@@ -35,14 +38,35 @@ export function ruleSummary(rule) {
 }
 
 /**
- * Build the HTTP request that applies a change against an exact profile revision.
+ * Build the HTTP request that applies one change, or several as one revision.
  * @param {string} profileId Profile to change.
  * @param {number} revision Revision the change was proposed or reviewed against.
- * @param {object} change Typed ProfileChange ({action, constraint | constraint_id | settings | matrix_rows}).
- * @returns {{path: string, body: object}} POST path and JSON body.
+ * @param {object | object[]} change Typed ProfileChange ({action, constraint | constraint_id | settings | matrix_rows}),
+ *   or a list of them saved together (all or nothing).
+ * @returns {{path: string, body: object}} POST path and JSON body (`change` or `changes`).
  */
 export function changeRequest(profileId, revision, change) {
-  return { path: `/api/plant-profiles/${encodeURIComponent(profileId)}/changes`, body: { revision, change } };
+  const body = Array.isArray(change) ? { revision, changes: change } : { revision, change };
+  return { path: `/api/plant-profiles/${encodeURIComponent(profileId)}/changes`, body };
+}
+
+/**
+ * The typed changes a proposal carries, as a list.
+ * @param {object} proposal `profile_proposal` event with `change` or `changes`.
+ * @returns {object[]} One entry for a single-change card, several for a batch card.
+ */
+export function proposalChanges(proposal) {
+  if (Array.isArray(proposal.changes)) return proposal.changes;
+  return proposal.change ? [proposal.change] : [];
+}
+
+/**
+ * "action target" text for one change, used in history notes.
+ * @param {object} change Typed ProfileChange.
+ * @returns {string} For example "add_constraint TANK_500" or "update_settings settings".
+ */
+function changeTarget(change) {
+  return `${change.action} ${change.constraint?.constraint_id || change.constraint_id || "settings"}`;
 }
 
 /**
@@ -51,7 +75,22 @@ export function changeRequest(profileId, revision, change) {
  * @returns {{heading: string, lines: string[], details: object}} Card text and typed evidence.
  */
 export function describeProposal(proposal) {
-  const change = proposal.change || {};
+  const changes = proposalChanges(proposal);
+  if (changes.length > 1) {
+    // Batch card: one block of lines per change, numbered so the planner can
+    // match them to the rules they asked for.
+    const lines = [];
+    changes.forEach((change, index) => {
+      const part = describeProposal({ ...proposal, changes: undefined, change, matrix_summary: undefined });
+      lines.push(`${index + 1}. ${ACTION_LABELS[change.action] || "Profile change"}: ${part.lines[0] || ""}`, ...part.lines.slice(1));
+    });
+    return {
+      heading: `${changes.length} changes, saved together · ${proposal.profile_name} (revision ${proposal.profile_revision})`,
+      lines,
+      details: changes,
+    };
+  }
+  const change = changes[0] || {};
   const lines = [];
   if (change.constraint) {
     const rule = ruleSummary(change.constraint);
@@ -99,11 +138,10 @@ export function describeProposal(proposal) {
  * @returns {string} History note.
  */
 export function decisionNote(proposal, approved, revision) {
-  const change = proposal.change || {};
-  const target = change.constraint?.constraint_id || change.constraint_id || "settings";
+  const targets = proposalChanges(proposal).map(changeTarget).join(", ");
   return approved
-    ? `[Approved in UI] ${change.action} ${target} on profile ${proposal.profile_id}; saved as revision ${revision}.`
-    : `[Rejected in UI] ${change.action} ${target} on profile ${proposal.profile_id}; nothing was saved.`;
+    ? `[Approved in UI] ${targets} on profile ${proposal.profile_id}; saved as revision ${revision}.`
+    : `[Rejected in UI] ${targets} on profile ${proposal.profile_id}; nothing was saved.`;
 }
 
 /**
@@ -135,7 +173,10 @@ export function renderProposalCard(proposal, handlers) {
     try {
       if (approved) {
         const saved = await handlers.approve(proposal);
-        status.textContent = `Approved and saved as profile revision ${saved.revision}.`;
+        // A card that only adds rules may be applied on top of a newer revision.
+        const rebased = saved.applied_on_revision != null && saved.applied_on_revision !== proposal.profile_revision;
+        status.textContent = `Approved and saved as profile revision ${saved.revision}.`
+          + (rebased ? ` Added on top of revision ${saved.applied_on_revision}, which already had other approved changes.` : "");
       } else {
         await handlers.reject(proposal);
         status.textContent = "Rejected. Nothing was saved.";

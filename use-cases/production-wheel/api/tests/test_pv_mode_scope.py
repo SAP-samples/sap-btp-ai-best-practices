@@ -69,11 +69,11 @@ def test_validate_draft_returns_pv_mode_scope_and_warning():
     draft = service.create_draft(source["dataset_id"])
     validation = service.validate_draft(draft["draft_id"])
     assert validation["valid"], validation
-    assert [item["fini_plant_key"] for item in validation["pv_mode_scope"]["only_in_other_mode"]] == ["002/P"]
-    assert any("OPTIMIZED would include" in warning for warning in validation["warnings"])
-
-    optimized = service.update_draft(draft["draft_id"], draft["revision"], {"request": {"config": {"pv_mode": "OPTIMIZED"}}})
-    validation = service.validate_draft(optimized["draft_id"])
-    assert validation["valid"], validation
     assert validation["counts"]["modeled_fini_count"] == 2
     assert validation["pv_mode_scope"]["only_in_other_mode"] == []
+
+    fixed = service.update_draft(draft["draft_id"], draft["revision"], {"request": {"config": {"pv_mode": "FIXED"}}})
+    validation = service.validate_draft(fixed["draft_id"])
+    assert validation["valid"], validation
+    assert [item["fini_plant_key"] for item in validation["pv_mode_scope"]["only_in_other_mode"]] == ["002/P"]
+    assert any("OPTIMIZED would include" in warning for warning in validation["warnings"])

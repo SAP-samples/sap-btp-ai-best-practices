@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.workspace.dependencies import get_service
 from app.workspace.models import QuerySpec, RunSubmission, StrictModel
@@ -485,15 +485,31 @@ def update_plant_profile(profile_id: str, body: dict, service=Depends(get_servic
 
 
 class ProfileChangeRequest(StrictModel):
-    """A user-approved profile change bound to the revision it was proposed against."""
+    """User-approved profile change(s) bound to the revision they were proposed against.
+
+    Send either ``change`` (one ProfileChange) or ``changes`` (a list saved together
+    as one revision, all or nothing), never both.
+    """
     revision: int = Field(ge=1)
-    change: dict
+    change: dict | None = None
+    changes: list[dict] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def one_payload(self):
+        """Require exactly one of ``change`` and ``changes``."""
+        if (self.change is None) == (self.changes is None):
+            raise ValueError("send either change or changes")
+        return self
 
 
 @router.post("/plant-profiles/{profile_id}/changes")
 def apply_plant_profile_change(profile_id: str, body: ProfileChangeRequest, service=Depends(get_service)):
-    """Apply one approved constraint/settings change (assistant card or Settings list)."""
-    return call(service.apply_plant_profile_change, profile_id, body.revision, body.change)
+    """Apply approved constraint/settings changes (assistant card or Settings list).
+
+    One card may carry several changes; they are saved together as one revision.
+    """
+    changes = body.changes if body.changes is not None else [body.change]
+    return call(service.apply_plant_profile_changes, profile_id, body.revision, changes)
 
 
 class ProfileRemoval(StrictModel):

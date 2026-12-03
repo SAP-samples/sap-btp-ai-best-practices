@@ -3,8 +3,7 @@
 SAP settings generation (cycle stock lot size per DC, APO lot size in KG,
 recipe characters) needs reference data that the optimizer itself does not use.
 The customer's inputs workbook already carries it as Excel tables, produced
-upstream from SAP extractions; that upstream extraction is out of scope here
-and documented in ``docs/sap-data-integration-points.md``.
+upstream from SAP extractions; that upstream extraction is out of scope here.
 
 The tables are large (35k-63k rows), so they are streamed in read-only mode
 over the ranges reported by ``xlsx_table_catalog`` and filtered to the dataset
@@ -159,7 +158,7 @@ def _missing(table_name: str, view: str, reason: str) -> dict[str, Any]:
         "severity": "warning",
         "entity_key": table_name,
         "reason": f"{view}: {reason}",
-        "action": "SAP settings tabs that need this lookup stay blocked; see docs/sap-data-integration-points.md",
+        "action": "SAP settings tabs that need this lookup stay blocked",
     }
 
 

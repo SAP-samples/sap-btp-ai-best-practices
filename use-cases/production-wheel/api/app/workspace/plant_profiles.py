@@ -24,7 +24,7 @@ class PlantSettings(StrictModel):
     runner_basis: Literal['reference', 'candidate_pv'] = 'reference'
     # Single RoC or runner multiples per subgroup; also read by SAP settings of runs from this profile.
     cycle_stock_policy: CycleStockPolicy = Field(default_factory=CycleStockPolicy)
-    matrix_mode: Literal['FLEXIBLE', 'HARD', 'DIAGNOSTIC', 'OFF'] = 'FLEXIBLE'
+    matrix_mode: Literal['FLEXIBLE', 'HARD', 'DIAGNOSTIC', 'OFF'] = 'DIAGNOSTIC'
     # How FINI package volumes find their matrix row (production_wheel.volume_classes):
     # 'exact' = the matrix lists every package volume; 'nearest_class' = the matrix
     # lists reference volumes (stops) plus optional '<n' / '>n' classes and each
@@ -206,6 +206,79 @@ def apply_profile_change(profile, change):
             matrix_rows = [row.model_dump() for row in change.matrix_rows]
     return ProfileInput.model_validate({'name': profile['name'], 'plant': profile['plant'],
         'settings': settings, 'rules': rules, 'matrix_rows': matrix_rows}).model_dump(mode='json')
+
+
+# Largest number of changes one approval card may carry (a plant rarely has more
+# related rules at once, and every change is re-validated on approval).
+MAX_BATCH_CHANGES = 20
+
+
+def change_label(change):
+    """Short "action target" text naming one change in error messages and notes.
+
+    Args:
+        change: ProfileChange or its dict form.
+
+    Returns:
+        For example ``"add_constraint TANK_500"`` or ``"update_settings"``.
+    """
+    change = ProfileChange.model_validate(change)
+    target = change.constraint.constraint_id if change.constraint is not None else change.constraint_id
+    return f'{change.action} {target}' if target else change.action
+
+
+def apply_profile_changes(profile, changes):
+    """Return the validated profile payload after applying several changes in order.
+
+    Each change sees the result of the ones before it, so a batch can add several
+    rules, or add one rule and remove another, in one reviewed step. The whole batch
+    fails when any change fails; the error names the failing change.
+
+    Args:
+        profile: Stored profile dict including name, plant, rules, settings and matrix_rows.
+        changes: Non-empty list of ProfileChange objects or dicts (at most MAX_BATCH_CHANGES).
+
+    Returns:
+        JSON-ready dict with name, plant, settings, rules and matrix_rows, as
+        ``apply_profile_change`` returns for one change.
+
+    Raises:
+        ValueError: an empty or too long batch, or the first change that does not apply.
+    """
+    changes = list(changes or [])
+    if not 1 <= len(changes) <= MAX_BATCH_CHANGES:
+        raise ValueError(f'a batch needs between 1 and {MAX_BATCH_CHANGES} changes')
+    value = profile
+    for position, change in enumerate(changes, start=1):
+        try:
+            # The previous result carries every key apply_profile_change reads.
+            value = apply_profile_change(value, change)
+        except ValueError as exc:
+            if len(changes) == 1:
+                raise
+            try:
+                label = change_label(change)
+            except ValueError:
+                label = 'invalid change'
+            raise ValueError(f'change {position} of {len(changes)} ({label}): {exc}') from exc
+    return value
+
+
+def only_adds_constraints(changes):
+    """Whether every change adds a new constraint (and none edits or removes anything).
+
+    Adding a rule with a new identifier cannot overwrite what another approval
+    saved in the meantime, so such changes may be applied on top of a newer
+    profile revision. If a rule with the same identifier was added in between,
+    applying fails with "already exists" instead of overwriting it.
+
+    Args:
+        changes: List of ProfileChange objects or dicts.
+
+    Returns:
+        True when the list is non-empty and every action is ``add_constraint``.
+    """
+    return bool(changes) and all(ProfileChange.model_validate(c).action == 'add_constraint' for c in changes)
 
 
 # Profile values that only seed a new draft. A scenario may change them; the change is
@@ -410,16 +483,41 @@ class PlantProfileService:
         return {**updated, 'matrix_rows': rows}
 
     def apply_plant_profile_change(self, profile_id, revision, change):
-        """Apply one user-approved ProfileChange against the exact current revision."""
+        """Apply one user-approved ProfileChange; see ``apply_plant_profile_changes``."""
+        return self.apply_plant_profile_changes(profile_id, revision, [change])
+
+    def apply_plant_profile_changes(self, profile_id, revision, changes):
+        """Apply user-approved ProfileChanges together as one new profile revision.
+
+        Args:
+            profile_id: Profile to change.
+            revision: Revision the changes were proposed or reviewed against.
+            changes: Non-empty list of ProfileChange dicts, applied in order.
+
+        Returns:
+            The saved profile (one revision higher than the current one) with
+            ``matrix_rows`` and ``applied_on_revision``, the revision the changes
+            were applied to (equal to ``revision`` unless they were rebased).
+
+        Raises:
+            ValueError: "stale profile revision ..." when the profile changed since
+                ``revision`` and a change edits, removes or reconfigures something;
+                otherwise any validation error of ``apply_profile_changes``.
+
+        A batch that only adds new constraints is applied on top of the current
+        revision even when it was proposed against an older one: it cannot
+        overwrite anything saved in between (see ``only_adds_constraints``).
+        All changes are saved, or none.
+        """
         with self.repo.transaction():
             current = self.get_plant_profile(profile_id)
-            if revision != current['revision']:
+            if revision != current['revision'] and not (revision < current['revision'] and only_adds_constraints(changes)):
                 raise ValueError('stale profile revision; the profile changed since this proposal')
-            value = apply_profile_change(current, change)
+            value = apply_profile_changes(current, changes)
             rows = value.pop('matrix_rows')
-            updated = self.repo.cas('profiles', profile_id, revision, value)
+            updated = self.repo.cas('profiles', profile_id, current['revision'], value)
             self.repo.replace_tables(profile_id, {'plant_profile_matrix': rows})
-        return {**updated, 'matrix_rows': rows}
+        return {**updated, 'matrix_rows': rows, 'applied_on_revision': current['revision']}
 
     def remove_plant_profile(self, profile_id, revision, confirmed):
         """Soft-delete an explicitly confirmed revision, leaving frozen runs intact."""

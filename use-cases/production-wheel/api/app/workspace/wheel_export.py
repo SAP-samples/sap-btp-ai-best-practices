@@ -233,6 +233,321 @@ def write_sheet(book, name: str, headers: list[str], rows: list[dict]) -> None:
     sheet.auto_filter.ref = sheet.dimensions
 
 
+def _days_per_week(config: dict) -> float:
+    """Return demand days per productive week from run config (default 5.0)."""
+    demand_days = float(config.get("demand_days") or 250.0)
+    productive_weeks = float(config.get("productive_weeks") or 50.0)
+    return demand_days / productive_weeks if productive_weeks > 0 else 5.0
+
+
+def _pv_kg_lookup(service, dataset_id: str) -> dict[tuple[str, str, str], float]:
+    """Return unambiguous positive nominal PV lot mass in kg keyed by (plant, sefi, pv_id)."""
+    try:
+        rows = service.repo.rows(dataset_id, "production_version_masses")
+    except Exception:
+        return {}
+    raw: dict[tuple[str, str, str], set[float]] = {}
+    for row in rows:
+        plant = str(row.get("plant") or "").strip()
+        sefi = str(row.get("sefi") or "").strip()
+        if (not plant or not sefi) and row.get("sefi_plant_key"):
+            key_sefi, _, key_plant = str(row["sefi_plant_key"]).partition("/")
+            sefi = sefi or key_sefi.strip()
+            plant = plant or key_plant.strip()
+        pv_id = str(row.get("production_version") or "").strip()
+        kg = row.get("lot_size_kg")
+        if plant and sefi and pv_id and kg not in (None, ""):
+            val = float(kg)
+            if val > 0:
+                raw.setdefault((plant, sefi, pv_id), set()).add(val)
+    return {key: next(iter(vals)) for key, vals in raw.items() if len(vals) == 1}
+
+
+def _deduplicated_groups_from_members(members: list[dict]) -> list[dict]:
+    """Fallback group rows derived from members when persisted group rows are absent."""
+    grouped: dict[tuple[str, str, str], list[dict]] = {}
+    for member in members:
+        subgroup = member.get("proposed_subgroup")
+        if not subgroup:
+            continue
+        key = (str(member.get("plant") or ""), str(member.get("sefi") or ""), str(subgroup))
+        grouped.setdefault(key, []).append(member)
+    rows = []
+    for (plant, sefi, subgroup), items in sorted(grouped.items()):
+        first = items[0]
+        rows.append(
+            {
+                "plant": plant,
+                "sefi": sefi,
+                "proposed_subgroup": subgroup,
+                "proposed_subgroup_code": first.get("proposed_subgroup_code") or subgroup,
+                "selected_pv": first.get("selected_pv"),
+                "nominal_lot_litres": first.get("nominal_lot_litres"),
+                "effective_batch_litres": first.get("effective_batch_litres"),
+                "group_size": len(items),
+                "members": "|".join(str(m.get("material") or "") for m in items),
+                "group_demand_litres": first.get("group_demand_litres"),
+                "wheel_roc_days": first.get("wheel_roc_days"),
+                "frequency_per_week": first.get("frequency_per_week"),
+                "active_coverage_basis": first.get("active_coverage_basis"),
+                "coverage_days": first.get("coverage_days"),
+                "j_ch_contribution": first.get("j_ch_contribution"),
+                "cycle_stock_strategy": first.get("cycle_stock_strategy") or "single",
+                "selected_line": first.get("selected_line"),
+                "common_lines": first.get("common_lines"),
+            }
+        )
+    return rows
+
+
+GROUPS_COLUMNS = [
+    "Plant",
+    "SEFI",
+    "Subgroup",
+    "Proposal group ID",
+    "Selected PV",
+    "SEFI litres lot size of selected PV",
+    "SEFI kg lot size of selected PV",
+    "Effective batch litres",
+    "FINIs in group",
+    "Members",
+    "Group demand (L)",
+    "Wheel RoC (days)",
+    "Batches per week",
+    "Batches per day",
+    "Number of batches",
+    "Coverage basis",
+    "Group coverage days",
+    "Changeover contribution",
+    "Cycle stock strategy",
+    "Selected filling line",
+    "Common eligible lines",
+]
+
+
+def group_rows(
+    groups: list[dict], members: list[dict], config: dict, pv_kg: dict[tuple[str, str, str], float]
+) -> list[dict]:
+    """Build one export row per unique production group, safe for summing batch frequencies."""
+    dpw = _days_per_week(config)
+    productive_weeks = float(config.get("productive_weeks") or 50.0)
+    code_by_group: dict[tuple[str, str, str], str] = {}
+    group_id_by_group: dict[tuple[str, str, str], str] = {}
+    for member in members:
+        subgroup = member.get("proposed_subgroup")
+        if not subgroup:
+            continue
+        key = (str(member.get("plant") or ""), str(member.get("sefi") or ""), str(subgroup))
+        if member.get("proposed_subgroup_code"):
+            code_by_group.setdefault(key, str(member["proposed_subgroup_code"]))
+        if member.get("group_id"):
+            group_id_by_group.setdefault(key, str(member["group_id"]))
+    source = groups if groups else _deduplicated_groups_from_members(members)
+    output = []
+    for group in sorted(
+        source,
+        key=lambda row: (
+            str(row.get("plant") or ""),
+            str(row.get("sefi") or ""),
+            str(row.get("proposed_subgroup") or ""),
+        ),
+    ):
+        plant = str(group.get("plant") or "")
+        sefi = str(group.get("sefi") or "")
+        subgroup = str(group.get("proposed_subgroup") or "")
+        key = (plant, sefi, subgroup)
+        pv = str(group.get("selected_pv") or "")
+        freq = group.get("frequency_per_week")
+        freq_val = float(freq) if freq not in (None, "") else None
+        roc = group.get("wheel_roc_days")
+        roc_val = float(roc) if roc not in (None, "") else None
+        batches_day = (
+            1.0 / roc_val
+            if roc_val and roc_val > 0
+            else (freq_val / dpw if freq_val is not None and dpw > 0 else None)
+        )
+        output.append(
+            {
+                "Plant": plant,
+                "SEFI": sefi,
+                "Subgroup": code_by_group.get(key) or group.get("proposed_subgroup_code") or subgroup,
+                "Proposal group ID": group.get("group_id") or group_id_by_group.get(key) or subgroup,
+                "Selected PV": pv or None,
+                "SEFI litres lot size of selected PV": group.get("nominal_lot_litres"),
+                "SEFI kg lot size of selected PV": pv_kg.get((plant, sefi, pv)),
+                "Effective batch litres": group.get("effective_batch_litres"),
+                "FINIs in group": group.get("group_size"),
+                "Members": group.get("members"),
+                "Group demand (L)": group.get("group_demand_litres"),
+                "Wheel RoC (days)": group.get("wheel_roc_days"),
+                "Batches per week": freq_val,
+                "Batches per day": batches_day,
+                "Number of batches": freq_val * productive_weeks if freq_val is not None else None,
+                "Coverage basis": group.get("active_coverage_basis"),
+                "Group coverage days": group.get("coverage_days"),
+                "Changeover contribution": group.get("j_ch_contribution"),
+                "Cycle stock strategy": group.get("cycle_stock_strategy"),
+                "Selected filling line": group.get("selected_line"),
+                "Common eligible lines": group.get("common_lines"),
+            }
+        )
+    return output
+
+
+CONSTRAINT_SUMMARY_COLUMNS = [
+    "Constraint ID",
+    "Description",
+    "Scope",
+    "Lower bound",
+    "Upper bound",
+    "Achieved value (unique groups)",
+    "Status",
+    "Notes",
+]
+
+
+def constraint_summary_rows(
+    groups: list[dict], members: list[dict], config: dict, pv_kg: dict[tuple[str, str, str], float]
+) -> list[dict]:
+    """Evaluate active SelectionBound rules across unique groups for the exported point."""
+    from production_wheel.business_rules import evaluate, in_scope, number
+    from production_wheel.rule_models import SelectionBound
+
+    raw_rules = config.get("business_rules") or []
+    bounds = []
+    for raw in raw_rules:
+        if isinstance(raw, dict) and raw.get("kind") == "selection_bound":
+            try:
+                bounds.append(SelectionBound.model_validate(raw))
+            except Exception:
+                continue
+    if not bounds:
+        return []
+    dpw = _days_per_week(config)
+    members_by_group: dict[tuple[str, str, str], list[dict]] = {}
+    for member in members:
+        subgroup = member.get("proposed_subgroup")
+        if not subgroup:
+            continue
+        key = (str(member.get("plant") or ""), str(member.get("sefi") or ""), str(subgroup))
+        members_by_group.setdefault(key, []).append(member)
+    source = groups if groups else _deduplicated_groups_from_members(members)
+    group_facts = []
+    for group in source:
+        plant = str(group.get("plant") or "")
+        sefi = str(group.get("sefi") or "")
+        subgroup = str(group.get("proposed_subgroup") or "")
+        pv = str(group.get("selected_pv") or "")
+        lot = group.get("nominal_lot_litres")
+        eff = group.get("effective_batch_litres")
+        demand = group.get("group_demand_litres")
+        freq = group.get("frequency_per_week")
+        roc = group.get("wheel_roc_days")
+        freq_val = float(freq) if freq not in (None, "") else None
+        roc_val = float(roc) if roc not in (None, "") else None
+        batches_day = (
+            1.0 / roc_val
+            if roc_val and roc_val > 0
+            else (freq_val / dpw if freq_val is not None and dpw > 0 else None)
+        )
+        common_raw = group.get("common_lines") or ""
+        common = [line for line in str(common_raw).split("|") if line]
+        pck_raw = group.get("pck_codes") or ""
+        pcks = [code for code in str(pck_raw).split("|") if code]
+        member_records = []
+        for m in members_by_group.get((plant, sefi, subgroup), []):
+            member_records.append(
+                {
+                    "fini_id": str(m.get("material") or ""),
+                    "volume": float(m["package_volume"]) if m.get("package_volume") not in (None, "") else None,
+                    "pck": m.get("pck_code") or None,
+                    "demand_litres": float(m["forecast_litres_12m"]) if m.get("forecast_litres_12m") not in (None, "") else None,
+                    "runner": m.get("runner_class") or None,
+                    "runner_multiple": int(m["runner_multiple"]) if m.get("runner_multiple") not in (None, "") else 1,
+                    "sefi_ratio": None,
+                    "reference_coverage_days": None,
+                    "xyz_x_dc_count": None,
+                    "xyz_y_dc_count": None,
+                    "xyz_z_dc_count": None,
+                    "primary_dc_count": None,
+                    "secondary_dc_count": None,
+                    "sales_scenario": None,
+                    "sales_network_scenario": None,
+                }
+            )
+        group_facts.append(
+            (
+                (plant, sefi),
+                {
+                    "group": {
+                        "size": int(group.get("group_size") or len(member_records)),
+                        "common_lines": common,
+                        "selected_line": group.get("selected_line"),
+                        "pv_id": pv or None,
+                        "pv_lot_litres": float(lot) if lot not in (None, "") else None,
+                        "pv_lot_kg": pv_kg.get((plant, sefi, pv)),
+                        "batch_litres": float(eff) if eff not in (None, "") else None,
+                        "batch_count": (
+                            float(demand) / float(eff)
+                            if demand not in (None, "") and eff not in (None, "") and float(eff) > 0
+                            else None
+                        ),
+                        "demand_litres": float(demand) if demand not in (None, "") else None,
+                        "coverage_days": float(group["coverage_days"]) if group.get("coverage_days") not in (None, "") else None,
+                        "wheel_roc_days": int(roc_val) if roc_val is not None else None,
+                        "batches_per_week": freq_val,
+                        "batches_per_day": batches_day,
+                        "j_ch": float(group["j_ch_contribution"]) if group.get("j_ch_contribution") not in (None, "") else None,
+                        "cycle_stock_strategy": group.get("cycle_stock_strategy") or "single",
+                        "equal_pck": bool(group.get("equal_pck_diagnostic")) if group.get("equal_pck_diagnostic") is not None else len(set(pcks)) == 1,
+                    },
+                    "members": member_records,
+                },
+            )
+        )
+    rows = []
+    for rule in bounds:
+        scope_label = (
+            f"{rule.scope.plant} / SEFI {rule.scope.sefi}"
+            if rule.scope.plant and rule.scope.sefi
+            else rule.scope.plant or (f"SEFI {rule.scope.sefi}" if rule.scope.sefi else "All plants")
+        )
+        try:
+            total = 0.0
+            for block_key, data in group_facts:
+                if in_scope(block_key, rule.scope):
+                    total += number(evaluate(rule.measure, data))
+            within = (rule.lower is None or total >= rule.lower - 1e-7) and (
+                rule.upper is None or total <= rule.upper + 1e-7
+            )
+            rows.append(
+                {
+                    "Constraint ID": rule.constraint_id,
+                    "Description": rule.description or rule.source_text or "",
+                    "Scope": scope_label,
+                    "Lower bound": rule.lower,
+                    "Upper bound": rule.upper,
+                    "Achieved value (unique groups)": total,
+                    "Status": "Within bounds" if within else "Exceeded",
+                    "Notes": "Evaluated across unique production groups (never summed over repeated FINI rows).",
+                }
+            )
+        except ValueError as exc:
+            rows.append(
+                {
+                    "Constraint ID": rule.constraint_id,
+                    "Description": rule.description or rule.source_text or "",
+                    "Scope": scope_label,
+                    "Lower bound": rule.lower,
+                    "Upper bound": rule.upper,
+                    "Achieved value (unique groups)": None,
+                    "Status": "Not evaluated",
+                    "Notes": f"Could not evaluate from persisted group summary: {exc}",
+                }
+            )
+    return rows
+
+
 def export_wheel(service, run_id: str, point_index: int) -> bytes:
     """Return an XLSX for a completed run's explicit point, preserving source layout."""
     result = service.results(run_id)
@@ -241,6 +556,9 @@ def export_wheel(service, run_id: str, point_index: int) -> bytes:
     members = service.repo.rows(run_id, "members", {"point_index": point_index})
     if not members:
         raise ValueError("No persisted members for this point")
+    groups = service.repo.rows(run_id, "groups", {"point_index": point_index})
+    config = result["run"].get("request", {}).get("config", {})
+    pv_kg = _pv_kg_lookup(service, result["run"]["dataset_id"])
     headers, originals = source_layout(service, result["run"]["dataset_id"])
     columns = list(
         dict.fromkeys(
@@ -253,14 +571,31 @@ def export_wheel(service, run_id: str, point_index: int) -> bytes:
             ]
         )
     )
-    rows = wheel_rows(
-        headers, originals, members, result["run"].get("request", {}).get("config", {})
-    )
+    rows = wheel_rows(headers, originals, members, config)
+    group_sheet_rows = group_rows(groups, members, config, pv_kg)
+    constraint_rows = constraint_summary_rows(groups, members, config, pv_kg)
     book = Workbook()
     book.remove(book.active)
     write_sheet(book, "Production wheel", columns, rows)
+    write_sheet(book, "Groups", GROUPS_COLUMNS, group_sheet_rows)
+    if constraint_rows:
+        write_sheet(book, "Plant constraints", CONSTRAINT_SUMMARY_COLUMNS, constraint_rows)
     notes = [
         {"Field": "Run / point", "Meaning": f"{run_id} / {point_index}"},
+        {
+            "Field": "Groups sheet",
+            "Meaning": "One row per unique production group. Sum Batches per week, Batches per day, Number of batches and Changeover contribution on this sheet—never on the FINI-level Production wheel sheet, where subgroup values repeat on every member row.",
+        },
+        *(
+            [
+                {
+                    "Field": "Plant constraints sheet",
+                    "Meaning": "Shows each plant-wide selection bound (e.g. tank or zone batch caps) with its configured limit and the achieved total evaluated across unique production groups.",
+                }
+            ]
+            if constraint_rows
+            else []
+        ),
         {
             "Field": "Source columns",
             "Meaning": "Original headers and source row order. Unchanged source columns retain uploaded cached values; original formulas, macros and pivot tables are not copied.",
@@ -270,8 +605,8 @@ def export_wheel(service, run_id: str, point_index: int) -> bytes:
             "Meaning": "Subgroup, selected PV, subgroup forecast share, selected-PV coverage, batch frequency/count, subgroup allocation and pallets are replaced by selected-point values. Unassigned FINIs have blank proposal fields.",
         },
         {
-            "Field": "RoC selected PV",
-            "Meaning": "Wheel RoC of the subgroup in whole days: the batch coverage rounded like the workbook (Excel ROUND, at least 1 day). Batches per week = days per week / this RoC. Pallets do not change it. Group coverage days separately uses the selected coverage basis.",
+            "Field": "RoC selected PV / Batches per week",
+            "Meaning": "Wheel RoC of the subgroup in whole days: the batch coverage rounded like the workbook (Excel ROUND, at least 1 day). Batches per week = days per week / this RoC. Pallets do not change it. On the Production wheel sheet, Batches per week and Number of batches repeat for every FINI of the subgroup and must NOT be summed across rows; sum them on the Groups sheet instead.",
         },
         {
             "Field": MANUAL_ROC,

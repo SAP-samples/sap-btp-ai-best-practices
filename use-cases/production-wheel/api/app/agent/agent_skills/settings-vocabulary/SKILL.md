@@ -68,10 +68,10 @@ other values, and profile-fixed settings cannot be overridden by the draft
 | "N solutions", "N points", "N options on the curve", "trace N trade-offs" | `frontier_points` | Solutions requested on the trade-off curve | 2-100, default 30. A request, not a guarantee: duplicates are dropped. |
 | "at least N solutions", "make sure I get N points", "minimum N options" | `min_frontier_points` | Minimum solutions kept on the curve | 2-100, default 30 (clamped to `frontier_points`). Extra solves fill the widest gaps, keeping the low-Changeover bias. Assume the default (30 or more, biased to low Changeover) when the user does not mention it. Fewer survive only when the curve has fewer distinct trade-offs; the run then reports a shortfall. |
 | "try N ways to split each SEFI", "explore N partitions per block", "more alternatives per SEFI" | `block_options_per_block` | Candidate splits per SEFI block | 2-100, default 5. Complete alternative groupings of one block, not individual groups. |
-| "N minutes per SEFI", "solver time per block", "think longer on each SEFI" | `per_block_total_seconds` | Solver time per SEFI block | Seconds, > 0, default 120. Convert minutes to seconds. Shared by all solves of that block. |
+| "N minutes per SEFI", "solver time per block", "think longer on each SEFI" | `per_block_total_seconds` | Solver time per SEFI block | Seconds, > 0, default 120. Convert minutes to seconds. Shared by all solves of that block. Per SEFI, not the run's total; it does not lengthen the plant-wide search of plant-wide rules (use `wall_time_seconds`). |
 | "run N at once", "parallel", "N workers", "use more CPU" | `block_workers` | SEFI blocks solved in parallel | 1-16, default 2. More workers use more CPU and memory. |
 | "focus on low changeover", "more points near few switches", "spread evenly" | `global_epsilon_exponent` | Changeover focus of the curve | 1-10, default 2. 1 spreads points evenly; higher packs more points near the lowest-Changeover end. |
-| "stop after N hours", "overall time limit", "deadline" | `wall_time_seconds` | Overall run time limit | 10-172800 s, default 3600. The whole job stops at this limit. |
+| "stop after N hours", "overall time limit", "deadline" | `wall_time_seconds` | Overall run time limit | 10-172800 s, default 3600. The whole job stops at this limit. With plant-wide rules (selection bounds, preferred line) on a full plant use 7200 (about 2 hours on Cloud Foundry). |
 
 ### Scope and population (`request.scope`)
 
@@ -137,6 +137,7 @@ other values, and profile-fixed settings cannot be overridden by the draft
 | "when produced on line 6", "assigned to line" | `group.selected_line` | Assigned filling line |
 | "production version", "PV" | `group.pv_id` | Chosen PV |
 | "batch size", "SEFI batch size", "disperser size", "selected PV lot" | `group.pv_lot_litres` | SEFI batch size (PV lot, litres) |
+| "batch size in kg", "PV weight", "lot size kg", "disperser capacity in kg" | `group.pv_lot_kg` | SEFI batch size (PV lot, kg, from `production_version_masses`) |
 | "usable batch", "effective batch" | `group.batch_litres` | Effective batch size (PV lot x usable-batch factor) |
 | "number of batches", "SEFI batches", "share of batches" | `group.batch_count` | SEFI batches over the horizon (demand / effective batch, fractional) |
 | "group demand", "litres of the group" | `group.demand_litres` | Group demand (litres over the horizon) |

@@ -32,8 +32,8 @@ Answer in four short parts, in the user's language:
   no production version in the workbook; a null lot size means the cell is empty).
 - **Effect on runs**: use `pv_mode_outcome`:
   - `excluded_in_both`: no run includes them, with FIXED or OPTIMIZED.
-  - `modeled_only_with_optimized`: FIXED (the default of a new draft) leaves them
-    out; OPTIMIZED includes them. Name these products.
+  - `modeled_only_with_optimized`: OPTIMIZED (the default of a new draft) includes
+    them; FIXED leaves them out. Name these products.
   - `out_of_scope`: the extraction settings left them out of this snapshot.
   Say whether the finding blocks publishing: only errors do; warnings and scope
   notes do not.

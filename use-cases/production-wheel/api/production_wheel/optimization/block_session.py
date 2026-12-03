@@ -14,6 +14,7 @@ import pyomo.environ as pyo
 from pyomo.contrib.appsi.base import TerminationCondition
 
 from production_wheel.candidates import Candidate, CandidateMember, CandidatePool
+from production_wheel.deadline import clamp_seconds
 from production_wheel.schemas import CoverageMode, MatrixMode, RunConfig
 
 from .solver import (
@@ -219,6 +220,11 @@ class BlockSolverSession:
     epsilon row, and temporary lexicographic locks are updated explicitly.
     HiGHS receives prior or heuristic variable values as MIP starts, but no
     branch-and-bound tree reuse is claimed.
+
+    ``deadline`` (attribute, default None) is an optional run deadline
+    (``time.monotonic()`` value). When set, every tier's HiGHS time limit is
+    capped by the time left, with a 1 s floor so a tier still returns its MIP
+    start.
     """
 
     def __init__(
@@ -308,6 +314,8 @@ class BlockSolverSession:
         self.model = model
         self._model_construction_seconds = time.perf_counter() - tick
         self.solver = _configure_solver(config)
+        self._tier_time_limit = config.solver_limits.time_limit_seconds
+        self.deadline: float | None = None
         tick = time.perf_counter()
         self.solver.set_instance(model)
         self._solver_transfer_seconds = time.perf_counter() - tick
@@ -384,6 +392,8 @@ class BlockSolverSession:
     def _solve_expression(self, expression: object) -> _SolveSnapshot:
         """Update the objective explicitly and solve the persistent instance."""
 
+        if self.deadline is not None:
+            self.solver.config.time_limit = clamp_seconds(self._tier_time_limit, self.deadline)
         tick = time.perf_counter()
         self.model.objective.set_value(expression)
         self.solver.set_objective(self.model.objective)

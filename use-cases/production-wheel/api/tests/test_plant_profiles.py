@@ -47,14 +47,17 @@ def test_scenario_may_change_compatibility_mode_but_not_matrix_pairs():
     """The profile seeds the mode; a scenario override is explicit and reaches the solver."""
     service, source, profile = fixture()
     draft = service.create_draft(source['dataset_id'], profile['profile_id'])
-    assert draft['request']['config']['matrix_mode'] == profile['settings']['matrix_mode'] == 'FLEXIBLE'
+    assert draft['request']['config']['pv_mode'] == 'OPTIMIZED'
+    assert draft['request']['config']['coverage_basis'] == 'ADJUSTED_GROUP'
+    assert draft['request']['config']['coverage_mode'] == 'PARETO'
+    assert draft['request']['config']['matrix_mode'] == profile['settings']['matrix_mode'] == 'DIAGNOSTIC'
     assert draft['parameter_sources']['request.config.matrix_mode']['origin'] == 'plant_profile'
-    updated = service.update_draft(draft['draft_id'], 1, {'request': {'config': {'matrix_mode': 'DIAGNOSTIC'}}})
-    assert updated['request']['config']['matrix_mode'] == 'DIAGNOSTIC'
+    updated = service.update_draft(draft['draft_id'], 1, {'request': {'config': {'matrix_mode': 'FLEXIBLE'}}})
+    assert updated['request']['config']['matrix_mode'] == 'FLEXIBLE'
     assert updated['parameter_sources']['request.config.matrix_mode'] == {'origin': 'explicit'}
-    assert service.compiled_draft(updated).config.matrix_mode.value == 'DIAGNOSTIC'
+    assert service.compiled_draft(updated).config.matrix_mode.value == 'FLEXIBLE'
     # The frozen profile snapshot keeps its own default; only the scenario changed.
-    assert updated['plant_profile']['settings']['matrix_mode'] == 'FLEXIBLE'
+    assert updated['plant_profile']['settings']['matrix_mode'] == 'DIAGNOSTIC'
     with pytest.raises(ValueError, match='profile'):
         service.update_draft(draft['draft_id'], updated['revision'], {'request': {'config': {'matrix_pairs': []}}})
 
@@ -115,6 +118,74 @@ def test_profile_changes_add_replace_remove_and_settings_with_revision_checks():
     assert all(r['constraint_id'] != 'line-six-cap' for r in removed['rules'])
     kept = service.update_plant_profile(pid, {'revision': removed['revision'], 'name': 'renamed'})
     assert kept['rules'] == removed['rules']
+
+
+def test_batch_of_changes_is_saved_as_one_revision_or_not_at_all():
+    """Several approved changes become one revision; a failing item saves nothing and is named."""
+    service, _, profile = fixture()
+    pid = profile['profile_id']
+    saved = service.apply_plant_profile_changes(pid, profile['revision'], [
+        {'action': 'add_constraint', 'constraint': line_cap_rule('cap-a')},
+        {'action': 'add_constraint', 'constraint': line_cap_rule('cap-b')}])
+    assert saved['revision'] == profile['revision'] + 1
+    assert [r['constraint_id'] for r in saved['rules']][-2:] == ['cap-a', 'cap-b']
+    assert saved['applied_on_revision'] == profile['revision']
+    with pytest.raises(ValueError, match=r'change 2 of 2 \(remove_constraint missing\)'):
+        service.apply_plant_profile_changes(pid, saved['revision'], [
+            {'action': 'remove_constraint', 'constraint_id': 'cap-a'},
+            {'action': 'remove_constraint', 'constraint_id': 'missing'}])
+    unchanged = service.get_plant_profile(pid)
+    assert unchanged['revision'] == saved['revision'] and unchanged['rules'] == saved['rules']
+    with pytest.raises(ValueError, match='between 1 and'):
+        service.apply_plant_profile_changes(pid, saved['revision'], [])
+
+
+def test_add_only_cards_survive_other_approvals_and_other_cards_stay_strict():
+    """Cards made against the same revision: adds apply on top, edits and duplicates are refused."""
+    service, _, profile = fixture()
+    pid, base = profile['profile_id'], profile['revision']
+    first = service.apply_plant_profile_change(pid, base, {'action': 'add_constraint', 'constraint': line_cap_rule('tank-500')})
+    # The second card was proposed against the same base revision as the first one.
+    second = service.apply_plant_profile_change(pid, base, {'action': 'add_constraint', 'constraint': line_cap_rule('tank-3500')})
+    assert second['revision'] == first['revision'] + 1 and second['applied_on_revision'] == first['revision']
+    assert {'tank-500', 'tank-3500'} <= {r['constraint_id'] for r in second['rules']}
+    # A rule with the same identifier saved in between is never overwritten.
+    with pytest.raises(ValueError, match='already exists'):
+        service.apply_plant_profile_change(pid, base, {'action': 'add_constraint', 'constraint': line_cap_rule('tank-500')})
+    for change in ({'action': 'remove_constraint', 'constraint_id': 'tank-500'},
+                   {'action': 'replace_constraint', 'constraint': {**line_cap_rule('tank-500'), 'description': 'x'}},
+                   {'action': 'update_settings', 'settings': {'maximum_group_size': 3}}):
+        with pytest.raises(ValueError, match='stale profile revision'):
+            service.apply_plant_profile_change(pid, base, change)
+    # A batch mixing an add with a removal is not independent either.
+    with pytest.raises(ValueError, match='stale profile revision'):
+        service.apply_plant_profile_changes(pid, base, [
+            {'action': 'add_constraint', 'constraint': line_cap_rule('tank-1000')},
+            {'action': 'remove_constraint', 'constraint_id': 'tank-500'}])
+    assert service.get_plant_profile(pid)['revision'] == second['revision']
+
+
+def test_profile_changes_endpoint_accepts_one_change_or_a_batch():
+    """POST /changes takes `change` or `changes` (exactly one) and maps stale edits to 409."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routers.workspace import router
+    from app.workspace.dependencies import get_service
+    service, _, profile = fixture()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_service] = lambda: service
+    client = TestClient(app)
+    path = f"/api/plant-profiles/{profile['profile_id']}/changes"
+    batch = [{'action': 'add_constraint', 'constraint': line_cap_rule('a')},
+             {'action': 'add_constraint', 'constraint': line_cap_rule('b')}]
+    response = client.post(path, json={'revision': 1, 'changes': batch})
+    assert response.status_code == 200 and response.json()['revision'] == 2
+    single = client.post(path, json={'revision': 1, 'change': {'action': 'add_constraint', 'constraint': line_cap_rule('c')}})
+    assert single.status_code == 200 and single.json()['applied_on_revision'] == 2
+    assert client.post(path, json={'revision': 1, 'change': {'action': 'remove_constraint', 'constraint_id': 'a'}}).status_code == 409
+    assert client.post(path, json={'revision': 3, 'change': batch[0], 'changes': batch}).status_code == 422
+    assert client.post(path, json={'revision': 3}).status_code == 422
 
 
 def test_scenario_can_enable_line_assignment_without_changing_frozen_profile():
@@ -288,7 +359,7 @@ def test_outdated_draft_is_flagged_and_recreated_with_current_profile():
     # Save draft in the UI marks profile-owned values explicit as well; they must not be copied.
     config = draft['request']['config']
     draft = service.update_draft(draft['draft_id'], draft['revision'], {
-        'request': {'config': {'matrix_mode': 'DIAGNOSTIC', 'runner_thresholds': config['runner_thresholds']}},
+        'request': {'config': {'matrix_mode': 'FLEXIBLE', 'runner_thresholds': config['runner_thresholds']}},
         'budget': {'frontier_points': 9}})
     settings = {**profile['settings'], 'runner_thresholds': {**profile['settings']['runner_thresholds'], 'high_max_days': 5}}
     service.update_plant_profile(profile['profile_id'], {'revision': 1, 'settings': settings})
@@ -300,7 +371,7 @@ def test_outdated_draft_is_flagged_and_recreated_with_current_profile():
     new = result['draft']
     assert new['draft_id'] != draft['draft_id'] and new['title'] == 'Scenario A'
     assert new['plant_profile']['revision'] == 2 and not result['profile_status']['outdated']
-    assert new['request']['config']['matrix_mode'] == 'DIAGNOSTIC' and new['budget']['frontier_points'] == 9
+    assert new['request']['config']['matrix_mode'] == 'FLEXIBLE' and new['budget']['frontier_points'] == 9
     assert new['request']['config']['runner_thresholds']['high_max_days'] == 5
     assert result['carried_over'] == ['budget.frontier_points', 'request.config.matrix_mode'] and result['skipped'] == []
     assert service.get_draft(draft['draft_id'])['plant_profile']['revision'] == 1

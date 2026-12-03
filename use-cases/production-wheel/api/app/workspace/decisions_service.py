@@ -32,7 +32,9 @@ class DecisionService:
               ``runner_multiple_group_count`` (``None`` for older runs);
             - ``selection``: the stored selection, if any;
             - ``frontier_points_retained`` and ``frontier_shortfall``: frontier
-              density evidence.
+              density evidence;
+            - ``time_limited`` and ``time_limit_detail``: the run deadline cut
+              the search, so the points are a partial result.
             ``sefi_batches_per_week`` is the sum of ``frequency_per_week`` over
             the point's groups (one SEFI batch per group cycle).
         """
@@ -59,6 +61,8 @@ class DecisionService:
             "selection": result["run"].get("decision_selection"),
             "frontier_points_retained": metadata.get("frontier_points_retained"),
             "frontier_shortfall": metadata.get("frontier_shortfall"),
+            "time_limited": bool(metadata.get("time_limited")),
+            "time_limit_detail": metadata.get("time_limit_detail") or "",
         }
 
     def select_decision(

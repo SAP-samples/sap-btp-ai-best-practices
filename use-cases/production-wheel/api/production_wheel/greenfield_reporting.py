@@ -177,7 +177,7 @@ def _report(rows: Iterable[Mapping[str, Any]], result: GreenfieldFrontierResult)
             f"{len(result.global_solve_audits)} epsilon solves and retained "
             f"{len(result.points)} nondominated portfolios.",
             (
-                f"Coupled rules used one joint candidate master with a {result.per_block_total_seconds:g}-second solver-stage budget; preprocessing is additional."
+                f"Coupled rules used one joint candidate master. Its solves shared the time left until the run deadline, or {result.per_block_total_seconds:g} seconds when no run deadline applied; preprocessing is additional."
                 if result.block_execution_mode == 'joint_candidate_master' and result.per_block_total_seconds is not None
                 else
                 f"Each block objective tier received up to "

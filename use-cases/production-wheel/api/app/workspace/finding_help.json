@@ -24,7 +24,7 @@
     "title": "Finished products only usable with the OPTIMIZED production version",
     "severity": "warning",
     "cause": "These finished products have no usable \"Selected PV\", but their SEFI has at least one production version with one positive lot size.",
-    "effect": "The planner chooses per run. Production version FIXED (the default of a new draft) leaves them out. OPTIMIZED includes them and lets the optimizer choose the production version (lot size) of each group from the SEFI's catalog, so batch sizes can differ from the current ones. Warnings do not block publishing.",
+    "effect": "The planner chooses per run. Production version OPTIMIZED (the default of a new draft) includes them and lets the optimizer choose the production version (lot size) of each group from the SEFI's catalog, so batch sizes can differ from the current ones. FIXED leaves them out. Warnings do not block publishing.",
     "fix": "Use OPTIMIZED in the run to include them, or fill in \"Selected PV\" in the production workbook and import again to include them with FIXED.",
     "reasons": {
       "missing_fixed_pv": {"source": "FINI grouping for wheel: \"Selected PV\"; production versions list: \"Lot size (Litres)\"", "cause": "\"Selected PV\" is empty.", "fix": "Fill in \"Selected PV\" to use them with FIXED."},

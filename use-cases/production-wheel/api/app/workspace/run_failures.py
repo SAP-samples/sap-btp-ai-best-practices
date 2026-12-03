@@ -43,6 +43,21 @@ LOG_TAIL_LINES = 200
 API_ROOT = Path(__file__).resolve().parents[2]
 
 
+class NoFeasibleSolutionError(RuntimeError):
+    """Raised when a solve finishes with zero feasible frontier points."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        failure_type: str = "no_feasible_solution",
+        block_failures: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.failure_type = failure_type
+        self.block_failures = list(block_failures or [])
+
+
 def classify_failure(exc: BaseException) -> tuple[str, dict[str, Any]]:
     """Map a solve exception to a stable failure type and planner-actionable details.
 
@@ -52,11 +67,15 @@ def classify_failure(exc: BaseException) -> tuple[str, dict[str, Any]]:
     Returns:
         ``(failure_type, details)``. Known types:
         ``profile_matrix_incomplete`` (details: the matrix coverage summary with
-        missing volumes and product counts), ``invalid_input`` (any other
+        missing volumes and product counts), ``infeasible_constraints`` or
+        ``no_feasible_solution`` (the solver proved or hit infeasibility with no
+        publishable frontier points), ``invalid_input`` (any other
         ``ValueError``), ``solver_inconsistent`` (HiGHS reported a result
         that the independent check contradicts; a solver library defect),
-        ``out_of_memory`` and ``unhandled_exception``.
+        ``wall_time_limit`` (the run deadline passed before any publishable
+        result existed), ``out_of_memory`` and ``unhandled_exception``.
     """
+    from production_wheel.deadline import TimeLimitReached
     from production_wheel.matrix import ProfileMatrixCoverageError
     from production_wheel.optimization.solver_integrity import (
         SolverResultInconsistentError,
@@ -65,8 +84,12 @@ def classify_failure(exc: BaseException) -> tuple[str, dict[str, Any]]:
 
     if isinstance(exc, ProfileMatrixCoverageError):
         return "profile_matrix_incomplete", {"matrix_coverage": exc.coverage}
+    if isinstance(exc, NoFeasibleSolutionError):
+        return exc.failure_type, {"block_failures": exc.block_failures[:10]}
     if isinstance(exc, SolverResultInconsistentError):
         return "solver_inconsistent", {"highspy_version": installed_highspy_version()}
+    if isinstance(exc, TimeLimitReached):
+        return "wall_time_limit", {}
     if isinstance(exc, MemoryError):
         return "out_of_memory", {}
     if isinstance(exc, ValueError):
@@ -125,6 +148,10 @@ def build_failure_report(exc: BaseException, stage: str | None) -> dict[str, Any
             f"({coverage['affected_member_count']} products) are missing from the plant "
             "profile volume matrix."
         )
+    elif failure_type in ("wall_time_limit", "infeasible_constraints", "no_feasible_solution"):
+        # Already a planner sentence: no exception class prefix.
+        fallback = "Run time limit reached." if failure_type == "wall_time_limit" else "No feasible solution found."
+        summary = message.splitlines()[0][:300] if message else fallback
     else:
         summary = f"{type(exc).__name__}: {message.splitlines()[0] if message else 'no message'}"[:300]
     return {

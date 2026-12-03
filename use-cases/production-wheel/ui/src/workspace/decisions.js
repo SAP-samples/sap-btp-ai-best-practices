@@ -88,10 +88,23 @@ export function scenarioRows(scenarios, showAll) {
   }));
 }
 
-/** Explain a frontier with fewer distinct trade-offs than requested; empty otherwise. */
+/**
+ * Explain a run whose search the time limit cut; empty otherwise.
+ * `details` is the run metadata or the decision scenarios payload (both carry
+ * `time_limited` and `time_limit_detail`).
+ */
+export function timeLimitNote(details) {
+  if (!details?.time_limited) return "";
+  const detail = details.time_limit_detail ? ` ${details.time_limit_detail}` : "";
+  return `Partial result: the run reached its time limit before the search finished.${detail} Increase wall_time_seconds in the execution budget for a complete search.`;
+}
+
+/** Explain a time-limited search and a frontier with fewer distinct trade-offs than requested; empty otherwise. */
 export function frontierNote(scenarios) {
-  if (!scenarios?.frontier_shortfall) return "";
-  return `This scope has only ${scenarios.frontier_points_retained} distinct trade-offs, fewer than the requested minimum.`;
+  const notes = [timeLimitNote(scenarios)];
+  if (scenarios?.frontier_shortfall)
+    notes.push(`This scope has only ${scenarios.frontier_points_retained} distinct trade-offs, fewer than the requested minimum.`);
+  return notes.filter(Boolean).join(" ");
 }
 
 const COLUMNS = [

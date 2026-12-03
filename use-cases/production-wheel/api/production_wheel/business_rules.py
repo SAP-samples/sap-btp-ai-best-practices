@@ -113,9 +113,11 @@ def facts(candidate, members, config, ratios):
         record["runner_multiple"] = multiples[record["fini_id"]]
     return {"group": {"size": len(members), "common_lines": common,
         "selected_line": candidate.selected_line, "pv_id": candidate.pv_id,
-        # SEFI batch size of the selected PV, its effective (usable) batch and the
-        # fractional number of SEFI batches needed to cover the horizon demand.
-        "pv_lot_litres": candidate.nominal_lot_litres, "batch_litres": batch,
+        # SEFI batch size of the selected PV (litres and optional kg), its effective (usable) batch
+        # and the fractional number of SEFI batches needed to cover the horizon demand.
+        "pv_lot_litres": candidate.nominal_lot_litres,
+        "pv_lot_kg": getattr(candidate, "nominal_lot_kg", None),
+        "batch_litres": batch,
         "batch_count": demand / batch,
         "demand_litres": demand, "coverage_days": coverage, "j_ch": j_ch,
         # Wheel RoC and batch frequency (production_wheel.wheel_roc), e.g. for
@@ -212,19 +214,36 @@ def group_allowed(candidate, members, config, ratios):
 
 
 def linear_rows(candidates, members, config):
-    """Compile scoped selection measures into numeric rows for the trusted master."""
+    """Compile scoped selection measures into numeric rows for the trusted master.
+
+    Args:
+        candidates: Candidate groups (including cycle stock strategy variants).
+        members: Canonical FINIs the candidates are built from.
+        config: Run configuration holding ``business_rules``.
+
+    Returns:
+        One dict per ``SelectionBound`` rule, in rule order, with ``rule_id``,
+        ``coefficients`` ({candidate_hash: measure value} for in-scope
+        candidates), ``lower`` and ``upper``.
+
+    The facts of a candidate do not depend on the rule, so they are built once
+    per candidate and every in-scope rule is evaluated on them (building facts
+    dominates the cost on plants with about a million candidates).
+    """
     rules = [r for r in config.business_rules if isinstance(r, SelectionBound)]
     by_key = {(*m.block_key, m.fini_id): m for m in members}
     ratios = runner_ratios(members, config)
-    result = []
-    for rule in rules:
-        coefficients = {}
-        for c in candidates:
-            if in_scope(c.block_key, rule.scope):
-                data = facts(c, [by_key[(*c.block_key, fid)] for fid in c.member_ids], config, ratios)
-                coefficients[c.candidate_hash] = number(evaluate(rule.measure, data))
-        result.append({"rule_id": rule.constraint_id, "coefficients": coefficients,
-            "lower": rule.lower, "upper": rule.upper})
+    result = [{"rule_id": rule.constraint_id, "coefficients": {},
+               "lower": rule.lower, "upper": rule.upper} for rule in rules]
+    if not rules:
+        return result
+    for c in candidates:
+        scoped = [(row, rule) for row, rule in zip(result, rules) if in_scope(c.block_key, rule.scope)]
+        if not scoped:
+            continue
+        data = facts(c, [by_key[(*c.block_key, fid)] for fid in c.member_ids], config, ratios)
+        for row, rule in scoped:
+            row["coefficients"][c.candidate_hash] = number(evaluate(rule.measure, data))
     return result
 
 

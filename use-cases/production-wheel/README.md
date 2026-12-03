@@ -84,7 +84,9 @@ without code changes.
 - Node.js 22 (UI build and application router)
 - An SAP HANA Cloud instance and a database user that can create tables
 - An SAP AI Core instance with a Generative AI Hub deployment of the model named
-  in `api/app/agent/config/agent.yaml` (only needed for the assistant)
+  in `api/app/agent/config/agent.yaml` (only needed for the assistant). For
+  deployment, the instance must be in the target Cloud Foundry space, because
+  the API binds to it (see [Service bindings](#service-bindings))
 - For deployment: the Cloud Foundry CLI, a `Cloud Logging` service instance in
   the target space, and an entitlement for the "Authorization and Trust
   Management Service" (`xsuaa`, plan `application`) in the subaccount
@@ -103,7 +105,8 @@ Fill in `api/.env`:
 
 | Variable | Meaning |
 |---|---|
-| `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET`, `AICORE_BASE_URL`, `AICORE_RESOURCE_GROUP` | SAP AI Core service key values |
+| `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET`, `AICORE_BASE_URL` | Local runs only: values from a current service key of the AI Core instance (`cf create-service-key <ai-core-instance> <key-name>`, then `cf service-key <ai-core-instance> <key-name>`). Deployed apps read them from the service binding instead |
+| `AICORE_RESOURCE_GROUP` | AI Core resource group of the model deployment. Required locally and for deployment, because the binding does not carry it |
 | `HANA_ADDRESS`, `HANA_PORT`, `HANA_USER`, `HANA_PASSWORD`, `HANA_ENCRYPT` | SAP HANA Cloud connection |
 | `HANA_SCHEMA` | Optional schema the app reads and writes; empty means the `HANA_USER`'s own schema |
 | `HANA_SSL_VALIDATE_CERTIFICATE` | Optional, default `true` |
@@ -679,10 +682,11 @@ cf login
 ./deploy.sh private
 ```
 
-`deploy.sh` checks `api/.env`, builds the UI into `approuter/resources`, creates
-or updates the XSUAA service, pushes the three apps with the AI Core and HANA
-credentials from `api/.env`, binds the API to the `Cloud Logging` service
-instance and restarts it. The worker runs with `WORKSPACE_EMBEDDED_WORKER=false`
+`deploy.sh` checks `api/.env` and the AI Core instance, builds the UI into
+`approuter/resources`, creates or updates the XSUAA service, pushes the three
+apps with the HANA credentials and the AI Core resource group from `api/.env`,
+binds the API to the AI Core instance and the `Cloud Logging` service instance
+and restarts it. The worker runs with `WORKSPACE_EMBEDDED_WORKER=false`
 on the API. One active job runs per worker instance.
 
 After the first deploy, assign the role collection `ProductionWheel_User` to the
@@ -696,6 +700,37 @@ sign-in** (`manifest-public.yaml`, apps `production-wheel-public-api` and
 data. It shares the HANA schema and the worker of the private deployment, so
 deploy the private one first. Use it only for demos and stop it afterwards.
 Without an argument, `./deploy.sh` asks which deployment to push.
+
+### Service bindings
+
+The deployed apps get their platform credentials from Cloud Foundry service
+bindings, not from `api/.env`:
+
+| Service (offering) | Instance | Bound apps | Bound by | Provides |
+|---|---|---|---|---|
+| Authorization and Trust Management (`xsuaa`, plan `application`) | `production-wheel-xsuaa` | API, UI (approuter) | `manifest.yaml`; `deploy.sh` creates or updates the instance from `xs-security.json` | User sign-in and validation of the user JWT |
+| SAP AI Core (`aicore`) | Value of `AICORE_INSTANCE` (default `ai-core-internal`) | API, public API | `manifest.yaml` and `manifest-public.yaml` (`((aicore_instance))`) | Client id, client secret, token URL and API URL for the Generative AI Hub SDK |
+| SAP Cloud Logging | `Cloud Logging` | API | `cf bind-service` in `deploy.sh`, after the push | Application logs, including LLM token usage |
+
+The worker has no binding: it does not call the model and reads the HANA
+connection from environment variables set by `deploy.sh`.
+
+SAP AI Core binding:
+
+- Use an existing AI Core instance in the target space or create one (offering
+  `aicore`). Pass its name when it is not `ai-core-internal`:
+  `AICORE_INSTANCE=my-ai-core ./deploy.sh private`. `deploy.sh` stops when the
+  instance does not exist or is not an AI Core instance.
+- Set `AICORE_RESOURCE_GROUP` in `api/.env`. It is the only AI Core value that
+  `deploy.sh` reads from that file.
+- Do not add `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET` or
+  `AICORE_BASE_URL` to a manifest or to the app environment: the SDK prefers
+  environment variables over the binding, so they would hide it. `deploy.sh`
+  removes them from the API if an older deployment set them.
+- Credentials from a binding stay valid when service keys of the instance are
+  rotated or deleted. Local runs use a service key, so an error such as
+  `invalid_client` / `Bad credentials` there means the key in `api/.env` must
+  be replaced with a current one.
 
 ## Project structure
 

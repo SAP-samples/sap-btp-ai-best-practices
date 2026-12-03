@@ -21,6 +21,8 @@ import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from production_wheel.deadline import publication_reserve_seconds
+
 from .datasets_service import now
 from .run_failures import LogTail, public_failure_message, read_failure_report, save_log_tail
 
@@ -104,8 +106,38 @@ def retry_publication(service, run_id):
         return service.publish_results(run_id, ResultBundle(**payload))
 
 
+def solver_deadline(run, wall_clock=time.time, clock=time.monotonic):
+    """Return the solve process's deadline as a ``time.monotonic()`` value.
+
+    The deadline is the run's claim time (``started_at``) plus its wall time,
+    minus the publication reserve (``publication_reserve_seconds``), so the
+    frontier can stop on its own and still publish before the supervisor kills
+    the process at the wall time.
+
+    Args:
+        run: Claimed run record with ``budget.wall_time_seconds`` and, normally,
+            ``started_at`` (ISO time; "now" when missing).
+        wall_clock: Epoch clock (replaceable in tests).
+        clock: Monotonic clock (replaceable in tests).
+
+    Returns:
+        Deadline on the ``clock`` scale.
+    """
+    wall = float(run["budget"]["wall_time_seconds"])
+    started = (datetime.fromisoformat(run["started_at"]).timestamp() if run.get("started_at")
+               else wall_clock())
+    end = started + wall - publication_reserve_seconds(wall)
+    return clock() + (end - wall_clock())
+
+
 def execute_run(service, run_id):
-    """Load inputs from HANA, solve in memory, checkpoint, then publish results."""
+    """Load inputs from HANA, solve in memory, checkpoint, then publish results.
+
+    The solve receives ``solver_deadline(run)``. When it is reached, the frontier
+    stops searching and the partial result is published as a completed run with
+    ``time_limited`` metadata. ``TimeLimitReached`` (nothing publishable) is
+    raised to the caller, which records a ``wall_time_limit`` failure.
+    """
     from production_wheel.scenarios import run_greenfield_frontier
     from production_wheel.result_bundle import build_result_bundle
     from tqdm import tqdm
@@ -117,7 +149,10 @@ def execute_run(service, run_id):
     from production_wheel.scenarios import canonical_inputs_from_tables
 
     original_inputs = canonical_inputs_from_tables(
-        service.input_tables(run["dataset_id"], ("fini_master", "production_versions"))
+        service.input_tables(
+            run["dataset_id"],
+            ("fini_master", "production_versions", "production_version_masses"),
+        )
     )
     owner = run["worker_id"]
     budget = run["budget"]
@@ -153,6 +188,7 @@ def execute_run(service, run_id):
             minimum_point_count=budget.get("min_frontier_points", 15),
             pool_transform=compiled.filter_pools,
             progress=progress,
+            deadline=solver_deadline(run),
         )
         bundle = build_result_bundle(
             result,
@@ -227,6 +263,10 @@ def supervise_once(service, worker_id, run_id=None, stop=None):
         stderr=subprocess.PIPE,
     )
     tail = LogTail(getattr(process, "stderr", None))
+    wall_time = run["budget"]["wall_time_seconds"]
+    # Last status read from HANA. Publication that is already writing gets the
+    # publication reserve as grace instead of being killed mid-transaction.
+    last_status = run.get("status")
     try:
         while process.poll() is None:
             if stop is not None and stop.is_set():
@@ -236,7 +276,8 @@ def supervise_once(service, worker_id, run_id=None, stop=None):
                     service.finish_run(run_id, "worker_lost", "worker_stopped", "Worker stopped before the run completed.")
                 return True
             # Enforce local resource limits even while HANA cannot be reached.
-            if time.monotonic() - started > run["budget"]["wall_time_seconds"]:
+            grace = publication_reserve_seconds(wall_time) if last_status == "persisting" else 0.0
+            if time.monotonic() - started > wall_time + grace:
                 _stop_child(process)
                 save_log_tail(service, run_id, tail, process.returncode)
                 service.finish_run(
@@ -248,6 +289,7 @@ def supervise_once(service, worker_id, run_id=None, stop=None):
                 return True
             try:
                 current = service.get_run(run_id)
+                last_status = current["status"]
                 if current["status"] == "worker_lost":
                     _stop_child(process)
                     return True
@@ -280,12 +322,13 @@ def supervise_once(service, worker_id, run_id=None, stop=None):
             # the output tail also covers deaths by signal (e.g. out of memory).
             report = read_failure_report(service, run_id)
             save_log_tail(service, run_id, tail, process.returncode)
+            stage = ("wall_time_limit" if (report or {}).get("failure_type") == "wall_time_limit"
+                     else "publication_failed" if current["stage"] == "persisting"
+                     else "solver_failed")
             service.finish_run(
                 run_id,
                 "failed",
-                "publication_failed"
-                if current["stage"] == "persisting"
-                else "solver_failed",
+                stage,
                 public_failure_message(report, process.returncode),
             )
         return True
