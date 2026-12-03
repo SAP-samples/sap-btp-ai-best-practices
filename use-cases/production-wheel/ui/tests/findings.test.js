@@ -80,13 +80,13 @@ test("products usable only with OPTIMIZED get their own warning", () => {
   ]);
   assert.match(groups[0].meaning, /"Selected PV" cell of these products is empty/);
   assert.match(groups[0].effect, /left out of every optimization run, with both production version settings/);
-  assert.match(groups[1].effect, /FIXED \(the default\) these products are left out. With OPTIMIZED they are included/);
+  assert.match(groups[1].effect, /OPTIMIZED \(the default\) these products are included.*With FIXED they are left out/);
 });
 
 test("older PV findings do not claim OPTIMIZED excludes them too", () => {
   // Imports before the OPTIMIZED split stored no `observed` text on these findings.
   const [legacy] = findingGroups([{ rule_id: "FINI_DATA_QUALITY", severity: "warning", entity_key: "1/P1", reason: "missing_fixed_pv" }]);
-  assert.match(legacy.effect, /OPTIMIZED can include those whose SEFI has a production version/);
+  assert.match(legacy.effect, /OPTIMIZED \(the default\) can include those whose SEFI has a production version/);
   const [current] = findingGroups([{ rule_id: "FINI_DATA_QUALITY", severity: "warning", entity_key: "1/P1",
     reason: "missing_fixed_pv", observed: "excluded with production version FIXED and OPTIMIZED" }]);
   assert.match(current.effect, /both production version settings/);

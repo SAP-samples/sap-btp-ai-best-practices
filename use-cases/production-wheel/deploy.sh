@@ -14,22 +14,31 @@
 #            shares the HANA schema and the worker of the private deployment.
 #
 # What it does, in order:
-#   1. Checks api/.env and, for private, that the apps domain in manifest.yaml
-#      matches the redirect URI in xs-security.json (the sign-in fails with
-#      "invalid redirect" otherwise).
+#   1. Checks api/.env, that the SAP AI Core service instance AICORE_INSTANCE
+#      exists in the target space and, for private, that the apps domain in
+#      manifest.yaml matches the redirect URI in xs-security.json (the sign-in
+#      fails with "invalid redirect" otherwise).
 #   2. Builds the UI (ui/) and copies it into approuter/resources, where the
 #      application router serves it.
 #   3. Private only: creates the XSUAA service instance production-wheel-xsuaa
 #      from xs-security.json, or updates it when it already exists.
-#   4. Reads the AI Core and HANA credentials from api/.env and runs cf push
-#      with the chosen manifest.
-#   5. Binds the API to SAP Cloud Logging and restarts it.
+#   4. Reads the HANA credentials and the AI Core resource group from api/.env
+#      and runs cf push with the chosen manifest. The manifest binds the API to
+#      the AI Core instance, which provides the AI Core credentials.
+#   5. Removes old AI Core credential variables from the API (they would hide
+#      the binding), binds the API to SAP Cloud Logging and restarts it.
 #   6. Prints the URL and, for private, how to grant access (role collection).
 #
 # Prerequisites:
 #   - cf CLI, logged in to the target org and space (cf login).
 #   - Node.js 22 and npm (to build the UI locally).
-#   - api/.env with valid AI Core and HANA credentials (see api/.env.example).
+#   - An SAP AI Core service instance (offering "aicore") in the target space
+#     whose resource group has the model deployments the app uses. Its name is
+#     AICORE_INSTANCE (default ai-core-internal; override it per landscape,
+#     e.g. AICORE_INSTANCE=my-ai-core ./deploy.sh private).
+#   - api/.env with AICORE_RESOURCE_GROUP and valid HANA credentials (see
+#     api/.env.example). The AI Core client id and secret in api/.env are only
+#     for local runs; deployments use the binding.
 #   - Private: entitlement for "Authorization and Trust Management Service"
 #     (xsuaa), plan "application", in the subaccount.
 #   - Public: the private deployment's worker (production-wheel-worker) running
@@ -40,6 +49,7 @@
 #   ./deploy.sh private     # with sign-in (customers, productive use)
 #   ./deploy.sh public      # open showcase without sign-in
 #   ./deploy.sh             # asks which one to deploy
+#   AICORE_INSTANCE=my-ai-core ./deploy.sh private   # other AI Core instance name
 #
 # After the first private deploy, assign the role collection
 # "ProductionWheel_User" to the users who may sign in (BTP cockpit > Security >
@@ -56,6 +66,13 @@ XSUAA_DESCRIPTOR="xs-security.json"
 ROLE_COLLECTION="ProductionWheel_User"
 # Worker of the private deployment; the public deployment relies on it.
 PRIVATE_WORKER_APP_NAME="production-wheel-worker"
+# SAP AI Core service instance the API binds to (offering "aicore"). The binding
+# supplies the AI Core credentials, so key rotations need no redeploy of secrets.
+AICORE_INSTANCE="${AICORE_INSTANCE:-ai-core-internal}"
+# Credential variables of the old setup (copied service key). cf push does not
+# remove env variables that were dropped from the manifest, and the AI Core SDK
+# prefers them over the binding, so step 5 unsets them on the API.
+LEGACY_AICORE_VARS="AICORE_AUTH_URL AICORE_CLIENT_ID AICORE_CLIENT_SECRET AICORE_BASE_URL"
 
 # --- Functions ---
 
@@ -132,6 +149,29 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
+AICORE_RESOURCE_GROUP=$(read_env_var "AICORE_RESOURCE_GROUP")
+if [ -z "$AICORE_RESOURCE_GROUP" ]; then
+  echo "Error: AICORE_RESOURCE_GROUP is empty in $ENV_FILE."
+  echo "Set it to the AI Core resource group that holds the model deployments."
+  exit 1
+fi
+
+# The API gets its AI Core credentials only from this binding: stop early when
+# the instance is missing or is not an AI Core instance. The cf output is stored
+# first and grep reads the variable: piping cf straight into "grep -q" lets grep
+# close the pipe at the first match, cf then exits with SIGPIPE (141) and, under
+# "set -o pipefail", the check fails although the offering is correct.
+if ! AICORE_SERVICE_INFO=$(cf service "$AICORE_INSTANCE" 2>&1); then
+  echo "Error: SAP AI Core service instance '$AICORE_INSTANCE' not found in the target space."
+  echo "Create it (offering aicore) or run with AICORE_INSTANCE=<instance name> ./deploy.sh $TARGET"
+  exit 1
+fi
+if ! grep -Eq "^offering:[[:space:]]+aicore[[:space:]]*$" <<< "$AICORE_SERVICE_INFO"; then
+  echo "Error: service instance '$AICORE_INSTANCE' is not an SAP AI Core instance (offering aicore)."
+  exit 1
+fi
+echo "AI Core credentials come from the binding to '$AICORE_INSTANCE' (resource group from $ENV_FILE)."
+
 DOMAIN=$(ui_domain)
 if [ -z "$DOMAIN" ]; then
   echo "Error: could not read the route of $UI_APP_NAME from $MANIFEST."
@@ -163,14 +203,10 @@ if [ "$TARGET" = "private" ]; then
   fi
 fi
 
-# 4. Read credentials from api/.env and deploy the applications of the manifest.
+# 4. Read the HANA credentials from api/.env and deploy the applications of the
+# manifest. AICORE_RESOURCE_GROUP was read in step 1; the AI Core credentials
+# come from the binding to $AICORE_INSTANCE declared in the manifest.
 echo "Reading credentials from $ENV_FILE..."
-
-AICORE_AUTH_URL=$(read_env_var "AICORE_AUTH_URL")
-AICORE_CLIENT_ID=$(read_env_var "AICORE_CLIENT_ID")
-AICORE_CLIENT_SECRET=$(read_env_var "AICORE_CLIENT_SECRET")
-AICORE_BASE_URL=$(read_env_var "AICORE_BASE_URL")
-AICORE_RESOURCE_GROUP=$(read_env_var "AICORE_RESOURCE_GROUP")
 
 HANA_ADDRESS=$(read_env_var "HANA_ADDRESS")
 HANA_PORT=$(read_env_var "HANA_PORT")
@@ -181,10 +217,7 @@ HANA_SCHEMA=$(read_env_var "HANA_SCHEMA")
 
 echo "Deploying applications from $MANIFEST..."
 cf push -f "$MANIFEST" \
-  --var aicore_auth_url="$AICORE_AUTH_URL" \
-  --var aicore_client_id="$AICORE_CLIENT_ID" \
-  --var aicore_client_secret="$AICORE_CLIENT_SECRET" \
-  --var aicore_base_url="$AICORE_BASE_URL" \
+  --var aicore_instance="$AICORE_INSTANCE" \
   --var aicore_resource_group="$AICORE_RESOURCE_GROUP" \
   --var hana_address="$HANA_ADDRESS" \
   --var hana_port="$HANA_PORT" \
@@ -193,7 +226,16 @@ cf push -f "$MANIFEST" \
   --var hana_encrypt="$HANA_ENCRYPT" \
   --var hana_schema="$HANA_SCHEMA"
 
-# 5. Bind the API to SAP Cloud Logging and restart it to pick up the binding.
+# 5. Remove the old AI Core credential variables (left on the app by earlier
+# deployments; they would take precedence over the binding), bind the API to SAP
+# Cloud Logging and restart it to pick up both changes.
+echo "Removing old AI Core credential variables from $API_APP_NAME (if any)..."
+for var_name in $LEGACY_AICORE_VARS; do
+  if ! cf unset-env "$API_APP_NAME" "$var_name" > /dev/null; then
+    echo "WARNING: could not unset $var_name on $API_APP_NAME. Check 'cf env $API_APP_NAME'"
+    echo "and remove it by hand; while it is set it hides the AI Core binding."
+  fi
+done
 echo "Binding $API_APP_NAME to Cloud Logging..."
 cf bind-service "$API_APP_NAME" "Cloud Logging"
 echo "Restarting $API_APP_NAME..."

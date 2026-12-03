@@ -387,6 +387,9 @@ def build_result_bundle(
             "minimum_frontier_points": result.minimum_point_count,
             "frontier_points_retained": len(result.points),
             "frontier_shortfall": result.frontier_shortfall,
+            # The run deadline cut the search; the points are a partial result.
+            "time_limited": result.time_limited,
+            "time_limit_detail": result.time_limit_detail,
         }
     )
     return ResultBundle(_json_safe(metadata), _json_safe(tables), artifacts)

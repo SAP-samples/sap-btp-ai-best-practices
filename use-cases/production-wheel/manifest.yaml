@@ -10,9 +10,11 @@
 # All user-facing apps are bound to the XSUAA instance production-wheel-xsuaa
 # (created by deploy.sh from xs-security.json). Access is granted by assigning the
 # role collection ProductionWheel_User in the BTP cockpit.
+# The API reads its SAP AI Core credentials from a service binding to an existing
+# AI Core instance (service "aicore"); its name is the variable aicore_instance,
+# set by deploy.sh (AICORE_INSTANCE). No AI Core secret is stored in this file.
 # Deploy with ./deploy.sh private, which builds the UI, creates/updates the XSUAA
-# service, reads credentials from api/.env and runs cf push. See
-# docs/user-authentication.md.
+# service, reads credentials from api/.env and runs cf push.
 #
 # This is the PRIVATE deployment, the one for customers and productive use.
 # manifest-public.yaml (./deploy.sh public) deploys an open showcase copy of the
@@ -34,9 +36,14 @@ applications:
     disk_quota: 2G
     routes:
       - route: production-wheel-api.cfapps.eu10-005.hana.ondemand.com
-    # Validates the user JWT forwarded by the approuter.
     services:
+      # Validates the user JWT forwarded by the approuter.
       - production-wheel-xsuaa
+      # SAP AI Core: the Gen AI Hub SDK reads client id, secret, token URL and
+      # API URL from this binding (VCAP_SERVICES). Do NOT add AICORE_AUTH_URL,
+      # AICORE_CLIENT_ID, AICORE_CLIENT_SECRET or AICORE_BASE_URL to env: the
+      # SDK prefers env vars over the binding, so they would hide it.
+      - ((aicore_instance))
     env:
       API_BASE_URL: https://production-wheel-api.cfapps.eu10-005.hana.ondemand.com
       APP_ENV: production
@@ -44,10 +51,7 @@ applications:
       # Directory for async solve artifacts (extraction runs + frontier bundles);
       # ephemeral per instance and counted against disk_quota.
       PRODUCTION_WHEEL_WORKSPACE: /home/vcap/app/job_runs
-      AICORE_AUTH_URL: ((aicore_auth_url))
-      AICORE_CLIENT_ID: ((aicore_client_id))
-      AICORE_CLIENT_SECRET: ((aicore_client_secret))
-      AICORE_BASE_URL: ((aicore_base_url))
+      # The binding has no resource group; the SDK takes it from this variable.
       AICORE_RESOURCE_GROUP: ((aicore_resource_group))
       HANA_ADDRESS: ((hana_address))
       HANA_PORT: ((hana_port))

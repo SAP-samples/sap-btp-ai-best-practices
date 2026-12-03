@@ -39,6 +39,7 @@ from production_wheel.matrix import (
     CUSTOMER_OPERATIONAL_VOLUME_FAMILIES_V1,
     normalize_volume,
 )
+from production_wheel.deadline import TimeLimitReached, passed
 from production_wheel.pareto import (
     GreenfieldFrontierResult,
     ParetoPoint,
@@ -312,6 +313,26 @@ def canonical_inputs_from_tables(
 
     fini_rows = tuple(normalize(row) for row in tables["fini_master"])
     version_rows = tuple(normalize(row) for row in tables["production_versions"])
+    mass_rows = tuple(
+        normalize(row) for row in (tables.get("production_version_masses") or ())
+    )
+    raw_masses: dict[tuple[str, str, str], set[float]] = {}
+    for row in mass_rows:
+        plant = row.get("plant", "").strip()
+        sefi = row.get("sefi", "").strip()
+        if (not plant or not sefi) and row.get("sefi_plant_key"):
+            key_sefi, _, key_plant = row["sefi_plant_key"].partition("/")
+            sefi = sefi or key_sefi.strip()
+            plant = plant or key_plant.strip()
+        pv_id = row.get("production_version", "").strip()
+        kg = _optional_float(row.get("lot_size_kg"))
+        if plant and sefi and pv_id and kg is not None and kg > 0:
+            raw_masses.setdefault((plant, sefi, pv_id), set()).add(kg)
+    masses_by_pv = {
+        key: next(iter(values))
+        for key, values in raw_masses.items()
+        if len(values) == 1
+    }
     extracted = Path(source_label)
     members = tuple(
         CandidateMember.from_record(row)
@@ -336,6 +357,13 @@ def canonical_inputs_from_tables(
             nominal_lot_litres=_optional_float(row.get("lot_size_litres")),
             active=row.get("active", "1").strip().lower()
             not in {"0", "false", "no", "inactive"},
+            nominal_lot_kg=(
+                _optional_float(row.get("lot_size_kg"))
+                if _optional_float(row.get("lot_size_kg")) is not None
+                else masses_by_pv.get(
+                    (row["plant"], row["sefi"], row.get("production_version", ""))
+                )
+            ),
         )
         for row in version_rows
     )
@@ -522,6 +550,7 @@ def run_greenfield_frontier(
     pool_transform: PoolTransform | None = None,
     progress: ProgressCallback | None = None,
     minimum_point_count: int = 30,
+    deadline: float | None = None,
 ) -> GreenfieldFrontierResult:
     """Generate baseline-independent pools and coordinate a Pareto frontier.
 
@@ -538,9 +567,16 @@ def run_greenfield_frontier(
         progress: Optional phase callback.
         minimum_point_count: Retained-point target reached with top-up solves
             (clamped to ``point_count``).
+        deadline: Optional run deadline (``time.monotonic()`` value, see
+            ``production_wheel.deadline``). Candidate generation is not cut;
+            the frontier search stops at the deadline and returns a result
+            marked ``time_limited``.
 
     Returns:
         Validation-ready anchors, block partitions, and frontier points.
+
+    Raises:
+        TimeLimitReached: When candidate generation ends after the deadline.
     """
 
     active_config = config or greenfield_frontier_configuration()
@@ -556,6 +592,10 @@ def run_greenfield_frontier(
     )
     if pool_transform is not None:
         pools = pool_transform(pools)
+    if passed(deadline):
+        raise TimeLimitReached(
+            "The run time limit was reached during candidate generation, before any SEFI was "
+            "optimized. Increase wall_time_seconds.")
     return build_greenfield_frontier(
         pools,
         members,
@@ -569,6 +609,7 @@ def run_greenfield_frontier(
         global_epsilon_exponent=global_epsilon_exponent,
         progress=progress,
         minimum_point_count=minimum_point_count,
+        deadline=deadline,
     )
 
 

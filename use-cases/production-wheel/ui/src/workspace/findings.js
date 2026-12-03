@@ -123,7 +123,7 @@ const CHECKS = {
         : reasonText(reason).meaning || "The production workbook does not give enough information to model these products.",
     effect: (reason, raw) =>
       legacyPvFinding(reason, raw)
-        ? "Production version FIXED (the default) leaves them out. OPTIMIZED can include those whose SEFI has a production version with one positive lot size; ask the Assistant which ones, or import the workbook again to see them as a separate finding."
+        ? "Production version OPTIMIZED (the default) can include those whose SEFI has a production version with one positive lot size; FIXED leaves them out. Ask the Assistant which ones, or import the workbook again to see them as a separate finding."
         : `They are left out of every optimization run, with both production version settings (FIXED and OPTIMIZED). ${reasonText(reason).fix || "Fix the workbook and import it again to include them."}`,
     link: (reason) => ({ view: "fini_master", field: "exclusion_reason", value: reason || "" }),
   },
@@ -135,7 +135,7 @@ const CHECKS = {
         ? "Their \"Selected PV\" has no single positive lot size, but their SEFI has another production version with one positive lot size."
         : "Their \"Selected PV\" cell is empty, but their SEFI has a production version with one positive lot size in the production versions list.",
     effect: () =>
-      "You choose per run in the Optimizer workspace. With Production version FIXED (the default) these products are left out. With OPTIMIZED they are included and the optimizer chooses their production version. To use them with FIXED, fill in \"Selected PV\" and import the workbook again.",
+      "You choose per run in the Optimizer workspace. With Production version OPTIMIZED (the default) these products are included and the optimizer chooses their production version. With FIXED they are left out; fill in \"Selected PV\" and import the workbook again to include them with FIXED.",
     link: (reason) => ({ view: "fini_master", field: "exclusion_reason", value: reason || "" }),
   },
   PALLET_NONBLANK_SOURCE_DISCREPANCY: {

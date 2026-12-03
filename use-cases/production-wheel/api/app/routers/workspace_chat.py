@@ -111,7 +111,7 @@ def _public_event(event: dict) -> dict | None:
             "warnings") if key in event}
     if event_type == "profile_proposal":
         return {key: event[key] for key in ("type", "proposal_id", "profile_id", "profile_name",
-            "plant", "profile_revision", "summary", "change", "matrix_summary") if key in event}
+            "plant", "profile_revision", "summary", "change", "changes", "matrix_summary") if key in event}
     # The assistant stored a decision or generated SAP settings: the page refreshes its SAP card.
     if event_type == "decision_selected":
         return {key: event[key] for key in ("type", "run_id", "selection") if key in event}
@@ -120,9 +120,36 @@ def _public_event(event: dict) -> dict | None:
     return None
 
 
+def _is_ai_core_auth_error(error: Exception) -> bool:
+    """Tell whether a chat failure comes from SAP AI Core rejecting the app's credentials.
+
+    Covers the token request of the AI Core SDK (every subclass of
+    ``AIAPIAuthenticatorException``, e.g. "invalid_client / Bad credentials" after
+    a service key was rotated) and provider responses with HTTP 401 or 403. The
+    class is matched by name so this module does not import the SDK.
+
+    Args:
+        error: Exception raised while building or invoking the chat runtime.
+    Returns:
+        True when the application, not the user's workspace, cannot authenticate.
+    """
+    if getattr(error, "status_code", None) in (401, 403):
+        return True
+    return any(cls.__name__ == "AIAPIAuthenticatorException" for cls in type(error).__mro__)
+
+
 def chat_error_message(error: Exception) -> str:
     """Return actionable public failure guidance without exposing provider response data."""
     independent = " Submitted optimizer runs continue independently; check Run history before launching again."
+    if _is_ai_core_auth_error(error):
+        # A server configuration problem (expired or rotated AI Core credentials):
+        # say so, so users do not look for the cause in their own workspace.
+        return (
+            "The application could not authenticate with SAP AI Core, so the assistant is "
+            "unavailable for all users. This is a server configuration problem, not caused by "
+            "your workspace; contact the application administrator."
+            + independent
+        )
     if getattr(error, "status_code", None) == 429:
         return (
             "SAP AI Core's configured model reached its rate limit. Retry the chat after the quota recovers."

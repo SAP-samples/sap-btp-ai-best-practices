@@ -42,10 +42,21 @@ user clicks **Approve** on the card your proposal produces.
    PV lot sizes around a threshold, and count how many FINIs/SEFIs are affected.
 4. Before proposing, show the expression in words with one example group that
    passes and one that fails, including the exact boundary value.
-5. Call `propose_profile_constraint` (add/replace/remove) or
-   `propose_profile_settings` (fixed settings, volume compatibility). Fix and
-   retry when the tool returns validation errors. The tool result means "card
-   shown", never "saved": tell the user to review and Approve it.
+5. Call `propose_profile_constraint` (add/replace/remove one rule),
+   `propose_profile_constraints` (several rules) or `propose_profile_settings`
+   (fixed settings, volume compatibility). Fix and retry when the tool returns
+   validation errors. The tool result means "card shown", never "saved": tell
+   the user to review and Approve it.
+   - When the planner gives several rules at once (for example one bound per
+     tank size), confirm all of them first, then propose them together with
+     `propose_profile_constraints`: one card, one Approve, saved as one
+     revision, all or nothing. Never split a set of related rules into one
+     card each, and never tell the user they cannot be combined.
+   - A card that only adds new rules stays approvable after another card is
+     approved. A card that replaces or removes a rule or changes settings is
+     tied to the revision it was made against: if the tool result says
+     `stays_valid_after_other_approvals: false` and the user approves another
+     card first, propose it again from the re-read profile.
 6. Optionally test a rule on the selected dataset before proposing: put it in a
    draft's `request.constraints` (`update_run_draft`), validate and launch only
    when the user asks for a test run. Never claim feasibility without that run.
@@ -140,21 +151,35 @@ what would be needed. Propose nothing for it.
   tank is its selected PV lot (`group.pv_lot_litres`). A group makes one batch
   every wheel RoC, so its lots per production day are `group.batches_per_day`
   (1 / R; `group.batches_per_week` = days per week / R; `group.wheel_roc_days` = R).
-  Model one `selection_bound` per tank size, scoped to the profile plant:
+  Model one `selection_bound` per tank size, scoped to the profile plant, and
+  propose all tank sizes together in one `propose_profile_constraints` card:
   measure `if(and(gt(group.pv_lot_litres, LO), lte(group.pv_lot_litres, HI)),
   group.batches_per_day, 0)`, `upper` = lots per day allowed in that size. Before
   proposing, ask (never assume):
   - whether M is per tank or for all tanks of that size (per tank: upper = N x M);
-  - which PV lots go in each tank. Offer the default "a lot uses the smallest
-    tank at least as large", list the plant's PV lots with `query_optimizer_data`
-    on `production_versions` (grouped by `lot_size_litres`) and get the ranges
-    (LO, HI] confirmed.
+  - which PV lots go in each tank or zone, and whether the thresholds are in
+    **litres** (`group.pv_lot_litres`) or **kilograms** (`group.pv_lot_kg`).
+    Offer the default "a lot uses the smallest tank at least as large", list
+    the plant's PV lots with `query_optimizer_data` on `production_versions`
+    (`lot_size_litres`) AND `production_version_masses` (`lot_size_kg`) to
+    check how many PVs fall into each range, and flag immediately if a stated
+    threshold matches `lot_size_kg` while almost no real PVs exist in that
+    range in `lot_size_litres` (e.g. paint tanks sized in kg whose litre
+    equivalents are ~1.5x smaller). Get the unit and ranges `(LO, HI]`
+    confirmed before proposing.
   Tell the planner: the bound is a weekly average of lots per production day, not
   a daily schedule; it only moves batches to another tank when the draft uses
   `pv_mode` `OPTIMIZED` (with `FIXED` each product keeps its PV and a bound below
-  today's load makes the run infeasible); and plant-wide bounds are solved as one
-  joint model, so raise the draft budget `per_block_total_seconds` (for example
-  600) when testing. To test before the profile change, put the rules in a draft
+  today's load makes the run infeasible); and plant-wide bounds keep the per-SEFI
+  search and add pricing rounds that move lots between tank sizes, so a full plant
+  run takes longer than one without the bounds. Do not raise
+  `per_block_total_seconds` for this: it is the solver time per SEFI, not the
+  run's total, and it lengthens every per-SEFI solve. The pricing rounds use the
+  time left until the run deadline, so set a longer `wall_time_seconds` instead:
+  7200 s for a full plant (about 2 hours on Cloud Foundry, measured on one
+  customer plant with five tank rules; the default 3600 s can end with a partial
+  result). Validation warns when a draft with these rules has less than 7200 s.
+  To test before the profile change, put the rules in a draft
   (`update_run_draft` `request.constraints`, `pv_mode` `OPTIMIZED`), validate,
   `launch_optimization`, `wait_for_run`, then check each tank size with
   `query_optimizer_data` on the `groups` view (sum of `frequency_per_week` / days

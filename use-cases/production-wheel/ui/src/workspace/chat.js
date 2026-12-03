@@ -204,7 +204,9 @@ export function mountChat(app) {
 
   const proposalHandlers = {
     async approve(proposal) {
-      const { path, body } = changeRequest(proposal.profile_id, proposal.profile_revision, proposal.change);
+      // A batch card sends its list of changes; the server saves them as one revision.
+      const change = Array.isArray(proposal.changes) ? proposal.changes : proposal.change;
+      const { path, body } = changeRequest(proposal.profile_id, proposal.profile_revision, change);
       const saved = await request(path, "POST", body);
       app.events.dispatchEvent(new CustomEvent("profile-changed", { detail: { profile_id: proposal.profile_id } }));
       history.push({ role: "user", content: decisionNote(proposal, true, saved.revision) });
