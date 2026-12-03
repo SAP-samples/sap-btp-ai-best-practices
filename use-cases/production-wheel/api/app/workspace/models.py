@@ -29,9 +29,14 @@ class ExecutionBudget(StrictModel):
     # nondominated points survive (clamped to frontier_points).
     min_frontier_points: int = Field(default=30, ge=2, le=100)
     block_options_per_block: int = Field(default=5, ge=2, le=100)
+    # Solver time of ONE SEFI block in the per-SEFI search (not the run's total).
+    # The plant-rule price loop and the joint (preferred line) path use the time
+    # left until the run deadline instead.
     per_block_total_seconds: float = Field(default=120, gt=0, le=86400)
     block_workers: int = Field(default=2, ge=1, le=16)
     global_epsilon_exponent: float = Field(default=2, ge=1, le=10)
+    # The run's total time. Plant-wide rules on a full plant: about 7200 s on
+    # Cloud Foundry (validation warns below that, see app/workspace/run_budget.py).
     wall_time_seconds: int = Field(default=3600, ge=10, le=172800)
 
 

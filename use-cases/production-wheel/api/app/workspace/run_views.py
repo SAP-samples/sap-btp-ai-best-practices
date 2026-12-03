@@ -33,6 +33,8 @@ _RESULT_METADATA_FIELDS = (
     "minimum_frontier_points",
     "frontier_points_retained",
     "frontier_shortfall",
+    "time_limited",
+    "time_limit_detail",
 )
 
 
@@ -102,10 +104,23 @@ def configuration_summary(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def run_summary(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Return compact run-list identity and lifecycle fields without nested payloads."""
+    """Return compact run-list identity and lifecycle fields without nested payloads.
 
+    A completed run whose search the time limit cut (a partial result) also
+    carries ``time_limited`` (True) and ``time_limit_detail`` from its published
+    metadata; other runs omit both, keeping compact views unchanged.
+    """
+
+    metadata = record.get("metadata")
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    partial = (
+        {"time_limited": True, "time_limit_detail": _text(metadata.get("time_limit_detail")) or ""}
+        if metadata.get("time_limited")
+        else {}
+    )
     return {
-        key: record.get(key)
+        **partial,
+        **{key: record.get(key)
         for key in (
             "run_id",
             "revision",
@@ -127,7 +142,7 @@ def run_summary(record: Mapping[str, Any]) -> dict[str, Any]:
             "results_ready",
             "cancel_requested",
             "worker_id",
-        )
+        )},
     }
 
 

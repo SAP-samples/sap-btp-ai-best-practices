@@ -529,6 +529,38 @@ def test_profile_proposals_validate_without_saving_and_emit_cards():
     assert applied["settings"]["maximum_group_size"] == 2
 
 
+def test_batch_proposal_shows_one_card_that_saves_every_rule_together():
+    """propose_profile_constraints validates the whole list, emits one card and never writes."""
+    import pytest
+    from test_plant_profiles import fixture, line_cap_rule
+    service, _, profile = fixture()
+    events = []
+    tools = {tool.name: tool for tool in workspace_tools(service, "context-b", events.append)}
+    service.context("context-b", {"plant_profile_id": profile["profile_id"]})
+    changes = [{"action": "add_constraint", "constraint": line_cap_rule(f"tank-{size}")} for size in (500, 3500, 5000)]
+    result = tools["propose_profile_constraints"].invoke({"summary": "Three tank capacities.", "changes": changes})
+    assert result["status"] == "awaiting_user_approval" and result["change_count"] == 3
+    assert result["stays_valid_after_other_approvals"] is True
+    card = events[-1]
+    assert card["type"] == "profile_proposal" and "change" not in card and len(card["changes"]) == 3
+    assert service.get_plant_profile(profile["profile_id"])["rules"] == profile["rules"]
+    count = len(events)
+    # Duplicate identifiers inside one batch fail on the second item.
+    with pytest.raises(ValueError, match="change 2 of 2"):
+        tools["propose_profile_constraints"].invoke({"summary": "dup", "changes": [changes[0], changes[0]]})
+    with pytest.raises(ValueError, match="change 2: constraint.description"):
+        tools["propose_profile_constraints"].invoke({"summary": "x", "changes": [changes[0],
+            {"action": "add_constraint", "constraint": {**line_cap_rule("y"), "description": ""}}]})
+    with pytest.raises(ValueError, match="2 to"):
+        tools["propose_profile_constraints"].invoke({"summary": "one", "changes": changes[:1]})
+    with pytest.raises(ValueError, match="action must be"):
+        tools["propose_profile_constraints"].invoke({"summary": "x", "changes": [changes[0], {"action": "update_settings"}]})
+    assert len(events) == count
+    saved = service.apply_plant_profile_changes(profile["profile_id"], card["profile_revision"], card["changes"])
+    assert saved["revision"] == profile["revision"] + 1
+    assert {"tank-500", "tank-3500", "tank-5000"} <= {r["constraint_id"] for r in saved["rules"]}
+
+
 def test_assistant_extends_profile_matrix_with_dataset_volumes():
     """Coverage lists dataset volumes; a rule-based proposal keeps current pairs and shows a summary."""
     from test_plant_profiles import fixture
@@ -559,6 +591,10 @@ def test_chat_forwards_profile_proposals():
         "profile_name": "n", "plant": "P", "profile_revision": 1, "summary": "s",
         "change": {"action": "remove_constraint", "constraint_id": "c"}, "secret": "no"})
     assert event["change"]["constraint_id"] == "c" and "secret" not in event
+    batch = _public_event({"type": "profile_proposal", "proposal_id": "p", "profile_id": "x",
+        "profile_name": "n", "plant": "P", "profile_revision": 1, "summary": "s",
+        "changes": [{"action": "remove_constraint", "constraint_id": "c"}]})
+    assert batch["changes"][0]["constraint_id"] == "c"
 
 
 def test_explicit_null_selection_clears_stale_session_context():

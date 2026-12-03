@@ -12,7 +12,7 @@ go to the audit sheets written by ``sap_settings_export``.
 
 Where the template names a site (its central-DC sheet), a generic name is used.
 The template's hidden planner-group sheet is not reproduced: the planner split
-of recipe characters is not supported (see ``docs/sap-settings-generation.md``).
+of recipe characters is not supported.
 """
 
 from __future__ import annotations

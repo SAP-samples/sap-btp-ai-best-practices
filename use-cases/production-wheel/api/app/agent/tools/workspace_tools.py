@@ -13,7 +13,8 @@ from langchain_core.tools import BaseTool, tool
 from app.workspace.import_settings import build_settings_proposal, pending_import_summary
 from app.workspace.models import QuerySpec, RunSubmission
 from production_wheel.extraction.frequencies import ALL_AVAILABLE
-from app.workspace.plant_profiles import apply_profile_change, upgrade_settings
+from app.workspace.plant_profiles import (MAX_BATCH_CHANGES, apply_profile_change, apply_profile_changes,
+    only_adds_constraints, upgrade_settings)
 from production_wheel.volume_classes import NEAREST_CLASS, label_sort_key
 from app.workspace.matrix_description import expand_matrix_description, summarize_matrix_change
 from .dataset_views import dataset_list_entry
@@ -87,13 +88,9 @@ def workspace_tools(
         Nothing is saved here: the browser card applies it only after the user clicks
         Approve, through the same apply_profile_change validation and revision check.
         """
-        if not summary or not summary.strip():
-            raise ValueError("Provide a plain-language summary of the proposed change for the user")
+        proposal = proposal_event(profile, summary)
         apply_profile_change(profile, change)
-        proposal = {"type": "profile_proposal", "proposal_id": uuid.uuid4().hex,
-            "profile_id": profile["profile_id"], "profile_name": profile["name"],
-            "plant": profile["plant"], "profile_revision": profile["revision"],
-            "summary": summary.strip(), "change": change}
+        proposal["change"] = change
         if change.get("matrix_rows") is not None:
             # Reviewable difference shown on the card and returned to the model,
             # so neither has to read every ordered pair.
@@ -115,13 +112,55 @@ def workspace_tools(
                         reclassified_volumes=preview["reclassified_volumes"],
                         unclassified_volumes=[item["volume"] for item in preview["dataset_volumes"]
                                               if item.get("proposed_class") is None])
+        return show_card(proposal, [change])
+
+    def show_card(proposal, changes):
+        """Emit a validated proposal card and build the tool result for the model.
+
+        Args:
+            proposal: ``profile_proposal`` event carrying ``change`` or ``changes``.
+            changes: The same changes as a list, to tell the model whether the card
+                stays approvable after the user approves another card first.
+
+        Returns:
+            Tool result with status awaiting_user_approval (never "saved").
+        """
         emit(proposal)
+        independent = only_adds_constraints(changes)
         result = {"status": "awaiting_user_approval", "proposal_id": proposal["proposal_id"],
-            "profile_revision": profile["revision"],
-            "note": "Shown to the user as an approval card. It is NOT saved until the user approves it in the UI."}
+            "profile_revision": proposal["profile_revision"], "change_count": len(changes),
+            "stays_valid_after_other_approvals": independent,
+            "note": "Shown to the user as one approval card. It is NOT saved until the user approves it in the UI."
+                    + ("" if independent else " If the user approves another card first, this one must be proposed again.")}
         if "matrix_summary" in proposal:
             result["matrix_summary"] = proposal["matrix_summary"]
         return result
+
+    def proposal_event(profile, summary):
+        """Common fields of a profile_proposal card for one profile revision."""
+        if not summary or not summary.strip():
+            raise ValueError("Provide a plain-language summary of the proposed change for the user")
+        return {"type": "profile_proposal", "proposal_id": uuid.uuid4().hex,
+            "profile_id": profile["profile_id"], "profile_name": profile["name"],
+            "plant": profile["plant"], "profile_revision": profile["revision"],
+            "summary": summary.strip()}
+
+    def constraint_change(action, constraint=None, constraint_id=None):
+        """Build one add/replace/remove ProfileChange dict, requiring reviewable wording.
+
+        Raises:
+            ValueError: a constraint without source_text or description.
+        """
+        if constraint is not None:
+            for key in ("source_text", "description"):
+                if not str(constraint.get(key) or "").strip():
+                    raise ValueError(f"constraint.{key} is required so the user can review it in Settings")
+        change = {"action": action}
+        if constraint is not None:
+            change["constraint"] = constraint
+        if constraint_id is not None:
+            change["constraint_id"] = constraint_id
+        return change
 
     @tool
     def get_plant_profile_details(profile_id: str | None = None) -> dict:
@@ -158,16 +197,47 @@ def workspace_tools(
         constraint_id (remove): the rule to remove.
         summary: what the user is approving, in plain language.
         The change is validated now but only saved after the user approves the card."""
-        if constraint is not None:
-            for key in ("source_text", "description"):
-                if not str(constraint.get(key) or "").strip():
-                    raise ValueError(f"constraint.{key} is required so the user can review it in Settings")
-        change = {"action": action}
-        if constraint is not None:
-            change["constraint"] = constraint
-        if constraint_id is not None:
-            change["constraint_id"] = constraint_id
+        change = constraint_change(action, constraint, constraint_id)
         return propose(selected_profile(profile_id), change, summary)
+
+    @tool
+    def propose_profile_constraints(
+        changes: list[dict],
+        summary: str,
+        profile_id: str | None = None,
+    ) -> dict:
+        """Propose several constraint changes of one plant profile as ONE approval card.
+
+        Use this whenever the planner gives more than one rule at once (for example
+        one selection_bound per tank size): the user approves them with one click
+        and they are saved together as one profile revision, all or nothing.
+        changes: 2 to 20 items, applied in order, each
+            {"action": "add_constraint" | "replace_constraint" | "remove_constraint",
+             "constraint": {...} (add/replace, same grammar and required
+             source_text/description as propose_profile_constraint),
+             "constraint_id": "..." (remove)}.
+        summary: what the user is approving, in plain language, covering every rule.
+        The whole list is validated now; an error names the failing item. Nothing
+        is saved until the user approves the card. A card that only adds new rules
+        stays approvable after other cards are approved."""
+        if not isinstance(changes, list) or not 2 <= len(changes) <= MAX_BATCH_CHANGES:
+            raise ValueError(f"changes must list 2 to {MAX_BATCH_CHANGES} items; use propose_profile_constraint for one")
+        built = []
+        for position, item in enumerate(changes, start=1):
+            if not isinstance(item, dict) or item.get("action") not in ("add_constraint", "replace_constraint", "remove_constraint"):
+                raise ValueError(f"change {position}: action must be add_constraint, replace_constraint or remove_constraint")
+            unknown = set(item) - {"action", "constraint", "constraint_id"}
+            if unknown:
+                raise ValueError(f"change {position}: unknown keys {sorted(unknown)}")
+            try:
+                built.append(constraint_change(item["action"], item.get("constraint"), item.get("constraint_id")))
+            except ValueError as exc:
+                raise ValueError(f"change {position}: {exc}") from exc
+        profile = selected_profile(profile_id)
+        proposal = proposal_event(profile, summary)
+        apply_profile_changes(profile, built)
+        proposal["changes"] = built
+        return show_card(proposal, built)
 
     @tool
     def propose_profile_settings(
@@ -684,6 +754,7 @@ def workspace_tools(
         select_plant_profile,
         get_plant_profile_details,
         propose_profile_constraint,
+        propose_profile_constraints,
         propose_profile_settings,
         get_dataset_volume_coverage,
         get_pending_import,

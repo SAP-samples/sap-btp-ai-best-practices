@@ -162,6 +162,7 @@ class ProductionVersion:
     pv_id: str
     nominal_lot_litres: float | None
     active: bool = True
+    nominal_lot_kg: float | None = None
 
     @property
     def block_key(self) -> BlockKey:
@@ -192,6 +193,7 @@ class ProductionVersion:
             pv_id=str(_value(record, "pv_id", "production_version")),
             nominal_lot_litres=_value(record, "nominal_lot_litres", "lot_size_litres"),
             active=bool(_value(record, "active", default=True)),
+            nominal_lot_kg=_value(record, "nominal_lot_kg", "lot_size_kg"),
         )
 
 
@@ -218,6 +220,8 @@ class Candidate:
     # production_wheel.cycle_stock right before coefficients; own candidate_hash,
     # same membership_hash as its single version).
     cycle_stock_strategy: str = "single"
+    # Optional nominal PV lot mass in kg (from production_version_masses); None when unavailable.
+    nominal_lot_kg: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

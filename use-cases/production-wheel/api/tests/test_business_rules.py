@@ -16,16 +16,21 @@ def expression(op, *args, **values):
     return {"op": op, "args": list(args), **values}
 
 
-def fixture_inputs(blocks=("S",)):
-    """Create two compatible FINIs per block with independently known coverage."""
-    members = tuple(CandidateMember.from_record({
+def fixture_records(blocks=("S",)):
+    """FINI source records: two compatible FINIs per block with known coverage."""
+    return [{
         "fini_id": f"{block}{i}", "plant": "P", "sefi": block,
         "eligible_lines": "4|6", "demand_litres": demand,
         "pallet_litres": 10, "package_volume": 2, "fixed_pv": "PV1",
         "lot_size_considered_litres": 60, "source_horizon_days": 250,
         "xyz_x_dc_count": int(i == 0), "xyz_y_dc_count": 0,
         "xyz_z_dc_count": int(i == 1), "pck_code": "CAN",
-    }) for block in blocks for i, demand in enumerate((1000, 100)))
+    } for block in blocks for i, demand in enumerate((1000, 100))]
+
+
+def fixture_inputs(blocks=("S",)):
+    """Create two compatible FINIs per block with independently known coverage."""
+    members = tuple(CandidateMember.from_record(record) for record in fixture_records(blocks))
     return CanonicalInputs(Path("."), (), members,
         tuple(ProductionVersion("P", block, "PV1", 100) for block in blocks))
 
@@ -92,13 +97,48 @@ def test_missing_optional_data_is_not_treated_as_zero():
 
 
 def test_joint_frontier_report_accepts_unconstrained_anchors():
-    """Persistable joint results label anchors without fabricating epsilon bounds."""
+    """Persistable joint results label anchors without fabricating epsilon bounds.
+
+    Plant totals now use the rule-coupled path; the joint master (still used for
+    a preferred line or a missing singleton cover) is called directly here.
+    """
+    from production_wheel.candidates.generation import generate_candidate_pools
+    from production_wheel.joint_frontier import build_joint_frontier
     from production_wheel.result_bundle import build_result_bundle
-    inputs, _, result = solve_rules([{'kind': 'selection_bound', 'constraint_id': 'total',
-        'approval_status': 'approved', 'measure': expression('literal', value=1), 'upper': 2}])
+    inputs = fixture_inputs()
+    request = SolveRequest.model_validate({"config": {"coverage_mode": "PARETO", "matrix_mode": "OFF"},
+        "constraints": [{'kind': 'selection_bound', 'constraint_id': 'total', 'approval_status': 'approved',
+                         'measure': expression('literal', value=1), 'upper': 2}]})
+    compiled = compile_request(request, inputs)
+    members = compiled.inputs.members_for(compiled.config)
+    pools = compiled.filter_pools(generate_candidate_pools(members, compiled.inputs.production_versions,
+                                                           compiled.config))
+    result = build_joint_frontier(pools, members, compiled.config, point_count=3, total_seconds=10)
     bundle = build_result_bundle(result, inputs)
     assert bundle.metadata['integrity_valid']
     assert 'anchor' in bundle.artifacts['solution_report.md']
+
+
+def test_rule_coupled_frontier_bundle_is_valid_and_marks_both_anchors():
+    """Plant totals use the coupled block path; its bundle passes the frontier artifact checks."""
+    import tempfile
+    from production_wheel.greenfield_reporting import (validate_greenfield_frontier_artifacts,
+                                                       write_greenfield_frontier_artifacts)
+    from production_wheel.result_bundle import build_result_bundle
+    inputs, _, result = solve_rules([{'kind': 'selection_bound', 'constraint_id': 'total',
+        'approval_status': 'approved', 'measure': expression('literal', value=1), 'upper': 2}])
+    assert result.block_execution_mode == 'rule_coupled_block_options' and result.points
+    assert all(len(p.selected) <= 2 for p in result.points)
+    assert any(p.coverage_anchor_match for p in result.points)
+    assert any(p.operations_anchor_match for p in result.points)
+    assert all(p.proof_scope != 'exact' for p in result.points)
+    assert build_result_bundle(result, inputs).metadata['integrity_valid']
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "frontier"
+        rows = [{**record, "model_status": "modeled"} for record in fixture_records()]
+        write_greenfield_frontier_artifacts(output, rows, inputs.production_versions, result)
+        verification = validate_greenfield_frontier_artifacts(output)
+    assert verification['valid'], verification.get('errors')
 
 
 def test_three_tier_runner_classes_and_fingerprint():
@@ -296,3 +336,64 @@ def test_tank_capacity_bound_moves_batches_to_the_larger_tank():
     assert all(small_tank_lots_per_day(p, compiled.config) <= 0.01 + 1e-9 for p in capped.points)
     _, impossible = solve_tanks([tank_capacity_rule(0, 1000, 0.005, "all-tanks")])
     assert not impossible.points
+
+
+def test_pv_lot_kg_rule_uses_production_version_masses_and_fails_explicitly_when_missing():
+    """group.pv_lot_kg reads nominal PV mass from production_version_masses and rejects missing mass."""
+    from production_wheel.business_rules import linear_rows
+    from production_wheel.candidates import generate_candidate_pools
+    from production_wheel.scenarios import canonical_inputs_from_tables
+
+    base_tables = {
+        "fini_master": [
+            {
+                "material": "F1", "plant": "P", "sefi": "S", "eligible_lines": "L1",
+                "forecast_litres_12m": 1000, "pallet_litres_resolved": 100, "package_volume": 1.0,
+                "fixed_pv": "PV1", "fixed_lot_litres": 100, "model_status": "modeled",
+                "optimized_pv_model_status": "modeled",
+            }
+        ],
+        "production_versions": [
+            {"plant": "P", "sefi": "S", "production_version": "PV1", "lot_size_litres": 100, "active": True},
+            {"plant": "P", "sefi": "S", "production_version": "PV2", "lot_size_litres": 150, "active": True},
+        ],
+        "production_version_masses": [
+            {"plant": "P", "sefi": "S", "sefi_plant_key": "S/P", "production_version": "PV1", "lot_size_kg": 150, "lot_size_litres": 100},
+            {"plant": "P", "sefi": "S", "sefi_plant_key": "S/P", "production_version": "PV2", "lot_size_kg": 250, "lot_size_litres": 150},
+        ],
+    }
+    kg_rule = {
+        "kind": "selection_bound",
+        "constraint_id": "zone-a-kg",
+        "approval_status": "approved",
+        "scope": {"plant": "P"},
+        "upper": 0.0,
+        "measure": expression(
+            "if",
+            expression("gte", expression("field", field="group.pv_lot_kg"), expression("literal", value=200)),
+            expression("field", field="group.batches_per_week"),
+            expression("literal", value=0),
+        ),
+    }
+    inputs = canonical_inputs_from_tables(base_tables)
+    request = SolveRequest.model_validate({
+        "config": {"coverage_mode": "PARETO", "matrix_mode": "OFF", "pv_mode": "OPTIMIZED"},
+        "constraints": [kg_rule],
+    })
+    compiled = compile_request(request, inputs)
+    result = run_greenfield_frontier(
+        compiled.inputs, compiled.config, point_count=2, block_option_count=2,
+        per_block_total_seconds=10, block_worker_count=1, pool_transform=compiled.filter_pools,
+    )
+    assert result.points and not result.block_failures
+    # PV2 (250 kg >= 200 kg) is excluded by the 0 batches/week cap, leaving PV1 (150 kg).
+    for point in result.points:
+        assert all(sel.candidate.pv_id == "PV1" and sel.candidate.nominal_lot_kg == 150.0 for sel in point.selected)
+
+    # Without production_version_masses, referencing group.pv_lot_kg raises an explicit missing-field error.
+    no_mass_inputs = canonical_inputs_from_tables({k: v for k, v in base_tables.items() if k != "production_version_masses"})
+    compiled_missing = compile_request(request, no_mass_inputs)
+    members = compiled_missing.inputs.members_for(compiled_missing.config)
+    pools = generate_candidate_pools(members, compiled_missing.inputs.production_versions, compiled_missing.config)
+    with pytest.raises(ValueError, match="group.pv_lot_kg"):
+        linear_rows([c for pool in pools for c in pool.candidates], members, compiled_missing.config)

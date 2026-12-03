@@ -159,6 +159,36 @@ match the pinned one in the API requirements and the worker must be redeployed b
 the user before rerunning.
 When neither report nor log was saved (older runs), `recheck_run_inputs` re-runs
 the input checks on the run's frozen configuration.
+`wall_time_limit` (failure type or run stage) means the run time limit passed
+before anything could be published: candidate generation or the joint model
+build used the time. Suggest a longer `wall_time_seconds`, not fewer rules.
+
+### Partial results at the time limit
+
+A completed run with `time_limited` true reached its `wall_time_seconds` before
+the search finished. Its points are valid but partial; `time_limit_detail` says
+what was cut (SEFIs that kept one FINI per group, SEFIs that stopped refining,
+a stopped price loop for plant rules, or skipped joint points). Say so before
+discussing the trade-offs, and suggest rerunning with a longer
+`wall_time_seconds` (plant-wide rules on a full plant: about 7200 s).
+
+### Run budget for plant-wide rules
+
+`per_block_total_seconds` is the solver time of one SEFI in the per-SEFI search,
+not the run's total. Plant-wide rules (`selection_bound` rules such as tank
+capacities, or a `preferred_line`) add a plant-wide search after or instead of
+the per-SEFI search, and that search uses the time left until the run deadline.
+So `wall_time_seconds` decides how complete it is; raising
+`per_block_total_seconds` does not help and makes every per-SEFI solve longer.
+On a full plant with plant-wide rules, recommend `wall_time_seconds` 7200
+(measured on one customer plant: candidate generation about 22 minutes on Cloud
+Foundry, a complete search about 2 hours).
+
+When `validate_run_draft` returns the warning that starts with "This draft has
+plant-wide rules", tell the user before launching: the run may end with a
+partial result, and 7200 s is the recommended wall time. Offer to set
+`budget.wall_time_seconds` to 7200 with `update_run_draft`; launch with the
+shorter time only if the user chooses it. The warning does not block the launch.
 
 
 ## Global member cap
@@ -211,14 +241,14 @@ Unknown required inputs fail closed.
 frontier_points: requested global samples (2 to 100, default 30).
 min_frontier_points: retained-point target (2 to 100, default 30, clamped to frontier_points). When duplicates or dominated portfolios leave fewer points, extra solves split the widest gaps with the same low-Changeover bias. The run reports frontier_shortfall if the curve has fewer distinct trade-offs.
 block_options_per_block: retained candidate partitions explored per block (2 to 100, default 5). Not the number of individual candidate groups.
-per_block_total_seconds: total solver time per block (default 120 s), shared across its solves. Not a guaranteed whole-run duration.
+per_block_total_seconds: solver time of one SEFI block in the per-SEFI search (default 120 s), shared across that SEFI's solves. It is per SEFI, not the run's total: with 40 SEFIs and 2 workers this search alone can take up to about 40 x 120 / 2 = 2400 s. Raising it does not help plant-wide rules.
 block_workers: concurrent blocks (1 to 16, default 2). More workers increase CPU and memory use.
 global_epsilon_exponent: spacing bias (1 to 10, default 2). 1 is uniform; above 1 emphasizes low-Changeover points.
-wall_time_seconds: overall job deadline (10 to 172800, default 3600).
+wall_time_seconds: the run's total time (10 to 172800, default 3600). The search stops early enough to publish what it found: a run cut by this limit completes as a partial result (time_limited, with a note saying what was cut). Plant-wide rules on a full plant can need about 2 hours on Cloud Foundry: use 7200; validation warns when a draft with plant-wide rules has less.
 
 Example: 33 points, 10 block options, 120 seconds, 4 workers, exponent 2.
 More time cannot recover candidate groups omitted from a restricted pool.
-For coupled business rules, per_block_total_seconds bounds joint solver stages for the requested frontier. Preprocessing is additional, and wall_time_seconds remains the overall job limit.
+For plant-wide business rules (selection bounds such as tank capacities), per_block_total_seconds still bounds each SEFI's solves; the run then adds pricing rounds that coordinate the SEFIs under the rule rows. These rounds may use the time left until the run deadline and usually stop earlier (no further improvement, or 10 rounds per objective). With a preferred line, one joint model covers the plant and its solves share the time left until the run deadline. In both cases wall_time_seconds, not per_block_total_seconds, sets how long the plant-wide search can run.
 
 
 ## Complete optimizer configuration
@@ -282,6 +312,7 @@ profile editing or removal. Name, plant and numeric settings are edited in
 Settings; the Excel matrix is uploaded there, or proposed from this chat (see
 "Matrix coverage and generating a matrix"). Plant constraints are added,
 changed or removed in this chat: propose them with `propose_profile_constraint`
-or `propose_profile_settings` and the user approves the card. Approved
+(one rule), `propose_profile_constraints` (several rules, one card) or
+`propose_profile_settings` and the user approves the card. Approved
 constraints appear in the Settings "Plant constraints" list, where they can also
 be removed.

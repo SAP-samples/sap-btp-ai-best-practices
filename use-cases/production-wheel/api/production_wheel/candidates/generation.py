@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from itertools import combinations
+import math
 from typing import TypeAlias
 
 from production_wheel.matrix import (
@@ -122,6 +123,24 @@ def _version_lots(
     return {pv: tuple(sorted(values)) for pv, values in sorted(lots.items())}
 
 
+def _version_masses(
+    versions: Sequence[ProductionVersion], block_key: BlockKey
+) -> dict[str, float]:
+    """Return unambiguous positive nominal PV lot masses in kg by active PV identifier."""
+
+    masses: dict[str, set[float]] = defaultdict(set)
+    for version in versions:
+        if (
+            version.block_key == block_key
+            and version.is_positive
+            and version.nominal_lot_kg is not None
+        ):
+            value = float(version.nominal_lot_kg)
+            if math.isfinite(value) and value > 0:
+                masses[version.pv_id].add(value)
+    return {pv: next(iter(values)) for pv, values in masses.items() if len(values) == 1}
+
+
 def _optimized_versions(
     versions: Sequence[ProductionVersion], block_key: BlockKey
 ) -> tuple[tuple[str, float], ...]:
@@ -174,6 +193,11 @@ def _block_fingerprint(
                 "pv_id": version.pv_id,
                 "nominal_lot_litres": version.nominal_lot_litres,
                 "active": version.active,
+                **(
+                    {"nominal_lot_kg": version.nominal_lot_kg}
+                    if config.business_rules and version.nominal_lot_kg is not None
+                    else {}
+                ),
             }
             for version in sorted(
                 (item for item in versions if item.block_key == block_key),
@@ -365,6 +389,7 @@ def _candidate_configurations(
         return ()
     block_key = by_id[member_ids[0]].block_key
     lots = _version_lots(versions, block_key)
+    masses = _version_masses(versions, block_key)
     alternatives = (
         _fixed_version(member_ids, by_id, lots)
         if config.pv_mode is PVMode.FIXED
@@ -404,6 +429,7 @@ def _candidate_configurations(
                 matrix_unknown_pairs=unknown_pairs,
                 matrix_evidence_pairs=evidence_pairs,
                 selected_line=line,
+                nominal_lot_kg=masses.get(pv_id),
             )
             result.append(candidate)
     return tuple(result)

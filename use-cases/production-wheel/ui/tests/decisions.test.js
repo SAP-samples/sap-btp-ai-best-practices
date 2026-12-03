@@ -5,6 +5,7 @@ import {
   CHANGEOVER_FOOTNOTE,
   frontierDatasets,
   frontierNote,
+  timeLimitNote,
   keyPoints,
   pointIndexAt,
   scenarioRows,
@@ -66,6 +67,14 @@ test("rows carry rounded metrics, the selection flag and the changeover footnote
 test("a shortfall note appears only when the frontier missed its target", () => {
   assert.equal(frontierNote(scenarios()), "");
   assert.match(frontierNote({ ...scenarios(), frontier_shortfall: true, frontier_points_retained: 5 }), /only 5 distinct/);
+});
+
+test("a time-limit note explains a partial result and precedes the shortfall note", () => {
+  assert.equal(timeLimitNote(scenarios()), "");
+  const partial = { ...scenarios(), time_limited: true, time_limit_detail: "12 of 43 SEFIs were not optimized." };
+  assert.match(timeLimitNote(partial), /^Partial result: .*12 of 43 SEFIs.*wall_time_seconds/);
+  const both = frontierNote({ ...partial, frontier_shortfall: true, frontier_points_retained: 5 });
+  assert.match(both, /^Partial result: .*only 5 distinct/);
 });
 
 test("cycle stock group counts appear only for points that use runner multiples", () => {

@@ -103,8 +103,8 @@ const views = {
  * Listed in the order shown in selects, starting with the profile default.
  */
 export const MATRIX_MODE_LABELS = {
-  FLEXIBLE: "Avoid allowed",
   DIAGNOSTIC: "Prefer compatible",
+  FLEXIBLE: "Avoid allowed",
   HARD: "Strict",
   OFF: "Ignore table",
 };

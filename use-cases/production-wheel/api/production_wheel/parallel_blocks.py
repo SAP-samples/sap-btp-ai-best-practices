@@ -3,24 +3,31 @@
 from __future__ import annotations
 
 import multiprocessing
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, TimeoutError as FuturesTimeout, as_completed
 from dataclasses import dataclass
 from typing import Callable, Mapping, Sequence
 
 from production_wheel.candidates import CandidateMember, CandidatePool
 from production_wheel.candidates.models import BlockKey
+from production_wheel.deadline import remaining
 from production_wheel.pareto import (
     GreenfieldBlockFailure,
     GreenfieldBlockOption,
     GreenfieldBlockSessionAudit,
     GreenfieldBlockSolveAudit,
     _build_one_greenfield_block_options,
+    _deadline_fallback_options,
 )
 from production_wheel.schemas import RunConfig
 
 _POOLS: Mapping[BlockKey, CandidatePool] = {}
 _MEMBERS: Mapping[BlockKey, tuple[CandidateMember, ...]] = {}
 _CONFIG: RunConfig | None = None
+# A block still running this long after the deadline is killed and gets the
+# single-FINI fallback. Blocks normally stop within seconds (tiers are capped by
+# the deadline), but a long HiGHS presolve or a model build under memory
+# pressure ignores the cap: measured overruns of 4-6 minutes on a full plant.
+HARD_STOP_GRACE_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,12 +52,17 @@ def _solve_registered_block(
     block_key: BlockKey,
     option_count: int,
     stage_seconds: float,
+    deadline: float | None = None,
 ) -> tuple[
     tuple[GreenfieldBlockOption, ...],
     tuple[GreenfieldBlockSolveAudit, ...],
     GreenfieldBlockSessionAudit,
 ]:
-    """Solve one fork-inherited block without serializing its candidate pool."""
+    """Solve one fork-inherited block without serializing its candidate pool.
+
+    ``deadline`` is a ``time.monotonic()`` value; the monotonic clock is shared
+    by forked workers, so the parent's deadline applies unchanged.
+    """
 
     if _CONFIG is None:
         raise RuntimeError("parallel block worker context is not initialized")
@@ -60,6 +72,7 @@ def _solve_registered_block(
         _CONFIG,
         option_count,
         stage_seconds,
+        deadline,
     )
 
 
@@ -80,6 +93,7 @@ def _run_batch(
     time_limits: Mapping[BlockKey, float],
     worker_count: int,
     on_complete: Callable[[], None] | None = None,
+    deadline: float | None = None,
 ) -> tuple[
     list[
         tuple[
@@ -91,11 +105,17 @@ def _run_batch(
     ],
     list[GreenfieldBlockFailure],
 ]:
-    """Run one size-compatible batch and retain every completed result."""
+    """Run one size-compatible batch and retain every completed result.
+
+    With a ``deadline``, results are awaited until the hard stop (deadline plus
+    ``HARD_STOP_GRACE_SECONDS``). Workers still running then are killed and
+    their blocks get the single-FINI fallback, computed in this process.
+    """
 
     completed = []
     failures = []
     context = multiprocessing.get_context("fork")
+    timeout = None if deadline is None else remaining(deadline + HARD_STOP_GRACE_SECONDS)
     with ProcessPoolExecutor(
         max_workers=min(worker_count, len(pools)),
         mp_context=context,
@@ -106,21 +126,50 @@ def _run_batch(
                 pool.block_key,
                 option_count,
                 float(time_limits[pool.block_key]),
+                deadline,
             ): pool
             for pool in pools
         }
-        for future in as_completed(futures):
-            pool = futures[future]
-            try:
-                options, audits, session_audit = future.result()
+        collected = set()
+        try:
+            for future in as_completed(futures, timeout=timeout):
+                collected.add(future)
+                pool = futures[future]
+                try:
+                    options, audits, session_audit = future.result()
+                    completed.append(
+                        (pool.block_key, options, audits, session_audit)
+                    )
+                except Exception as error:  # Preserve successful sibling blocks.
+                    failures.append(_failure(pool, error))
+                if on_complete:
+                    on_complete()
+        except FuturesTimeout:
+            _kill_workers(executor)
+            for future, pool in futures.items():
+                if future in collected:
+                    continue
                 completed.append(
-                    (pool.block_key, options, audits, session_audit)
+                    (pool.block_key, *_deadline_fallback_options(pool, _MEMBERS[pool.block_key], _CONFIG))
                 )
-            except Exception as error:  # Preserve successful sibling blocks.
-                failures.append(_failure(pool, error))
-            if on_complete:
-                on_complete()
+                if on_complete:
+                    on_complete()
     return completed, failures
+
+
+def _kill_workers(executor: ProcessPoolExecutor) -> None:
+    """Kill every worker process of ``executor`` and drop its queued work.
+
+    Python 3.14 has ``ProcessPoolExecutor.kill_workers``; older versions expose
+    the processes only through the ``_processes`` table.
+    """
+    kill = getattr(executor, "kill_workers", None)
+    if kill is not None:
+        kill()
+    else:
+        for process in list((getattr(executor, "_processes", None) or {}).values()):
+            process.kill()
+    executor.shutdown(wait=False, cancel_futures=True)
 
 
 def solve_block_frontiers_parallel(
@@ -132,13 +181,15 @@ def solve_block_frontiers_parallel(
     worker_count: int,
     large_block_candidate_threshold: int,
     progress: Callable[[str, int, int], None] | None = None,
+    deadline: float | None = None,
 ) -> ParallelBlockExecution:
     """Solve small blocks concurrently and candidate-heavy blocks alone.
 
     Candidate pools and member records are inherited through POSIX ``fork`` so
     workers receive only a block key and scalar limits. Platforms without fork
     fall back to explicit sequential isolation avoidance instead of pickling
-    million-candidate pools.
+    million-candidate pools. ``deadline`` (optional ``time.monotonic()`` value)
+    is passed to every block search.
     """
 
     if worker_count < 1:
@@ -173,6 +224,7 @@ def solve_block_frontiers_parallel(
                     config,
                     option_count,
                     float(time_limits[pool.block_key]),
+                    deadline,
                 )
                 completed.append((pool.block_key, options, audits, session_audit))
             except Exception as error:
@@ -211,13 +263,13 @@ def solve_block_frontiers_parallel(
     try:
         if small:
             batch_completed, batch_failures = _run_batch(
-                small, option_count, time_limits, worker_count, completed_one
+                small, option_count, time_limits, worker_count, completed_one, deadline
             )
             completed.extend(batch_completed)
             failures.extend(batch_failures)
         for pool in large:
             batch_completed, batch_failures = _run_batch(
-                (pool,), option_count, time_limits, 1, completed_one
+                (pool,), option_count, time_limits, 1, completed_one, deadline
             )
             completed.extend(batch_completed)
             failures.extend(batch_failures)

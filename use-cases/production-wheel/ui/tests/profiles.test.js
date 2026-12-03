@@ -62,6 +62,23 @@ test("proposal helpers describe changes and target the revision-checked changes 
   assert.match(decisionNote(proposal, false), /^\[Rejected in UI\]/);
 });
 
+test("batch proposal cards list every rule and send all changes as one request", async () => {
+  const { changeRequest, decisionNote, describeProposal, proposalChanges } = await import("../src/workspace/proposals.js");
+  const rule = (id) => ({constraint_id: id, kind: "selection_bound", description: `Cap ${id}`, source_text: `wording ${id}`, scope: {plant: "P"}});
+  const changes = [{action: "add_constraint", constraint: rule("tank-500")}, {action: "remove_constraint", constraint_id: "old"}];
+  const proposal = {profile_id: "p", profile_name: "Plant", profile_revision: 9, summary: "Tanks", changes};
+  assert.deepEqual(proposalChanges(proposal), changes);
+  assert.deepEqual(proposalChanges({change: changes[1]}), [changes[1]]);
+  const card = describeProposal(proposal);
+  assert.match(card.heading, /^2 changes, saved together · Plant \(revision 9\)$/);
+  assert.equal(card.lines[0], "1. Add constraint: Cap tank-500");
+  assert.ok(card.lines.includes("Planner wording: wording tank-500"));
+  assert.ok(card.lines.includes("2. Remove constraint: Constraint: old"));
+  assert.deepEqual(card.details, changes);
+  assert.deepEqual(changeRequest("p", 9, changes).body, {revision: 9, changes});
+  assert.match(decisionNote(proposal, true, 10), /^\[Approved in UI\] add_constraint tank-500, remove_constraint old on profile p; saved as revision 10\.$/);
+});
+
 test("compatibility modes show readable labels while keeping stored values", async () => {
   const { MATRIX_MODE_LABELS, matrixModeLabel, matrixModeOptions } = await import("../src/workspace/vocabulary.js");
   const { describeProposal } = await import("../src/workspace/proposals.js");

@@ -11,6 +11,7 @@ from .discovery import filter_records
 from .models import ExecutionBudget, RunDraft, RunSubmission
 from .plant_profiles import PROFILE_DEFAULT_KEYS, optimizer_view, profile_config, check_profile_source
 from .pv_mode_scope import pv_mode_differences
+from .run_budget import plant_rule_budget_warning
 
 
 def merge_dict(original, patch):
@@ -74,10 +75,10 @@ class RunService:
         config = {
             "scenario_id": "workspace",
             "coverage_mode": "PARETO",
-            "coverage_basis": "BASE_GROUP",
+            "coverage_basis": "ADJUSTED_GROUP",
             "pallet_formula": "MINIMUM_ONLY",
-            "pv_mode": "FIXED",
-            "matrix_mode": "FLEXIBLE",
+            "pv_mode": "OPTIMIZED",
+            "matrix_mode": "DIAGNOSTIC",
             "versions": {"matrix_version": "CUSTOMER_OPERATIONAL_VOLUME_FAMILIES_V1"},
         }
         config.update(
@@ -366,7 +367,8 @@ class RunService:
             raise ValueError("workspace runs support PARETO only")
         inputs = canonical_inputs_from_tables(
             self.input_tables(
-                draft["dataset_id"], ("fini_master", "production_versions")
+                draft["dataset_id"],
+                ("fini_master", "production_versions", "production_version_masses"),
             )
         )
         members = inputs.members_for(request.config)
@@ -423,12 +425,16 @@ class RunService:
         profile_warnings = [profile_status["message"]] if profile_status and profile_status.get("message") else []
         try:
             compiled, members, coverage = self.checked_inputs(draft)
+            # Plant-wide rules (selection bounds, preferred line) need a longer
+            # wall time than the default on a full plant; warn, do not block.
+            budget_warning = plant_rule_budget_warning(compiled.config, draft.get("budget"))
             return {
                 "valid": True,
                 "errors": [],
                 "warnings": [
                     *profile_warnings,
                     *pv_scope["warnings"],
+                    *([budget_warning] if budget_warning else []),
                     "Per-block solver seconds do not guarantee total elapsed time.",
                     "Business acceptance is not automatically assessed.",
                 ],
@@ -722,6 +728,26 @@ class RunService:
 
     def publish_results(self, run_id, bundle, worker_id=None):
         """Publish all structured tables/artifacts and readiness in one transaction."""
+        from .run_failures import NoFeasibleSolutionError
+
+        if not bundle.tables.get("solutions") and bundle.tables.get("block_failures"):
+            failures = list(bundle.tables["block_failures"])
+            error_types = {str(item.get("error_type") or "") for item in failures}
+            constraint_errors = {"infeasible_plant_rules", "no_rule_feasible_combination"}
+            failure_type = (
+                "infeasible_constraints"
+                if error_types & constraint_errors
+                else "no_feasible_solution"
+            )
+            messages = [
+                str(item["error_message"]).strip()
+                for item in failures
+                if item.get("error_message")
+            ]
+            summary = messages[0] if messages else "No feasible solution satisfies the configured constraints."
+            raise NoFeasibleSolutionError(
+                summary, failure_type=failure_type, block_failures=failures
+            )
         if (
             not bundle.metadata.get("integrity_valid")
             or not bundle.metadata.get("complete")

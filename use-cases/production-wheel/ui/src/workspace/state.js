@@ -64,7 +64,7 @@ export function mergeDraft(draft, fields) {
     pv_mode: fields.pv,
     coverage_mode: fields.coverage,
     coverage_basis:
-      fields.basis || request.config?.coverage_basis || "BASE_GROUP",
+      fields.basis || request.config?.coverage_basis || "ADJUSTED_GROUP",
     // A plant profile only seeds the compatibility mode; each scenario may change it.
     matrix_mode: fields.matrix,
   };

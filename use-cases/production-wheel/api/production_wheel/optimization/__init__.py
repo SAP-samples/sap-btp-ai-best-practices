@@ -18,6 +18,7 @@ from .solver import (
     solve_decomposed_pools,
 )
 from .solver_integrity import SolverResultInconsistentError, verify_solver_result
+from .joint_session import JointSolverSession
 
 __all__ = [
     "BlockSessionMetrics",
@@ -27,6 +28,7 @@ __all__ = [
     "BaselineConstraintLimits",
     "CandidateCoefficients",
     "HeuristicEvidence",
+    "JointSolverSession",
     "ObjectiveLevel",
     "SelectedCandidate",
     "SolveResult",

@@ -142,3 +142,34 @@ def test_failure_diagnostics_expose_report_and_log_tail():
     old = service.run_failure_diagnostics("old")
     assert old["worker_failure"] is None and old["worker_log_tail"] is None
     assert FAILURE_REPORT_ARTIFACT == "failure-report.json"
+
+
+def test_infeasible_bundle_raises_infeasible_constraints_not_invalid_input():
+    """Zero-point bundles with plant-rule failures classify as infeasible_constraints with planner text."""
+    from app.workspace.run_failures import NoFeasibleSolutionError
+    from production_wheel.result_bundle import ResultBundle
+
+    service = WorkspaceService(MemoryRepository())
+    service.repo.insert("runs", "r", {"run_id": "r", "revision": 1, "status": "running", "stage": "persisting"})
+    bundle = ResultBundle(
+        metadata={"integrity_valid": False, "complete": False},
+        tables={
+            "solutions": [],
+            "block_failures": [
+                {
+                    "plant": "*",
+                    "sefi": "*",
+                    "candidate_count": 1000,
+                    "error_type": "infeasible_plant_rules",
+                    "error_message": "Plant rules cannot be satisfied: E20P_ZONE_B (minimum achievable load 19.91 exceeds upper bound 10).",
+                }
+            ],
+        },
+        artifacts={},
+    )
+    with pytest.raises(NoFeasibleSolutionError) as exc_info:
+        service.publish_results("r", bundle)
+    report = build_failure_report(exc_info.value, "persisting")
+    assert report["failure_type"] == "infeasible_constraints"
+    assert "E20P_ZONE_B" in report["summary"]
+    assert not report["summary"].startswith("ValueError:")

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from production_wheel.runners import CYCLE_STOCK_STRATEGIES, RUNNER_CLASSES
 
 
-FIELDS = frozenset("group.size group.common_lines group.selected_line group.pv_id group.pv_lot_litres group.batch_litres group.batch_count group.demand_litres group.coverage_days group.wheel_roc_days group.batches_per_week group.batches_per_day group.j_ch group.equal_pck group.cycle_stock_strategy member.fini_id member.volume member.pck member.runner member.runner_multiple member.sefi_ratio member.reference_coverage_days member.demand_litres member.xyz_x_dc_count member.xyz_y_dc_count member.xyz_z_dc_count member.primary_dc_count member.secondary_dc_count member.sales_scenario member.sales_network_scenario".split())
+FIELDS = frozenset("group.size group.common_lines group.selected_line group.pv_id group.pv_lot_litres group.pv_lot_kg group.batch_litres group.batch_count group.demand_litres group.coverage_days group.wheel_roc_days group.batches_per_week group.batches_per_day group.j_ch group.equal_pck group.cycle_stock_strategy member.fini_id member.volume member.pck member.runner member.runner_multiple member.sefi_ratio member.reference_coverage_days member.demand_litres member.xyz_x_dc_count member.xyz_y_dc_count member.xyz_z_dc_count member.primary_dc_count member.secondary_dc_count member.sales_scenario member.sales_network_scenario".split())
 
 
 class RuleModel(BaseModel):
