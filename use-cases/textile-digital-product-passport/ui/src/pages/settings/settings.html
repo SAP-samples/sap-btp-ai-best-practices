@@ -1,0 +1,46 @@
+<div class="cockpit-main" style="padding:1rem;">
+  <ui5-title level="H3">Field Settings</ui5-title>
+  <ui5-text>
+    Set each DPP field's criticality and authoritative source. The authoritative
+    (combined) view and export take each field from its source here, falling
+    back to the other source only when the authoritative one has no value.
+  </ui5-text>
+
+  <ui5-panel header-text="What criticality and empty value mean" collapsed class="settings-help">
+    <ul class="settings-help__list">
+      <li><strong>Non-critical</strong> — never blocks readiness; still shown as a gap.</li>
+      <li><strong>Critical (model)</strong> — must be present for the 13-digit model DPP; a gap blocks the model and appears in the portfolio.</li>
+      <li><strong>Critical (variant)</strong> — size-specific (e.g. GTIN, Size). It does <em>not</em> block the model view; a missing value on a size variant is counted as a "Variant gap" in the portfolio.</li>
+      <li><strong>Empty value: Gap (missing)</strong> — default. An empty field is shown as <em>Missing</em> and counted as a gap (blocking if critical).</li>
+      <li><strong>Empty value: Not applicable</strong> — for fields that are legitimately empty for most products (e.g. Linked Predecessor DPP UUID on a first-version passport). An empty value is shown as <em>Not applicable</em>, is never a gap and never blocks, even when the field is critical. A real value is still shown as Ready.</li>
+    </ul>
+  </ui5-panel>
+
+  <div class="stat-row" style="align-items:center; margin:0.6rem 0;">
+    <ui5-input
+      id="authority-filter"
+      type="Search"
+      show-clear-icon
+      placeholder="Filter by field id or name"
+      accessible-name="Filter fields by id or name"
+    ></ui5-input>
+    <div style="flex:1 1 auto;"></div>
+    <ui5-text id="authority-status"></ui5-text>
+    <ui5-button id="authority-save-btn" design="Emphasized" icon="save" disabled>
+      Save changes (0)
+    </ui5-button>
+  </div>
+
+  <ui5-busy-indicator id="authority-busy" active style="width:100%;">
+    <ui5-table id="authority-table" overflow-mode="Popin">
+      <ui5-table-header-row slot="headerRow">
+        <ui5-table-header-cell>Field</ui5-table-header-cell>
+        <ui5-table-header-cell>Name</ui5-table-header-cell>
+        <ui5-table-header-cell>Importance</ui5-table-header-cell>
+        <ui5-table-header-cell>Empty value</ui5-table-header-cell>
+        <ui5-table-header-cell>Authoritative source</ui5-table-header-cell>
+        <ui5-table-header-cell>Source comment</ui5-table-header-cell>
+      </ui5-table-header-row>
+    </ui5-table>
+  </ui5-busy-indicator>
+</div>

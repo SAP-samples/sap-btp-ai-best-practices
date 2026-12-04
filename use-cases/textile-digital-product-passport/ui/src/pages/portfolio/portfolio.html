@@ -1,0 +1,106 @@
+<div class="cockpit-layout">
+  <div class="cockpit-main">
+    <div class="portfolio-header">
+      <div>
+        <ui5-title level="H3">DPP Readiness</ui5-title>
+        <ui5-text>Critical-field publication checklist with every other gap kept visible.</ui5-text>
+      </div>
+      <div class="portfolio-header__actions">
+        <ui5-label for="portfolio-view">Evidence view</ui5-label>
+        <ui5-select id="portfolio-view" accessible-name="Readiness evidence view">
+          <ui5-option value="current">S/4</ui5-option>
+          <ui5-option value="printed_label">Label supplier export</ui5-option>
+          <ui5-option value="differences">Differences</ui5-option>
+          <ui5-option value="authoritative" selected>Authoritative (combined)</ui5-option>
+        </ui5-select>
+        <ui5-text id="portfolio-freshness" class="portfolio-freshness"></ui5-text>
+        <ui5-button id="refresh-btn" icon="refresh" tooltip="Refresh data">Refresh</ui5-button>
+      </div>
+    </div>
+
+    <!-- Aggregate KPI tiles -->
+    <div class="stat-row" id="portfolio-tiles">
+      <div class="stat-tile">
+        <div class="stat-tile__value" id="tile-products">–</div>
+        <div class="stat-tile__label">Products</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-tile__value" id="tile-ready">–</div>
+        <div class="stat-tile__label">Ready</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-tile__value" id="tile-blocked">–</div>
+        <div class="stat-tile__label">Blocked</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-tile__value" id="tile-critical-gaps">–</div>
+        <div class="stat-tile__label">Critical gaps</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-tile__value" id="tile-other-gaps">–</div>
+        <div class="stat-tile__label">Other gaps</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-tile__value" id="tile-variant-gaps">–</div>
+        <div class="stat-tile__label">Variant gaps</div>
+      </div>
+    </div>
+
+    <ui5-panel header-text="Gaps by section" fixed>
+      <div class="chart-box" style="height:260px;">
+        <canvas id="section-bars"></canvas>
+      </div>
+    </ui5-panel>
+
+    <!-- Product table -->
+    <ui5-panel id="portfolio-products-panel" accessible-name="Products" fixed>
+      <div slot="header" class="products-panel-header">
+        <ui5-title level="H5">Products</ui5-title>
+        <div class="product-search-action">
+          <ui5-input
+            id="product-search"
+            type="Search"
+            show-clear-icon
+            placeholder="Search by model, supplier, or category"
+            accessible-name="Search all products by model, supplier, or category"
+          ></ui5-input>
+          <ui5-button id="product-search-btn" icon="search">Search</ui5-button>
+        </div>
+      </div>
+      <ui5-busy-indicator id="products-busy" active style="width:100%;">
+        <ui5-table id="products-table" overflow-mode="Popin">
+          <ui5-table-header-row slot="headerRow">
+            <ui5-table-header-cell data-sort-key="model">
+              <button type="button" class="table-sort-button">Model</button>
+            </ui5-table-header-cell>
+            <ui5-table-header-cell data-sort-key="supplier">
+              <button type="button" class="table-sort-button">Supplier</button>
+            </ui5-table-header-cell>
+            <ui5-table-header-cell data-sort-key="category">
+              <button type="button" class="table-sort-button">Category</button>
+            </ui5-table-header-cell>
+            <ui5-table-header-cell data-sort-key="status">
+              <button type="button" class="table-sort-button">Status</button>
+            </ui5-table-header-cell>
+            <ui5-table-header-cell data-sort-key="critical_gaps">
+              <button type="button" class="table-sort-button">Critical gaps</button>
+            </ui5-table-header-cell>
+            <ui5-table-header-cell data-sort-key="non_critical_gaps">
+              <button type="button" class="table-sort-button">Other gaps</button>
+            </ui5-table-header-cell>
+            <ui5-table-header-cell data-sort-key="variant_critical_gaps">
+              <button type="button" class="table-sort-button">Variant gaps</button>
+            </ui5-table-header-cell>
+          </ui5-table-header-row>
+        </ui5-table>
+      </ui5-busy-indicator>
+      <div class="product-pagination" aria-label="Product pagination">
+        <ui5-button id="products-prev-btn" disabled>Previous</ui5-button>
+        <ui5-text id="products-page-status"></ui5-text>
+        <ui5-button id="products-next-btn" disabled>Next</ui5-button>
+      </div>
+    </ui5-panel>
+  </div>
+
+  <div class="cockpit-chat" id="chat-rail"></div>
+</div>

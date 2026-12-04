@@ -1,0 +1,15 @@
+fastapi>=0.115.0
+hdbcli>=2.20.0
+httpx>=0.28.0
+langchain-mcp-adapters==0.3.1
+langchain-hana>=1.1.1,<2.0.0
+langgraph==1.2.10
+mcp==1.29.0
+openpyxl>=3.1.0
+pydantic>=2.10.0
+python-dotenv>=1.0.0
+python-multipart>=0.0.20
+rdflib>=7.0.0
+sap-ai-sdk-gen[all]>=7.2.0
+tqdm>=4.66.0
+uvicorn[standard]>=0.34.0

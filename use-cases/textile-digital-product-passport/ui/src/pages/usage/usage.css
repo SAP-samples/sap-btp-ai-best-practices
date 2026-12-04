@@ -1,0 +1,33 @@
+/* Usage page — shared cockpit styles live in style.css. */
+#usage-tiles {
+  margin-top: 1rem;
+}
+.usage-toolbar,
+.usage-range-controls,
+#usage-range-quantity {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.usage-toolbar {
+  justify-content: space-between;
+  margin-top: 1rem;
+}
+#usage-range-value {
+  width: 6rem;
+}
+#usage-range-quantity[hidden] {
+  display: none;
+}
+/* Breathing room between the "Usage over time" panel and the breakdown row. */
+.usage-breakdown {
+  margin-top: 1.25rem;
+}
+/* Let the flex panels shrink so their Chart.js canvases receive the new width. */
+.usage-breakdown > ui5-panel {
+  min-width: 0;
+}
+.usage-product-chart {
+  min-height: 20rem;
+}

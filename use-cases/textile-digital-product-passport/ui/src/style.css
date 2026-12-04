@@ -1,0 +1,181 @@
+/* Optional: include SAP 72 Light (300). Place the font at ui/public/fonts/72-Light.woff2 */
+@font-face {
+  font-family: "72";
+  src: url("/fonts/72-Light.woff2") format("woff2");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+body {
+  margin: 0;
+}
+
+.content {
+  min-height: 400px;
+}
+
+/* Loading state */
+.content-loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 200px;
+}
+
+/* Content transitions for page changes */
+.content {
+  transition: opacity 0s ease-in-out;
+}
+
+/* ------------------------------------------------------------------ */
+/* DPP cockpit — shared layout for pages with a right-hand chat rail.  */
+/* ------------------------------------------------------------------ */
+
+/* Page + chat split: main content flexes, chat is a fixed-width rail. */
+.cockpit-layout {
+  display: flex;
+  gap: 1rem;
+  /* Top-align so the chat rail keeps its own (viewport) height while the main
+     column grows as tall as its content. */
+  align-items: flex-start;
+}
+.cockpit-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 1rem;
+}
+.cockpit-main > ui5-panel + ui5-panel,
+.cockpit-main > ui5-panel + .stat-row {
+  margin-top: 1rem;
+}
+/* The chat rail sticks to the top and is capped at the viewport height, so a
+   very long product/portfolio list scrolls underneath it rather than dragging
+   the chat down with it. */
+.cockpit-chat {
+  flex: 0 0 360px;
+  align-self: flex-start;
+  position: sticky;
+  top: 0;
+  /* Cap at the viewport minus the shellbar so the chat never grows with a long
+     list; its own log scrolls internally. */
+  height: calc(100vh - 3rem);
+  max-height: calc(100vh - 3rem);
+  border-left: 1px solid var(--sapList_BorderColor, #e2e8f0);
+  background: var(--sapBackgroundColor, #fff);
+}
+
+@media (max-width: 900px) {
+  .cockpit-layout {
+    flex-direction: column;
+  }
+  .cockpit-main {
+    box-sizing: border-box;
+    width: 100%;
+  }
+  .cockpit-chat {
+    border-left: 0;
+    border-top: 1px solid var(--sapList_BorderColor, #e2e8f0);
+    flex: 0 0 24rem;
+    height: 24rem;
+    max-height: 24rem;
+    position: static;
+    width: 100%;
+  }
+}
+
+/* Agent chat sidebar */
+.agent-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0.75rem;
+  box-sizing: border-box;
+}
+.agent-chat__header {
+  margin-bottom: 0.5rem;
+}
+.agent-chat__subject {
+  font-size: 0.75rem;
+  color: var(--sapContent_LabelColor, #64748b);
+}
+.agent-chat__log {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.25rem;
+}
+.agent-chat__bubble {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.6rem;
+  font-size: 0.875rem;
+  max-width: 95%;
+  overflow-wrap: anywhere;
+}
+.agent-chat__bubble--user {
+  align-self: flex-end;
+  background: var(--sapButton_Emphasized_Background, #0a6ed1);
+  color: #fff;
+}
+.agent-chat__bubble--agent {
+  align-self: flex-start;
+  background: var(--sapList_Background, #f1f5f9);
+  color: var(--sapTextColor, #1e293b);
+}
+.agent-chat__bubble pre {
+  white-space: pre-wrap;
+  font-size: 0.75rem;
+  background: rgba(0, 0, 0, 0.05);
+  padding: 0.4rem;
+  border-radius: 0.3rem;
+}
+.agent-chat__error {
+  color: var(--sapNegativeColor, #b91c1c);
+}
+.agent-chat__composer {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+  margin-top: 0.5rem;
+}
+.agent-chat__input {
+  flex: 1 1 auto;
+}
+/* Icon-only send button, matched to the textarea height and vertically
+   centered alongside it. */
+.agent-chat__send {
+  flex: 0 0 auto;
+  align-self: stretch;
+}
+
+/* Dashboard building blocks */
+.stat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.stat-tile {
+  flex: 1 1 160px;
+  padding: 1rem;
+  border-radius: 0.6rem;
+  background: var(--sapList_Background, #f8fafc);
+  border: 1px solid var(--sapList_BorderColor, #e2e8f0);
+}
+.stat-tile__value {
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+.stat-tile__label {
+  font-size: 0.8rem;
+  color: var(--sapContent_LabelColor, #64748b);
+}
+.chart-box {
+  position: relative;
+  height: 240px;
+}
+.chart-box--sm {
+  height: 180px;
+}
