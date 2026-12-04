@@ -1,0 +1,33 @@
+<div class="cockpit-layout">
+  <div class="cockpit-main">
+    <ui5-title level="H3">Quality Report Ingestion</ui5-title>
+    <ui5-text>
+      Upload one or more lab quality-report PDFs. Each file is extracted as its
+      own document (in parallel, up to the server limit); review and confirm each
+      detection before it is written to the knowledge graph.
+    </ui5-text>
+
+    <!-- Step 1: upload one or many PDFs -->
+    <ui5-panel header-text="1 · Upload reports" fixed>
+      <div class="stat-row" style="align-items:center;">
+        <input type="file" id="pdf-input" accept="application/pdf" multiple />
+        <ui5-button id="upload-btn" design="Emphasized" icon="upload">Upload &amp; extract</ui5-button>
+        <ui5-text id="upload-status"></ui5-text>
+      </div>
+    </ui5-panel>
+
+    <!-- Step 2: one card per uploaded document (hidden until first upload) -->
+    <ui5-panel header-text="2 · Documents" id="jobs-panel" fixed style="display:none;">
+      <div class="stat-row" style="align-items:center; margin-bottom:0.5rem;">
+        <ui5-text id="jobs-summary"></ui5-text>
+        <div style="flex:1 1 auto;"></div>
+        <ui5-button id="confirm-all-btn" design="Positive" icon="accept" style="display:none;">
+          Confirm all reviewed
+        </ui5-button>
+      </div>
+      <div id="job-list"></div>
+    </ui5-panel>
+  </div>
+
+  <div class="cockpit-chat" id="chat-rail"></div>
+</div>

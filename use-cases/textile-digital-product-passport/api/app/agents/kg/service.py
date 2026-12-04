@@ -1,0 +1,306 @@
+"""Orchestrate validated requests through the knowledge-graph agent runtime."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Literal
+
+from .models import AgentInvocationContext, KGToolContext
+from .runtime import AgentRuntime
+
+
+class AgentUnavailableError(RuntimeError):
+    """Report an unavailable HANA, release, model, or runtime dependency."""
+
+
+class ContextConflictError(RuntimeError):
+    """Report concurrent use of the same persisted conversation context."""
+
+
+class NoSafeQueryError(ValueError):
+    """Report a run that used every KG tool attempt and failed without evidence."""
+
+
+# Added to the response when the agent tried KG tools but none of them succeeded.
+UNGROUNDED_ANSWER_WARNING = (
+    "No knowledge-graph query succeeded; this answer is not backed by graph evidence."
+)
+
+
+class KGAgentService:
+    """Pin one active release and aggregate an agent invocation's KG evidence."""
+
+    def __init__(
+        self,
+        backend: Any,
+        runtime: AgentRuntime,
+        *,
+        retrieval_strategy: Literal["api_first", "sparql_only"] = "api_first",
+    ) -> None:
+        """Initialize the service with existing KG and agent runtimes.
+
+        Args:
+            backend: Existing knowledge-graph backend and repository owner.
+            runtime: Reusable skill-aware LangGraph runtime.
+            retrieval_strategy: Server-owned production or benchmark tool mode.
+        """
+
+        self.backend = backend
+        self.runtime = runtime
+        self.retrieval_strategy = retrieval_strategy
+        self._active_contexts: set[str] = set()
+        self._contexts_lock = asyncio.Lock()
+
+    async def invoke(
+        self,
+        *,
+        message: str,
+        context_id: uuid.UUID | None,
+        subject: dict[str, str] | None,
+        evidence_view: str,
+        user_id: str | None = None,
+        client_host: str | None = None,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run one grounded invocation and return its aggregated evidence.
+
+        Args:
+            message: Current user request.
+            context_id: Existing UUID or none to generate a new conversation.
+            subject: Optional validated focus reference.
+            evidence_view: Current, printed-label, or differences traversal mode.
+            user_id: Optional identity used only for hashed usage logging.
+            client_host: Optional client identity for operational logging.
+            correlation_id: Optional request correlation header.
+
+        Returns:
+            API-ready answer with context, evidence, and ordered steps. Evidence
+            is empty when the agent answered without calling a KG tool, and a
+            warning is added when KG tools were called but none succeeded.
+
+        Raises:
+            NoSafeQueryError: The run failed after using every KG tool attempt
+                without one successful query.
+        """
+
+        resolved_context = str(context_id or uuid.uuid4())
+        async with self._claim_context(resolved_context):
+            active = await asyncio.to_thread(self.backend.repository.get_active_release)
+            if active is None:
+                raise AgentUnavailableError("No active knowledge-graph release")
+            if subject:
+                exists = await asyncio.to_thread(
+                    self.backend.repository.subject_exists,
+                    subject["type"],
+                    subject["id"],
+                )
+                if not exists:
+                    raise KeyError(subject["id"])
+            planner_schema: str | None = None
+            if self.retrieval_strategy == "sparql_only":
+                active_graphs, planner_schema = await asyncio.to_thread(
+                    self.backend.active_query_context,
+                    active,
+                )
+            else:
+                active_graphs = await asyncio.to_thread(
+                    self.backend.active_graph_scope,
+                    active,
+                )
+            tool_context = KGToolContext(
+                repository=self.backend.repository,
+                active_graphs=active_graphs,
+                subject=subject,
+                evidence_view=evidence_view,
+                backend=self.backend,
+            )
+            invocation_context = AgentInvocationContext(
+                system_context=_system_context(
+                    subject,
+                    evidence_view,
+                    retrieval_strategy=self.retrieval_strategy,
+                    planner_schema=planner_schema,
+                ),
+                user_id=user_id,
+                client_host=client_host,
+                correlation_id=correlation_id or str(uuid.uuid4()),
+                subject_type=subject["type"] if subject else None,
+                subject_id=subject["id"] if subject else None,
+                data=tool_context,
+            )
+            try:
+                result = await self.runtime.ainvoke(
+                    message,
+                    resolved_context,
+                    invocation_context,
+                    persist=False,
+                )
+            except Exception as error:
+                if tool_context.calls >= tool_context.max_calls and not _successful(
+                    tool_context.steps
+                ):
+                    raise NoSafeQueryError(
+                        "No safe knowledge-graph query succeeded within five attempts"
+                    ) from error
+                raise AgentUnavailableError(
+                    "Knowledge-graph agent dependencies are unavailable"
+                ) from error
+            # An answer without tool evidence is still a valid reply. A greeting
+            # or a clarifying question needs no graph data, so it is returned
+            # with empty evidence. Only when tools were tried and none succeeded
+            # does the reply carry a warning, so the user can see the answer is
+            # not backed by graph evidence.
+            successful = _successful(tool_context.steps)
+            evidence = _dedupe_rows(
+                row for step in successful for row in step["evidence"]
+            )
+            sources = _dedupe_rows(
+                row for step in successful for row in step["sources"]
+            )
+            warnings = list(
+                dict.fromkeys(
+                    warning
+                    for step in tool_context.steps
+                    for warning in step["warnings"]
+                )
+            )
+            if tool_context.steps and not successful:
+                warnings.append(UNGROUNDED_ANSWER_WARNING)
+            await self.runtime.save_turn(
+                resolved_context,
+                message,
+                result.output_text,
+            )
+            usage = dict(result.usage)
+            usage["backend_tool_calls"] = tool_context.calls
+            return {
+                "answer": result.output_text,
+                "sparql": next(
+                    (
+                        step.get("query")
+                        for step in reversed(successful)
+                        if step.get("tool") == "query_knowledge_graph"
+                    ),
+                    None,
+                ),
+                "evidence": evidence,
+                "graph_scope": list(active_graphs),
+                "sources": sources,
+                "warnings": warnings,
+                "context_id": resolved_context,
+                "steps": tool_context.steps,
+                "usage": usage,
+            }
+
+    async def clear_context(self, context_id: uuid.UUID) -> None:
+        """Delete one conversation idempotently while rejecting concurrent use."""
+
+        value = str(context_id)
+        async with self._claim_context(value):
+            await self.runtime.clear_context(value)
+
+    async def aclose(self) -> None:
+        """Close runtime-owned integration resources at application shutdown."""
+
+        await self.runtime.aclose()
+
+    @asynccontextmanager
+    async def _claim_context(self, context_id: str) -> AsyncIterator[None]:
+        """Own one context for an invocation or raise a process-local conflict."""
+
+        # ponytail: process-local ownership fits the single-instance POC; use a
+        # HANA lease if the API is horizontally scaled.
+        async with self._contexts_lock:
+            if context_id in self._active_contexts:
+                raise ContextConflictError(
+                    f"Context '{context_id}' already has an active request"
+                )
+            self._active_contexts.add(context_id)
+        try:
+            yield
+        finally:
+            async with self._contexts_lock:
+                self._active_contexts.discard(context_id)
+
+
+def _system_context(
+    subject: dict[str, str] | None,
+    evidence_view: str,
+    *,
+    retrieval_strategy: Literal["api_first", "sparql_only"] = "api_first",
+    planner_schema: str | None = None,
+) -> str:
+    """Build compact server-owned tool, safety, evidence, and focus guidance."""
+
+    focus = (
+        f"Validated focus hint: {subject['type']} {subject['id']}. Resolve phrases "
+        "such as 'this item' against it, but do not use it as a hard graph filter."
+        if subject
+        else "No subject was supplied. Begin broadly when discovery is required."
+    )
+    if retrieval_strategy == "sparql_only":
+        return (
+            "This is a controlled SPARQL-only benchmark invocation. Load "
+            "answer-kg-questions before the first graph query, then use only "
+            "query_knowledge_graph for factual retrieval. The server still "
+            "enforces SELECT-only safety, active graph scope, and row limits. "
+            "Never expose raw graph IRIs or implementation details.\n"
+            f"Evidence view: {evidence_view}.\n{focus}\n\n"
+            f"Lean ontology and field catalogue:\n{planner_schema or ''}"
+        )
+    return (
+        "Ground every factual claim in successful tool evidence. At most five KG "
+        "tool calls are allowed. For a covered request, use the minimum "
+        "deterministic retrieval calls and then synthesize the answer; most "
+        "covered requests need exactly one. A natural-language field-history "
+        "request may resolve the field with get_dpp_fields and then call "
+        "get_field_history. When the "
+        "user explicitly labels a value as a product model or report number, "
+        "pass that value directly to the matching retrieval tool; do not call "
+        "resolve_product_identifier first. Resolve only genuinely ambiguous "
+        "identifiers. Prefer deterministic tools for identifier "
+        "resolution, selected DPP fields, field history, related products, carbon-footprint "
+        "coverage, report "
+        "overviews, and quality observations. Use get_related_products for general similarity. "
+        "For a specific value/material, another field, or combined criteria across DPPs, "
+        "load answer-kg-questions and the relevant workflow skills, then use "
+        "query_knowledge_graph. Cross-DPP discovery defaults to current, even on "
+        "a differences screen; an explicit user source/view request (including "
+        "printed_label or comparison) takes precedence. Product-specific "
+        "questions retain the supplied evidence view. Match business keys, "
+        "anchor to product identifiers, count distinct matching products, "
+        "and report missing-data coverage separately, including zero-match "
+        "answers. Always retrieve the relevant key coverage and population "
+        "before answering cross-DPP discovery. Skip a detail page when the "
+        "independent match count is zero and name/key resolution is verified. "
+        "For named fibres, independently retrieve resolvedCodes; zero resolved "
+        "codes means unknown matching, never absence. The "
+        "server validates all identifiers, graph scope, SELECT-only safety, row "
+        "limits, and evidence. Never expose raw graph IRIs or implementation "
+        "details. Empty successful evidence means no matching evidence in the "
+        "selected view, not that the field or question is unsupported. Full raw "
+        "observation exports belong in the paginated API, not in the model answer.\n"
+        f"Evidence view: {evidence_view}.\n{focus}\n"
+    )
+
+
+def _successful(steps: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Return successful tool steps without treating empty evidence as failure."""
+
+    return [step for step in steps if step.get("status") == "success"]
+
+
+def _dedupe_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return stable unique mappings while preserving exact evidence values."""
+
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[tuple[str, str], ...]] = set()
+    for row in rows:
+        fingerprint = tuple(sorted((key, repr(value)) for key, value in row.items()))
+        if fingerprint not in seen:
+            seen.add(fingerprint)
+            result.append(dict(row))
+    return result

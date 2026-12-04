@@ -1,0 +1,49 @@
+/* Quality ingest page — shared cockpit styles live in style.css. */
+.quality-review {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.quality-review ui5-input {
+  max-width: 480px;
+}
+.quality-finding {
+  font-size: 0.8rem;
+  color: var(--sapContent_LabelColor, #64748b);
+  white-space: pre-wrap;
+}
+#pdf-input {
+  font-size: 0.875rem;
+}
+
+/* One card per uploaded document in the batch. */
+#job-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.quality-card {
+  border: 1px solid var(--sapList_BorderColor, #e2e8f0);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.75rem;
+}
+.quality-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.quality-card-name {
+  font-weight: 600;
+  word-break: break-all;
+}
+.quality-card-progress {
+  font-size: 0.8rem;
+  color: var(--sapContent_LabelColor, #64748b);
+}
+.quality-card-result {
+  font-size: 0.85rem;
+}
+#jobs-summary {
+  font-size: 0.8rem;
+  color: var(--sapContent_LabelColor, #64748b);
+}

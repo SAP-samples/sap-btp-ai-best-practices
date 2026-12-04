@@ -1,0 +1,92 @@
+/* Portfolio page — layout tweaks; shared cockpit styles live in style.css. */
+.portfolio-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+.portfolio-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 0 0 auto;
+}
+.portfolio-freshness {
+  font-size: 0.75rem;
+  color: var(--sapContent_LabelColor, #64748b);
+}
+#portfolio-tiles {
+  margin-top: 1rem;
+}
+#portfolio-products-panel::part(header) {
+  border-bottom: 0.0625rem solid var(--sapGroup_TitleBorderColor);
+}
+.products-panel-header,
+.product-search-action,
+.product-pagination {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.products-panel-header {
+  width: 100%;
+}
+.product-search-action {
+  flex: 0 1 28rem;
+  margin-inline-start: auto;
+}
+#product-search {
+  flex: 1 1 auto;
+}
+.product-pagination {
+  justify-content: flex-end;
+  padding: 0.75rem 0.5rem 0;
+}
+.product-pagination ui5-text {
+  min-width: 10rem;
+  text-align: center;
+}
+@media (max-width: 600px) {
+  .products-panel-header {
+    flex-wrap: wrap;
+  }
+  .product-search-action {
+    flex-basis: 100%;
+    margin-inline: auto;
+  }
+  .product-pagination {
+    justify-content: center;
+  }
+}
+#products-table ui5-table-row {
+  cursor: pointer;
+}
+.table-sort-button {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.table-sort-button:focus-visible {
+  outline: 0.125rem solid var(--sapContent_FocusColor, #0057d2);
+  outline-offset: 0.125rem;
+  border-radius: 0.125rem;
+}
+.readiness-state {
+  display: inline-flex;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.15rem 0.6rem;
+}
+.readiness-state--ready {
+  background: #e6f4ea;
+  color: #256f3a;
+}
+.readiness-state--blocked {
+  background: #fde8e8;
+  color: #b91c1c;
+}

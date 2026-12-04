@@ -1,0 +1,31 @@
+# Client profile: client-specific constants used by the DPP mapping and publication.
+#
+# The committed values are FAKE: they match the anonymized sample data
+# (data/anonymized/). To run the importer on real
+# client exports, point the CLIENT_PROFILE_PATH environment variable to a private YAML
+# file with the same structure (keep it out of git, e.g. next to the private data).
+#
+# brands: SAP brand/division code (MARA, label-supplier CSV) -> public brand and, for explicit
+#   division codes only, the division. Brand-only codes deliberately keep division empty.
+# economic_operator: value published for F019 (Economic Operator / Manufacturer Name) on
+#   every product model and evidence view.
+# bom_plant: plant code whose MAST rows select the generic-product BOMs (quoted string).
+
+brands:
+  "00": {brand: Global}
+  "10": {brand: Harnuvace}
+  "30": {brand: DACK!}
+  "50": {brand: Mapiliv}
+  "90": {brand: 3rd-party Brands}
+  "11": {brand: Harnuvace, division: Harnuvace}
+  "31": {brand: DACK!, division: DACK! Men}
+  "32": {brand: DACK!, division: DACK! Women}
+  "33": {brand: DACK!, division: DACK! Jeans Men}
+  "34": {brand: DACK!, division: DACK! Jeans Women}
+  "35": {brand: DACK!, division: DACK! Living}
+  "51": {brand: Mapiliv, division: Mapiliv Men}
+  "52": {brand: Mapiliv, division: Mapiliv Women}
+
+economic_operator: Harnuvace AG
+
+bom_plant: "1000"

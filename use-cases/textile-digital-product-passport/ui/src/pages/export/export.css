@@ -1,0 +1,46 @@
+/* Export page — shared cockpit styles live in style.css. */
+.export-product-search {
+  display: flex;
+  gap: 0.5rem;
+  min-width: 280px;
+}
+.export-product-search ui5-input {
+  flex: 1 1 auto;
+}
+#product-search-status {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--sapContent_LabelColor, #64748b);
+  font-size: 0.75rem;
+}
+.export-preview {
+  max-height: 60vh;
+  overflow: auto;
+  font-size: 0.8rem;
+  background: var(--sapList_Background, #f8fafc);
+  padding: 0.75rem;
+  border-radius: 0.4rem;
+  white-space: pre;
+}
+
+/* Batch-export checkbox list of the current search results. */
+.batch-results {
+  max-height: 40vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+}
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+#batch-status {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--sapContent_LabelColor, #64748b);
+}

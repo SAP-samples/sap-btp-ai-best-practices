@@ -1,0 +1,57 @@
+<div class="cockpit-layout">
+  <div class="cockpit-main">
+    <ui5-button id="back-btn" icon="nav-back" design="Transparent">Portfolio</ui5-button>
+    <ui5-title level="H3" id="product-title">Product DPP</ui5-title>
+    <div class="product-identity" id="product-identity"></div>
+    <ui5-text id="product-subtitle"></ui5-text>
+
+    <!-- Controls: variant + export navigation -->
+    <div class="stat-row product-controls" style="align-items:center;">
+      <div>
+        <ui5-label for="variant-select">Variant</ui5-label><br />
+        <ui5-select id="variant-select">
+          <ui5-option value="" selected>Model (all variants)</ui5-option>
+        </ui5-select>
+      </div>
+      <div style="flex:1 1 auto;"></div>
+      <div>
+        <ui5-button id="export-btn" icon="download" design="Emphasized">Export DPP</ui5-button>
+      </div>
+    </div>
+
+    <div class="evidence-guide" aria-label="Evidence types">
+      <div class="evidence-guide__item evidence-guide__item--authoritative">
+        <strong>Authoritative (combined)</strong>
+        <span>Approved value from each field's assigned source, with fallback when that source is empty.</span>
+      </div>
+      <div class="evidence-guide__item evidence-guide__item--current">
+        <strong>S/4</strong>
+        <span>Approved operational S/4/CDS record.</span>
+      </div>
+      <div class="evidence-guide__item evidence-guide__item--printed">
+        <strong>Label supplier export</strong>
+        <span>Historical label-supplier export snapshot used for labelling.</span>
+      </div>
+      <div class="evidence-guide__item evidence-guide__item--quality">
+        <strong>Quality Report</strong>
+        <span>Latest committed lab quality report linked to this product.</span>
+      </div>
+      <div class="evidence-guide__item evidence-guide__item--differences">
+        <strong>Differences</strong>
+        <span>Reconciled comparison; conflicts are never averaged.</span>
+      </div>
+    </div>
+
+    <ui5-panel header-text="Critical checklist" fixed>
+      <div class="evidence-summary" id="readiness-caption">–</div>
+    </ui5-panel>
+
+    <!-- Field-by-field status -->
+    <ui5-title level="H4">Fields</ui5-title>
+    <ui5-busy-indicator id="fields-busy" active style="width:100%;">
+      <div id="field-status"></div>
+    </ui5-busy-indicator>
+  </div>
+
+  <div class="cockpit-chat" id="chat-rail"></div>
+</div>

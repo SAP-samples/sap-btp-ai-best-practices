@@ -1,0 +1,19 @@
+/* Field authoritative-source settings page. Layout only; components are UI5. */
+
+#authority-table ui5-select {
+  min-width: 160px;
+}
+
+#authority-filter {
+  min-width: 280px;
+}
+
+.settings-help {
+  margin: 0.6rem 0;
+}
+
+.settings-help__list {
+  margin: 0;
+  padding-left: 1.1rem;
+  line-height: 1.5;
+}
