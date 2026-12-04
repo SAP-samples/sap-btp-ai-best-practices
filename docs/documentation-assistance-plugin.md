@@ -8,7 +8,7 @@ SAP AI applications and proofs of concept, separate from the development
 skills in `sap-ai4u-skills`. Teams install it on its own when they need
 documentation help without the full development catalog.
 
-Version 0.4.0 contains two skills: `technical-handover` and `one-pager`.
+Version 0.4.1 contains two skills: `technical-handover` and `one-pager`.
 
 The display name is "AI4U Documentation Assistance". The identifier is
 lowercase (`ai4u-documentation-assistance`) because Claude Code, Codex, and
@@ -269,6 +269,38 @@ if img.height >= h:
     return img.crop((0, 0, w, h))
 ```
 
+### Template updates
+
+The static artwork comes from `assets/base_plate.png`, rendered once from the
+master slide of the AI4U one-pager deck. Version 0.4.1 rebuilt it from the
+December 2026 deck, which replaced only the AI4U logo (top right). The new
+logo is the stacked "AI4U" mark with "A I 4 U" spelled out under it; the old
+one had the "Intelligence / Inspiration / Innovation / Implementation" words.
+Everything else on the master is unchanged, so the text slots, laptop screen
+and persona circles in `scripts/layout.py` still apply.
+
+When the deck changes again, `scripts/build_base_plate.py` rebuilds the plate
+and reports which area changed:
+
+```bash
+cd plugins/ai4u-documentation-assistance/skills/one-pager
+python scripts/build_base_plate.py --deck "<deck>.pptx" --output /tmp/base_plate.png --compare assets/base_plate.png
+```
+
+It keeps one template slide, removes its shapes so only the master artwork is
+left, converts it with LibreOffice and rasterizes it at 3840x2160 with
+pdftoppm. Key step:
+
+```python
+for shape in list(slide.shapes):
+    shape._element.getparent().remove(shape._element)
+```
+
+If the reported box only covers artwork (a logo or the background), copy the
+PNG over `assets/base_plate.png`. If it touches the laptop, circles, arrows or
+text areas, update `scripts/layout.py` too. Projects that already copied the
+tools into `one-pager/.tools/` must copy `assets/` again to get the new plate.
+
 ### How to test
 
 ```bash
@@ -296,7 +328,7 @@ example with the "Screenshot pending" placeholder.
 | `plugins/ai4u-documentation-assistance/skills/technical-handover/assets/` | Brand file and example diagram spec |
 | `plugins/ai4u-documentation-assistance/skills/one-pager/SKILL.md` | One-pager workflow and rules |
 | `plugins/ai4u-documentation-assistance/skills/one-pager/references/copy-guide.md` | Slot limits, voice, worked examples, base plate regeneration |
-| `plugins/ai4u-documentation-assistance/skills/one-pager/scripts/` | Renderer, text fitting, layout constants, persona picker, self-check |
+| `plugins/ai4u-documentation-assistance/skills/one-pager/scripts/` | Renderer, text fitting, layout constants, persona picker, self-check, base plate builder |
 | `plugins/ai4u-documentation-assistance/skills/one-pager/assets/` | Base plate, persona library, example content |
 | `.claude-plugin/marketplace.json` | Claude marketplace entry |
 | `.agents/plugins/marketplace.json` | Codex marketplace entry |

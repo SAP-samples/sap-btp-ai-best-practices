@@ -9,6 +9,12 @@ Values were measured from the master slide of the AI4U one-pager deck
 ``assets/base_plate.png``. If the background template ever changes, these are
 the numbers to recalibrate; nothing else in the scripts hardcodes positions.
 
+The logos are part of the base plate, not of this file. The December 2026
+template revision only replaced the AI4U logo (top right, now at
+(1770, 22, 110, 101)), so every box below still matches. Rebuild the plate
+with ``scripts/build_base_plate.py`` and use its ``--compare`` report to see
+whether a future template change moves anything listed here.
+
 Inputs: none (constants only).
 Outputs: constants imported by ``render_one_pager.py``.
 """

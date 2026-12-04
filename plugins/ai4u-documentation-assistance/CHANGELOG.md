@@ -2,6 +2,22 @@
 
 All notable changes to `ai4u-documentation-assistance` are recorded here.
 
+## 0.4.1 - 2026-12-04
+
+- `one-pager`: new AI4U logo. `assets/base_plate.png` is rebuilt from the
+  December 2026 one-pager deck, whose slide master replaces the old AI4U mark
+  (with the "Intelligence / Inspiration / Innovation / Implementation" words)
+  by the new stacked logo with "A I 4 U" spelled out under it. A pixel
+  comparison with the previous plate shows changes only inside the logo box
+  (1770, 22)-(1880, 127) in the 1920 basis; background, laptop, circles,
+  arrows and panels are identical, so `scripts/layout.py` is unchanged.
+- New maintainer script `scripts/build_base_plate.py`: rebuilds the plate
+  from a template deck (python-pptx, LibreOffice, pdftoppm) and with
+  `--compare` reports where it differs from the current plate. The copy
+  guide's regeneration section now uses it.
+- `SKILL.md`: projects that copied the tools with an earlier version are
+  told to copy `scripts` and `assets` again to get the new logo.
+
 ## 0.4.0 - 2026-11-10
 
 - New `one-pager` skill: renders an AI4U use-case one-pager as a single PNG

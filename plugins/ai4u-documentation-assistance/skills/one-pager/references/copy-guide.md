@@ -56,9 +56,16 @@ How to write each slot so it reads like the existing AI4U one-pagers and fits th
 
 ## Regenerating the base plate
 
-`assets/base_plate.png` is the template master slide without any slide-level content. If the background, logos or panels change in the source deck:
+`assets/base_plate.png` is the template master slide without any slide-level content: background, SAP logo, AI4U logo, laptop, arrows, persona circles and the Challenge/Solution/Benefits panels. The current plate comes from the December 2026 deck, whose only change from the first version was the new AI4U logo (the stacked "AI4U" mark with the spelled-out "A I 4 U" under it, top right).
 
-1. Copy the deck to an empty temp folder. With python-pptx, delete every slide except one that uses the one-pager layout, then delete all shapes on that slide (the master keeps the artwork and the Challenge/Solution/Benefits headings).
-2. `soffice --headless --convert-to pdf plate.pptx`
-3. `pdftoppm -png -scale-to-x 3840 -scale-to-y 2160 -singlefile plate.pdf base_plate`
-4. Re-measure the laptop screen and circles if they moved, and update `scripts/layout.py`.
+If the background, logos or panels change in the source deck, rebuild the plate with the maintainer script (needs python-pptx, LibreOffice `soffice` and poppler `pdftoppm`):
+
+```bash
+python scripts/build_base_plate.py --deck "<deck>.pptx" --output /tmp/base_plate.png --compare assets/base_plate.png
+```
+
+The script keeps one template slide (`--slide`, default 1), deletes its shapes so only the master artwork is left, converts it to PDF and rasterizes it at 3840x2160. `--compare` prints the box where the new plate differs from the current one, in 4K pixels and in the 1920 basis of `scripts/layout.py`.
+
+1. If the changed box covers only artwork (a logo, the background), copy the new PNG over `assets/base_plate.png`.
+2. If it touches the laptop screen, the persona circles, the arrows or the text areas, re-measure them and update `scripts/layout.py`.
+3. Run `scripts/check_one_pager.py` and render `assets/example_content.json` to look at the result.

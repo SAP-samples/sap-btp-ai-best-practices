@@ -47,6 +47,6 @@ Step 0 of the skill copies `scripts/` and `assets/` into the target project's
 `one-pager` follows the same pattern: `SKILL.md` (workflow and rules),
 `references/copy-guide.md` (slot limits, voice, worked examples),
 `scripts/` (renderer, text fitting, layout constants, persona picker,
-self-check) and `assets/` (base plate image, 73 persona photos with a gender
+self-check, base plate builder for template updates) and `assets/` (base plate image, 73 persona photos with a gender
 manifest and name pools, example content). Step 0 copies `scripts/` and
 `assets/` into the project's `one-pager/.tools/` folder.

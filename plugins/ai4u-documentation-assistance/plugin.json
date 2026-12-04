@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "ai4u-documentation-assistance",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Agent skills that produce delivery documentation for SAP AI applications and PoCs: technical handover handbooks and AI4U use-case one-pager images.",
   "author": {
     "name": "SAP AI4U"

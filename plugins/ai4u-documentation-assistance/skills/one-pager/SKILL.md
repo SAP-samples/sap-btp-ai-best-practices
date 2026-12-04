@@ -26,6 +26,8 @@ cp -R "<skill-dir>/scripts" "<skill-dir>/assets" "$TOOLS/"
 pip install pillow   # add --break-system-packages if pip refuses
 ```
 
+If `one-pager/.tools` is already there from an earlier version of this skill, copy `scripts` and `assets` again, so the project picks up the current template (the base plate holds the logos; the AI4U logo changed in plugin version 0.4.1).
+
 The renderer looks for the SAP 72 fonts (`72-Regular`, `72-Bold`, `72Brand-Regular`, `72Brand-Bold`) in the system font folders. If they are missing it prints a warning and uses a fallback font; tell the user, and pass `--font-dir` if they have the fonts elsewhere.
 
 | Tool | Purpose |
@@ -33,7 +35,9 @@ The renderer looks for the SAP 72 fonts (`72-Regular`, `72-Bold`, `72Brand-Regul
 | `scripts/pick_personas.py [--seed N]` | Two random, distinct persona photos with first names that match each photo |
 | `scripts/render_one_pager.py --content one-pager/content.json --output one-pager/one-pager.png [--width 1920] [--screenshot PATH\|clipboard] [--font-dir DIR]` | Render the PNG. Exit code 2 = a text slot overflows; the message names the slot and how many words to cut |
 | `scripts/check_one_pager.py` | Self-check: renders the bundled example at 4K and 1080p, overflow and width checks, picker check |
+| `scripts/build_base_plate.py` | Maintainer tool: rebuild `assets/base_plate.png` from the template deck when it changes (see the copy guide) |
 | `scripts/layout.py` | Slot boxes, fonts, colors, laptop screen and circle positions (1920 basis) |
+| `assets/base_plate.png` | The template artwork (background, SAP and AI4U logos, laptop, circles, panels) at 3840x2160 |
 | `assets/example_content.json` | Complete content file to copy from |
 | `assets/personas/` | 73 headshot cut-outs, `manifest.json` (gender per photo), `names.json` (name pools) |
 
