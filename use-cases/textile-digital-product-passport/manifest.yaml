@@ -1,0 +1,56 @@
+---
+applications:
+  - name: textile-dpp-api
+    path: api
+    buildpack: python_buildpack
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    memory: 512M
+    disk_quota: 2G
+    routes:
+      - route: textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
+    env:
+      ALLOWED_ORIGIN: https://textile-dpp.cfapps.eu10-005.hana.ondemand.com
+      API_BASE_URL: https://textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
+      APP_ENV: production
+      API_KEY: ((api_key))
+      AICORE_AUTH_URL: ((aicore_auth_url))
+      AICORE_CLIENT_ID: ((aicore_client_id))
+      AICORE_CLIENT_SECRET: ((aicore_client_secret))
+      AICORE_BASE_URL: ((aicore_base_url))
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      HANA_ADDRESS: ((hana_address))
+      HANA_PORT: ((hana_port))
+      HANA_USER: ((hana_user))
+      HANA_PASSWORD: ((hana_password))
+      HANA_ENCRYPT: ((hana_encrypt))
+      # Schema for the application tables; empty = HANA_USER's own schema.
+      HANA_SCHEMA: ((hana_schema))
+      # Salt for hashing user ids in the persisted LLM usage events (token
+      # dashboard). Keep secret; without it hashing falls back to an empty salt.
+      LOG_USER_HASH_SALT: ((log_user_hash_salt))
+      # KG / LLM configuration surfaced so the deployed cockpit is tunable
+      # without a rebuild.
+      # Terra passed the quality-report extraction completeness gate.
+      DOCUMENT_PROCESSING_MODEL: "gpt-6.1-sol"
+      KG_BASE_IRI: "urn:dpp:kg:"
+      DPP_UPLOAD_MAX_BYTES: "52428800"
+      # The KG AGENT and its Claude Sonnet fallback live in
+      # api/app/agents/kg/config/agent.yaml. Leave these blank to use YAML;
+      # set them only to override without rebuilding the application.
+      KG_AGENT_PROVIDER: ""
+      KG_AGENT_MODEL: ""
+      KG_AGENT_FALLBACK_PROVIDER: ""
+      KG_AGENT_FALLBACK_MODEL: ""
+      KG_SPARQL_ROW_LIMIT: "100"
+      KG_SPARQL_BATCH_SIZE: "400"
+  - name: textile-dpp-ui
+    path: ui
+    buildpack: nodejs_buildpack
+    command: npm run build && npx vite preview --host 0.0.0.0 --port $PORT
+    memory: 512M
+    routes:
+      - route: textile-dpp.cfapps.eu10-005.hana.ondemand.com
+    env:
+      VITE_API_BASE_URL: https://textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
+      VITE_APP_HOST: textile-dpp.cfapps.eu10-005.hana.ondemand.com
+      VITE_API_KEY: ((api_key))

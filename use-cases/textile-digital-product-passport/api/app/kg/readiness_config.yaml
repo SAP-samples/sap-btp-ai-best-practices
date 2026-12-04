@@ -1,0 +1,58 @@
+# DPP critical-field readiness policy.
+#
+# Readiness is a checklist, never a percentage. A model is ready only when all
+# model_field_ids are AVAILABLE. A selected size variant additionally requires
+# variant_field_ids. Every other contract field remains visible as a
+# non-blocking gap.
+#
+# Source of this list: the client-returned validation matrix
+# (client-validation-matrix-2026-09.xlsx, sheet "Validation matrix"). Every
+# field the client marked "Critical" is included, split into model vs variant
+# by the catalog Granularity column. Fields the client left blank (previously
+# provisional-critical F006, F007, F073) are now non-critical. A process
+# restart reloads this file; no re-import is needed for policy-only changes.
+
+version: 3
+
+critical:
+  model_field_ids:
+    - "F001"
+    - "F002"
+    - "F003"
+    - "F004"
+    - "F010"
+    - "F013"
+    - "F014"
+    - "F015"
+    - "F016"
+    - "F019"
+    - "F020"
+    - "F021"
+    - "F023"
+    - "F024"
+    - "F053"
+    - "F055"
+    - "F057"
+    - "F072"
+  variant_field_ids:
+    - "F009"
+    - "F071"
+
+# Fields whose empty value means "nothing to record", not a data gap. An empty
+# field listed here is reported as NOT_APPLICABLE: it never blocks readiness and
+# never counts as a gap. This list only seeds the EMPTY_NOT_APPLICABLE column of
+# DPP_KG_CRITICALITY_SETTINGS at bootstrap (rows not yet stored); afterwards the
+# Field Settings page is the source of truth.
+not_applicable_when_empty:
+  field_ids:
+    - "F005"  # Linked Predecessor DPP UUID: empty on every first-version DPP
+
+semantics:
+  supplier_field_id: "F055"
+  category_field_id: "F015"
+  name_field_id: "F014"
+  brand_field_id: "F013"
+
+# Field sections normally come from the live contract. Add overrides only when
+# a reviewed presentation label must differ from that source.
+section_overrides: {}

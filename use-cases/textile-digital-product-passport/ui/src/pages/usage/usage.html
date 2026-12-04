@@ -1,0 +1,67 @@
+<div class="cockpit-main" style="padding:1rem;">
+  <ui5-title level="H3">Estimated LLM Cost</ui5-title>
+  <ui5-text>Estimated EUR cost from persisted model usage; this is not invoice reconciliation.</ui5-text>
+
+  <div class="usage-toolbar">
+    <div class="usage-range-controls">
+      <ui5-label for="usage-range-unit">Period</ui5-label>
+      <span id="usage-range-quantity" hidden>
+        <ui5-label for="usage-range-value">Last</ui5-label>
+        <ui5-step-input id="usage-range-value" value="7" min="1" step="1" disabled></ui5-step-input>
+      </span>
+      <ui5-select id="usage-range-unit" accessible-name="Estimated cost period">
+        <ui5-option value="all" selected>All time</ui5-option>
+        <ui5-option value="day">Days</ui5-option>
+        <ui5-option value="week">Weeks</ui5-option>
+        <ui5-option value="month">Months</ui5-option>
+        <ui5-option value="year">Years</ui5-option>
+      </ui5-select>
+    </div>
+    <ui5-button id="usage-reset-btn" design="Negative" icon="delete">Reset cost history</ui5-button>
+  </div>
+
+  <div class="stat-row" id="usage-tiles">
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-total">–</div>
+      <div class="stat-tile__label">Estimated total cost</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-raw-input">–</div>
+      <div class="stat-tile__label">Raw input cost</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-cache-read">–</div>
+      <div class="stat-tile__label">Cache read cost</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-cache-write">–</div>
+      <div class="stat-tile__label">Cache write cost</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-output">–</div>
+      <div class="stat-tile__label">Output cost</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-calls">–</div>
+      <div class="stat-tile__label">Model calls</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-tile__value" id="tile-annual">–</div>
+      <div class="stat-tile__label">2,000-report annual estimate</div>
+    </div>
+  </div>
+
+  <ui5-panel header-text="Estimated cost over time" fixed>
+    <div class="chart-box"><canvas id="usage-timeseries"></canvas></div>
+  </ui5-panel>
+
+  <div class="stat-row usage-breakdown">
+    <ui5-panel header-text="By operation" fixed style="flex:1 1 320px;">
+      <div class="chart-box"><canvas id="usage-by-operation"></canvas></div>
+    </ui5-panel>
+    <ui5-panel header-text="By product" fixed style="flex:1 1 320px;">
+      <div class="chart-box usage-product-chart"><canvas id="usage-by-product"></canvas></div>
+    </ui5-panel>
+  </div>
+
+</div>

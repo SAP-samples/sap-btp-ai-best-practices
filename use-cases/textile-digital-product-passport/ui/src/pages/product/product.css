@@ -1,0 +1,122 @@
+/* Product detail — shared cockpit styles live in style.css. */
+#field-status {
+  display: block;
+  width: 100%;
+}
+#field-status .field-status__panel {
+  margin-bottom: 0.5rem;
+  display: block;
+  width: 100%;
+}
+#field-status .field-status__panel--blocked::part(header) {
+  background: #fff4f4;
+  color: #b91c1c;
+}
+#field-status ui5-table {
+  width: 100%;
+}
+.product-identity {
+  color: var(--sapContent_LabelColor, #64748b);
+  font-size: 0.9rem;
+  margin: 0.15rem 0 0.5rem;
+}
+.evidence-guide {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+}
+.evidence-guide__item {
+  border-left: 0.3rem solid;
+  border-radius: 0.35rem;
+  background: var(--sapGroup_ContentBackground, #fff);
+  padding: 0.65rem 0.75rem;
+}
+.evidence-guide__item strong,
+.evidence-guide__item span {
+  display: block;
+}
+.evidence-guide__item span {
+  color: var(--sapContent_LabelColor, #64748b);
+  font-size: 0.8rem;
+  margin-top: 0.2rem;
+}
+.evidence-guide__item--current { border-color: #0a6ed1; }
+.evidence-guide__item--authoritative { border-color: #256f3a; }
+.evidence-guide__item--printed { border-color: #0f828f; }
+.evidence-guide__item--quality { border-color: #9d4b00; }
+.evidence-guide__item--differences { border-color: #7c3aed; }
+.evidence-summary {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.evidence-summary__row {
+  display: grid;
+  gap: 0.25rem;
+  border-left: 0.3rem solid;
+  border-radius: 0.35rem;
+  padding: 0.65rem 0.75rem;
+}
+.evidence-summary__row--ready { border-color: #256f3a; }
+.evidence-summary__row--blocked { border-color: #b91c1c; }
+.evidence-summary__state {
+  font-weight: 700;
+}
+.evidence-summary__row--ready .evidence-summary__state { color: #256f3a; }
+.evidence-summary__row--blocked .evidence-summary__state { color: #b91c1c; }
+.evidence-summary__row span:not(.evidence-summary__state) {
+  color: var(--sapContent_LabelColor, #64748b);
+  font-size: 0.8rem;
+}
+.evidence-summary__missing {
+  color: #b91c1c !important;
+  font-weight: 700;
+}
+/* Critical field missing from the authoritative view: same light red as blocked
+ * section headers. Painted on the cells because the row's own background sits
+ * in UI5's shadow DOM, underneath the slotted cells. */
+#field-status .evidence-table__row--blocked > ui5-table-cell {
+  background: #fff4f4;
+}
+.evidence-table__value {
+  margin-top: 0.4rem;
+  white-space: pre-wrap;
+}
+.evidence-table__comparison details {
+  margin-top: 0.45rem;
+}
+.evidence-table__comparison summary {
+  color: var(--sapLinkColor, #0a6ed1);
+  cursor: pointer;
+}
+@media (max-width: 800px) {
+  .evidence-guide {
+    grid-template-columns: 1fr;
+  }
+  .evidence-summary {
+    grid-template-columns: 1fr;
+  }
+  #field-status .evidence-table {
+    min-width: 46rem;
+  }
+  #field-status .field-status__panel {
+    overflow-x: auto;
+  }
+  .product-controls {
+    align-items: stretch !important;
+    flex-direction: column;
+  }
+  .product-controls > div {
+    box-sizing: border-box;
+    max-width: none !important;
+    width: 100%;
+  }
+  .product-controls > div:empty {
+    display: none;
+  }
+  #variant-select,
+  #export-btn {
+    width: 100%;
+  }
+}
