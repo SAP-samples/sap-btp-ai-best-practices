@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+sample_data/
+.env
