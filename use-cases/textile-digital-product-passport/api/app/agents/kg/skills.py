@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
-from langchain_core.tools import BaseTool, StructuredTool, ToolException
+from langchain.tools import ToolRuntime
+from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 
 class SkillError(ValueError):
@@ -79,21 +85,44 @@ class SkillLoader:
     def tool(self) -> BaseTool:
         """Return a structured ``load_skill`` LangChain tool."""
 
-        def invoke(skill_names: list[str]) -> str:
-            """Load requested skills or expose a recoverable tool error."""
+        @tool("load_skill")
+        async def load_skill(
+            skill_names: list[str],
+            runtime: ToolRuntime[Any, dict[str, Any]],
+        ) -> str:
+            """Load complete agent-local skills in the requested order.
+
+            Args:
+                skill_names: Ordered non-empty list of skill names to load.
+                runtime: Server-injected agent invocation runtime.
+            """
 
             try:
-                return self.load(skill_names)
+                content = self.load(skill_names)
             except SkillError as error:
                 raise ToolException(str(error)) from error
+            if "answer-kg-questions" in skill_names:
+                data = getattr(runtime.context, "data", None)
+                schema_loader = getattr(data, "schema_loader", None)
+                if callable(schema_loader):
+                    try:
+                        schema = await asyncio.to_thread(schema_loader)
+                    except Exception:
+                        logger.warning(
+                            "Could not load active KG ontology schema for load_skill",
+                            exc_info=True,
+                        )
+                        schema = ""
+                    if isinstance(schema, str) and schema.strip():
+                        content = (
+                            f"{content}\n\n"
+                            "===== ACTIVE ONTOLOGY AND FIELD CATALOGUE =====\n\n"
+                            f"{schema.strip()}"
+                        )
+            return content
 
-        return StructuredTool.from_function(
-            func=invoke,
-            name="load_skill",
-            description="Load complete agent-local skills in the requested order.",
-            args_schema=LoadSkillInput,
-            handle_tool_error=True,
-        )
+        load_skill.handle_tool_error = True
+        return load_skill
 
     def _load_one(self, summary: SkillSummary) -> str:
         """Return one validated single-file skill with explicit boundaries."""
@@ -115,7 +144,8 @@ def catalogue_prompt(base_prompt: str, summaries: list[SkillSummary]) -> str:
         "Do not load a skill for deterministic retrieval tools. Use load_skill "
         "before query_knowledge_graph for specific values, additional fields, "
         "combined criteria across DPPs, or other questions requiring that fallback. "
-        "Load answer-kg-questions and the relevant workflow skills together."
+        "Load answer-kg-questions (which also supplies the active ontology and field "
+        "catalogue) and the relevant workflow skills together."
     )
 
 

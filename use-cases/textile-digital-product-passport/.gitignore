@@ -130,3 +130,4 @@ lerna-debug.log
 artifacts/*
 tests/outputs/*
 outputs/
+one-pager/.tools/

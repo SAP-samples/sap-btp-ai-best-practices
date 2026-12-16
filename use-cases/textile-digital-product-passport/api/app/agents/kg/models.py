@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -149,6 +150,8 @@ class KGToolContext:
         subject: Optional validated focus hint.
         evidence_view: Selected evidence traversal semantics.
         backend: Shared application backend used by deterministic read tools.
+        schema_loader: Optional lazy loader returning the active ontology and
+            field catalogue for SPARQL-fallback skill loads.
         max_calls: Server-owned knowledge-graph call budget.
         steps: Ordered tool attempts accumulated for the response.
     """
@@ -158,6 +161,7 @@ class KGToolContext:
     subject: dict[str, str] | None
     evidence_view: EvidenceView
     backend: Any | None = None
+    schema_loader: Callable[[], str] | None = None
     max_calls: int = 5
     steps: list[dict[str, Any]] = field(default_factory=list)
     _calls: int = 0

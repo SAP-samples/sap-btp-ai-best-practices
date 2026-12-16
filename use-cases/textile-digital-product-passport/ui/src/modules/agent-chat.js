@@ -14,6 +14,7 @@
  */
 import { marked } from "marked";
 import { invokeAgent, deleteAgentContext } from "../services/api.js";
+import { buildEvidencePanelHtml, escapeHtml } from "./agent-evidence.js";
 
 // UI5 components used by the chat panel.
 import "@ui5/webcomponents/dist/Button.js";
@@ -70,29 +71,6 @@ export function mountAgentChat(container, { getSubject = () => null, evidenceVie
     return bubble;
   }
 
-  function evidencePanel(result) {
-    const parts = [];
-    if (result.sparql) {
-      parts.push(`<strong>SPARQL</strong><pre>${escapeHtml(result.sparql)}</pre>`);
-    }
-    if (Array.isArray(result.sources) && result.sources.length) {
-      parts.push(
-        `<strong>Sources</strong><ul>${result.sources
-          .map((s) => `<li>${escapeHtml(JSON.stringify(s))}</li>`)
-          .join("")}</ul>`
-      );
-    }
-    if (Array.isArray(result.warnings) && result.warnings.length) {
-      parts.push(
-        `<strong>Warnings</strong><ul>${result.warnings
-          .map((w) => `<li>${escapeHtml(String(w))}</li>`)
-          .join("")}</ul>`
-      );
-    }
-    if (!parts.length) return "";
-    return `<ui5-panel header-text="Evidence" collapsed>${parts.join("")}</ui5-panel>`;
-  }
-
   async function ask() {
     const message = (input.value || "").trim();
     if (!message || busy) return;
@@ -112,7 +90,7 @@ export function mountAgentChat(container, { getSubject = () => null, evidenceVie
       const result = await invokeAgent(body);
       contextId = result.context_id || contextId;
       const answerHtml = marked.parse(result.answer || "_No grounded answer._");
-      thinking.innerHTML = answerHtml + evidencePanel(result);
+      thinking.innerHTML = answerHtml + buildEvidencePanelHtml(result);
     } catch (error) {
       thinking.innerHTML = `<span class="agent-chat__error">Error: ${escapeHtml(error.message)}</span>`;
     } finally {
@@ -152,11 +130,4 @@ export function mountAgentChat(container, { getSubject = () => null, evidenceVie
   }
 
   return { destroy, refreshSubjectLabel };
-}
-
-function escapeHtml(text) {
-  return String(text)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
 }

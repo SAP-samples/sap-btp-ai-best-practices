@@ -1,0 +1,1154 @@
+/* Global styles for AR Cash Forecast & Hedging Workbench (SAP Horizon / Fiori). */
+
+/*
+ * App colour variables (docs/ui-presentation-refresh.md, "Theme colours").
+ *
+ * Every colour in the app (this file, inline styles, charts) uses one of these names.
+ * Each one points to an SAP theme variable, so it changes with the selected theme
+ * (light, dark, high-contrast black, high-contrast white). In the light theme
+ * (sap_horizon) the values are the same as, or very close to, the hex codes used before.
+ */
+:root {
+  /* Brand and links */
+  --app-brand: var(--sapBrandColor);
+  --app-link: var(--sapLinkColor);
+
+  /* Text */
+  --app-text: var(--sapTextColor);
+  --app-text-muted: var(--sapContent_LabelColor);
+  --app-contrast-text: var(--sapContent_ContrastTextColor);
+
+  /* Surfaces */
+  --app-surface: var(--sapGroup_ContentBackground);
+  --app-surface-muted: var(--sapList_AlternatingBackground);
+  --app-surface-hover: var(--sapList_Hover_Background);
+
+  /* Borders */
+  --app-border: var(--sapGroup_ContentBorderColor);
+  --app-border-light: var(--sapList_BorderColor);
+  --app-border-strong: var(--sapNeutralBorderColor);
+
+  /* Status colours */
+  --app-positive: var(--sapPositiveColor);
+  --app-critical: var(--sapCriticalColor);
+  --app-critical-text: var(--sapCriticalTextColor);
+  --app-negative: var(--sapNegativeColor);
+
+  /* Status backgrounds and borders (message-like boxes) */
+  --app-info-bg: var(--sapInformationBackground);
+  --app-info-border: var(--sapInformationBorderColor);
+  --app-success-bg: var(--sapSuccessBackground);
+  --app-success-border: var(--sapSuccessBorderColor);
+  --app-warning-bg: var(--sapWarningBackground);
+  --app-warning-border: var(--sapWarningBorderColor);
+  --app-error-bg: var(--sapErrorBackground);
+  --app-error-border: var(--sapErrorBorderColor);
+
+  /* Chart series: AI forecast = brand blue; BP forecast = SAP chart colour 2 (amber) */
+  --app-series-bp: var(--sapChart_OrderedColor_2);
+
+  /* Forecast sources in the decomposition bar (open invoices, orders, plan, unlinked cash) */
+  --app-source-3: var(--sapChart_OrderedColor_6);
+  --app-source-4: var(--sapChart_OrderedColor_5);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--sapBackgroundColor, #f5f6f7);
+  color: var(--sapTextColor, #1d2d3e);
+  font-family: var(--sapFontFamily, "72", "72full", Arial, Helvetica, sans-serif);
+}
+
+.app-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.context-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.6rem 1.25rem;
+  background: var(--sapGroup_TitleBackground, #ffffff);
+  border-bottom: 1px solid var(--sapGroup_ContentBorderColor, #d9e0e7);
+}
+
+.context-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  min-height: 400px;
+  overflow: auto;
+  padding: 1.25rem 1.5rem 2.5rem;
+}
+
+/*
+ * Pages on an SAP page layout (ObjectPage / DynamicPage) scroll by themselves and draw
+ * their own header and padding: the shell's content area only gives them its full height.
+ */
+.content.content--floorplan {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.content.content--floorplan > * {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Loading / error state of a floorplan page: keep the normal page padding */
+.floorplan-fallback {
+  padding: 1.25rem 1.5rem 2.5rem;
+}
+
+.content-loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 240px;
+  width: 100%;
+}
+
+.session-banner {
+  padding: 0.75rem 1.25rem 0;
+}
+
+.page-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  max-width: 1480px;
+  margin: 0 auto;
+}
+
+/* Pages with wide tables (BP Submission, HM Consolidation) use the full content width. */
+.page-stack.page-stack--wide {
+  max-width: none;
+}
+
+/* Shared page layout on the SAP DynamicPage (components/WorkbenchPage.tsx) */
+.workbench-page {
+  height: 100%;
+}
+
+.workbench-page-subtitle {
+  font-size: 0.875rem;
+  color: var(--app-text-muted);
+}
+
+.workbench-page-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.workbench-page-breadcrumbs {
+  display: flex;
+  align-items: center;
+}
+
+/* Filters shown in the collapsible header above the KPI tiles */
+.workbench-page-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.workbench-page-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-bottom: 0.25rem;
+}
+
+.workbench-page-content {
+  padding-top: 1rem;
+  padding-bottom: 2.5rem;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.9rem;
+}
+
+.kpi-card {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 0.75rem;
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  box-shadow: 0 1px 2px rgba(29, 45, 62, 0.04);
+}
+
+.kpi-label {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--app-text-muted);
+  font-weight: 600;
+}
+
+/* Label line of a KPI tile: label on the left, optional action (data-source button) on the right */
+.kpi-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  min-height: 1.25rem;
+}
+
+.kpi-value {
+  font-size: 1.65rem;
+  font-weight: 700;
+  color: var(--app-text);
+  line-height: 1.15;
+}
+
+.kpi-sub {
+  font-size: 0.8125rem;
+  color: var(--app-text-muted);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.surface-card {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 0.75rem;
+  padding: 1.1rem 1.25rem;
+  box-shadow: 0 1px 2px rgba(29, 45, 62, 0.04);
+}
+
+.surface-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.hero-split {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 1rem;
+  align-items: stretch;
+}
+
+@media (max-width: 1024px) {
+  .hero-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Right-hand column of .hero-split: trend chart with the effectiveness chart under it */
+.chart-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+/* Forecast effectiveness chart (80-120 % band) */
+.eff-chart {
+  border-top: 1px solid var(--app-border);
+  padding-top: 0.85rem;
+  margin-top: 0.25rem;
+}
+
+.eff-chart-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.9rem;
+  color: var(--app-text);
+}
+
+.eff-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.eff-chip {
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  padding: 0.15rem 0.65rem;
+  font-size: 0.78rem;
+  color: var(--app-text-muted);
+  background: var(--app-surface-muted);
+}
+
+.eff-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  text-align: right;
+  font-size: 0.75rem;
+  margin-top: 0.2rem;
+}
+
+.eff-legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-left: 0.4rem;
+  vertical-align: middle;
+}
+
+.eff-legend-ring {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--app-negative);
+  margin-left: 0.4rem;
+  vertical-align: middle;
+}
+
+.eff-empty {
+  padding: 1.5rem 0;
+  text-align: center;
+}
+
+.eff-tooltip {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.ccy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 410px;
+  overflow-y: auto;
+}
+
+/*
+ * Inside the hero card the currency list fills the full height of the chart
+ * column (trend chart + effectiveness chart) instead of stopping at 410px.
+ * `contain: size` stops the list's own content from setting the grid row
+ * height, so the row height comes from the charts and the stretched list
+ * matches it. The rows grow evenly to use the space; if there are more
+ * currencies than fit (e.g. "All incl. EUR"), rows keep their natural
+ * height and the list scrolls.
+ */
+.hero-split > .ccy-list {
+  contain: size;
+  max-height: none;
+}
+
+.hero-split > .ccy-list > .ccy-row-btn {
+  flex: 1 0 auto;
+}
+
+/* Single-column layout: the list sits above the charts, so go back to a capped, scrolling list */
+@media (max-width: 1024px) {
+  .hero-split > .ccy-list {
+    contain: none;
+    max-height: 410px;
+  }
+
+  .hero-split > .ccy-list > .ccy-row-btn {
+    flex: 0 0 auto;
+  }
+}
+
+.ccy-row-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  /* Native buttons do not inherit text colour or font: take them from the theme */
+  color: var(--app-text);
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.ccy-row-btn:hover {
+  background: var(--app-surface-muted);
+  border-color: var(--app-border-strong);
+}
+
+.ccy-row-btn.selected {
+  background: var(--app-info-bg);
+  border-color: var(--app-brand);
+  box-shadow: inset 3px 0 0 var(--app-brand);
+}
+
+.horizon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.85rem;
+}
+
+.horizon-card {
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-border);
+  border-radius: 0.65rem;
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.data-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.arcf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.855rem;
+}
+
+.arcf-table th {
+  text-align: left;
+  padding: 0.6rem 0.7rem;
+  font-weight: 600;
+  color: var(--app-text);
+  background: var(--app-surface-muted);
+  border-bottom: 2px solid var(--app-border);
+  white-space: nowrap;
+}
+
+.arcf-table td {
+  padding: 0.62rem 0.7rem;
+  border-bottom: 1px solid var(--app-border-light);
+  vertical-align: middle;
+}
+
+.arcf-table tbody tr:hover {
+  background: var(--app-surface-hover);
+}
+
+.num {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ribbon-track {
+  display: flex;
+  width: 100%;
+  height: 18px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--app-surface-muted);
+}
+
+.ribbon-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.ribbon-legend-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.5rem;
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-border);
+}
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.alert-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 0.85rem;
+}
+
+.alert-card {
+  border-radius: 0.65rem;
+  padding: 0.95rem 1.05rem;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-left-width: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.alert-card.HIGH {
+  border-left-color: var(--app-negative);
+}
+
+.alert-card.MEDIUM {
+  border-left-color: var(--app-critical);
+}
+
+.alert-card.LOW {
+  border-left-color: var(--app-brand);
+}
+
+/* Hedge Manager cash-risk alerts table (components/RiskAlertsTable.tsx) */
+.alerts-table td {
+  vertical-align: top;
+}
+
+.alerts-table .alerts-title-cell {
+  min-width: 14rem;
+  max-width: 20rem;
+}
+
+.alerts-table .alerts-text-cell {
+  min-width: 16rem;
+  max-width: 26rem;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: var(--app-surface-muted);
+  color: var(--app-text-muted);
+}
+
+.step-pill.done {
+  background: var(--app-success-bg);
+  color: var(--app-positive);
+}
+
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--app-info-bg);
+  color: var(--app-link);
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--app-text-muted);
+  font-size: 0.82rem;
+}
+
+.compact-table th,
+.compact-table td {
+  padding: 0.5rem 0.55rem;
+  font-size: 0.83rem;
+}
+
+/* AI Risk & Action Assistant card inside Forecast Derivation dialog */
+.ai-guidance-card {
+  background: linear-gradient(180deg, var(--app-info-bg) 0%, var(--app-surface) 100%);
+  border: 1px solid var(--app-info-border);
+  border-left: 4px solid var(--app-brand);
+  border-radius: 0.75rem;
+  padding: 1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  box-shadow: 0 2px 6px rgba(0, 112, 242, 0.06);
+}
+
+.ai-guidance-card.posture-action {
+  border-left-color: var(--app-negative);
+  background: linear-gradient(180deg, var(--app-error-bg) 0%, var(--app-surface) 100%);
+  border-color: var(--app-error-border);
+}
+
+.ai-guidance-card.posture-caution {
+  border-left-color: var(--app-critical);
+  background: linear-gradient(180deg, var(--app-warning-bg) 0%, var(--app-surface) 100%);
+  border-color: var(--app-warning-border);
+}
+
+.ai-guidance-card.posture-healthy {
+  border-left-color: var(--app-positive);
+  background: linear-gradient(180deg, var(--app-success-bg) 0%, var(--app-surface) 100%);
+  border-color: var(--app-success-border);
+}
+
+.ai-guidance-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+/* AI marker (components/AiLabel.tsx): icon + label in front of AI-produced values */
+.ai-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.ai-label-icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  flex-shrink: 0;
+  color: var(--sapContent_IconColor);
+}
+
+/* Filled pill variant (section badges) */
+.ai-label--badge {
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: var(--sapButton_Emphasized_Background);
+  color: var(--sapButton_Emphasized_TextColor);
+}
+
+.ai-label--badge .ai-label-icon {
+  color: var(--sapButton_Emphasized_TextColor);
+}
+
+/* One-line disclaimer under AI content */
+.ai-disclaimer {
+  margin: 0.5rem 0 0;
+  font-size: 0.75rem;
+  color: var(--sapContent_LabelColor);
+}
+
+/* Data-source (i) button and popover (components/DataSourceButton.tsx) */
+.data-source-button {
+  min-width: 1.5rem;
+  height: 1.5rem;
+  margin: -0.25rem 0;
+  flex-shrink: 0;
+}
+
+.data-source-body {
+  max-width: 26rem;
+  padding: 0.25rem 0.25rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--sapTextColor);
+}
+
+.data-source-body p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.data-source-rows {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--sapGroup_ContentBorderColor);
+}
+
+.data-source-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--sapGroup_ContentBorderColor);
+}
+
+.data-source-row dt {
+  color: var(--sapContent_LabelColor);
+}
+
+.data-source-row dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Table header cell with a data-source button next to the label */
+.th-with-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.ai-context-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: var(--app-info-bg);
+  color: var(--app-text);
+}
+
+.ai-headline {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--app-text);
+  line-height: 1.38;
+}
+
+.ai-guidance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+@media (max-width: 760px) {
+  .ai-guidance-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ai-panel {
+  border-radius: 0.55rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+
+.ai-panel-healthy {
+  border-top: 3px solid var(--app-positive);
+}
+
+.ai-panel-risk {
+  border-top: 3px solid var(--app-critical);
+}
+
+.ai-panel-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.4rem;
+}
+
+.ai-panel-title.healthy {
+  color: var(--app-positive);
+}
+
+.ai-panel-title.risk {
+  color: var(--app-critical-text);
+}
+
+.ai-section-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--app-text);
+  margin-bottom: 0.35rem;
+}
+
+.ai-causes-box {
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-border);
+  border-radius: 0.55rem;
+  padding: 0.65rem 0.85rem;
+}
+
+.ai-bullet-list {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.84rem;
+  color: var(--app-text);
+  line-height: 1.4;
+}
+
+.ai-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.ai-action-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 0.5rem;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  flex-wrap: wrap;
+}
+
+.ai-priority-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.ai-posture-banner {
+  background: var(--app-info-bg);
+  border: 1px solid var(--app-info-border);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.85rem;
+  font-size: 0.855rem;
+  color: var(--app-text);
+  line-height: 1.4;
+}
+
+/* Forecast Derivation dialog: one captioned KPI row per AI forecast (cash receipts, invoice postings). */
+.forecast-kpi-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.forecast-kpi-row-title,
+.horizon-forecast-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--app-text);
+}
+
+/* Inside a horizon card: cash block, then invoice block, separated by a thin line. */
+.horizon-forecast-line {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.horizon-forecast-line + .horizon-forecast-line {
+  border-top: 1px solid var(--app-border);
+  padding-top: 0.45rem;
+  margin-top: 0.2rem;
+}
+
+/* Two tables next to each other, stacked on narrow screens. */
+.drill-two-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1rem;
+}
+
+/* BP submission table: caption of each exposure group, and a divider before the invoice postings group. */
+.arcf-table th.exposure-group-header {
+  text-align: center;
+  background: var(--app-info-bg);
+  color: var(--app-text);
+}
+
+.arcf-table .exposure-group-start {
+  border-left: 2px solid var(--app-border-strong);
+}
+
+/*
+ * Compact submission lines table, BP and Hedge Manager views (ui/src/components/SubmissionLinesTable.tsx, docs/bp-submission-table-layout.md).
+ * Goal: all 15 columns on one screen. Tighter cell padding, two-line headers, icons instead of
+ * text for statuses and actions, and the reason cut with an ellipsis.
+ */
+.bp-compact-table th,
+.bp-compact-table td {
+  padding: 0.5rem 0.45rem;
+}
+
+.bp-compact-table thead tr:last-child th {
+  vertical-align: bottom;
+  line-height: 1.2;
+}
+
+.arcf-table th.center,
+.arcf-table td.center {
+  text-align: center;
+}
+
+/* Second line of a header: unit (DC · EUR, P10–P90) or the fields merged into the column. */
+.th-sub {
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--app-text-muted);
+}
+
+/* Second line of a cell: EUR equivalent, "Domestic", delta percent. */
+.cell-sub {
+  font-size: 0.72rem;
+  color: var(--app-text-muted);
+  font-weight: 400;
+}
+
+.bp-compact-table .scope-cell {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.bp-compact-table .range-text {
+  color: var(--app-text-muted);
+  cursor: help;
+}
+
+/* Rows with a BP edit (cash or invoice postings) get a light orange background. */
+.bp-compact-table tbody tr.row-edited {
+  background: var(--app-warning-bg);
+}
+
+/*
+ * Single-line reason with ellipsis; the full reason is in the tooltip.
+ * max-width: 0 stops the text from setting the column width, so the column takes its share
+ * (width: 15 %) of the space left on wide screens and shrinks to min-width on narrow ones.
+ */
+.bp-compact-table .reason-cell {
+  width: 15%;
+  max-width: 0;
+  min-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Explain and Adjust buttons stacked in one narrow column. */
+.icon-actions {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* Round status icon: green check = AI-Prefilled, orange pencil = edited by the BP. */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  cursor: help;
+  flex-shrink: 0;
+}
+
+.status-badge ui5-icon {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.status-badge.prefilled {
+  background: var(--app-success-bg);
+  color: var(--app-positive);
+}
+
+.status-badge.prefilled ui5-icon {
+  color: var(--app-positive);
+}
+
+.status-badge.edited {
+  background: var(--app-warning-bg);
+  color: var(--app-series-bp);
+}
+
+.status-badge.edited ui5-icon {
+  color: var(--app-series-bp);
+}
+
+/* Legend under the table: what each icon means. */
+.bp-table-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  margin-top: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--app-text);
+}
+
+.bp-table-legend .legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.bp-table-legend .legend-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 0.4rem;
+}
+
+.bp-table-legend .legend-icon ui5-icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  color: var(--app-link);
+}
+
+.bp-table-legend .legend-icon.bordered {
+  border: 1px solid var(--app-border-strong);
+}
+
+.bp-table-legend .legend-note {
+  color: var(--app-text-muted);
+}
+
+/*
+ * Always-visible horizontal scrollbar (last fallback when the table is wider than the screen).
+ * Custom ::-webkit-scrollbar styles make Chrome, Edge and Safari draw a classic scrollbar instead
+ * of the macOS overlay one that stays hidden until the user scrolls. The bar only appears when the
+ * table overflows. The standard properties are for Firefox only: in Chrome they would turn the
+ * webkit styling off, hence the @supports guard. The UI5 theme sets an inherited scrollbar-color on
+ * <html>, which also turns the webkit styling off, so the wrapper resets it to auto first.
+ */
+.data-table-wrap.scroll-visible {
+  scrollbar-color: auto;
+  scrollbar-width: auto;
+}
+
+.data-table-wrap.scroll-visible::-webkit-scrollbar {
+  height: 10px;
+}
+
+.data-table-wrap.scroll-visible::-webkit-scrollbar-track {
+  background: var(--app-surface-muted);
+  border-radius: 5px;
+}
+
+.data-table-wrap.scroll-visible::-webkit-scrollbar-thumb {
+  background: var(--app-border-strong);
+  border-radius: 5px;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .data-table-wrap.scroll-visible {
+    scrollbar-width: thin;
+    scrollbar-color: var(--app-text-muted) var(--app-border-light);
+  }
+}
+
+/* ── Currency review page (/bp/review/:currency) ─────────────────────────── */
+/* Heading and submission status on one line, status centred on the heading text. */
+.review-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+/* One editable value of the Business Partner Review section (cash receipts, invoice postings). */
+.review-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--app-border);
+  border-radius: 0.75rem;
+  background: var(--app-surface);
+}
+
+.review-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: var(--sapElement_Height, 2.25rem);
+}
+
+.review-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.85rem;
+}
+
+.review-value {
+  margin-top: 0.45rem;
+  font-weight: 700;
+}
+
+.review-caption {
+  margin-top: 0.2rem;
+  font-size: 0.78rem;
+  color: var(--app-text-muted);
+}
+
+.review-live-delta {
+  margin-top: 0.5rem;
+  height: var(--sapElement_Height, 2.25rem);
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+/* Saved invoice postings row under the cash summary of the Current Business Partner Forecast card. */
+.review-summary-postings {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--app-border);
+}
+
+@media (max-width: 720px) {
+  .review-two-col,
+  .review-summary-postings {
+    grid-template-columns: 1fr;
+  }
+}

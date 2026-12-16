@@ -1,4 +1,9 @@
 ---
+# Cloud Foundry deployment for the Textile Digital Product Passport cockpit.
+# The API reads its SAP AI Core credentials from a service binding to an
+# existing AI Core instance (service "aicore"); its name is the variable
+# aicore_instance, set by deploy.sh (AICORE_INSTANCE). No AI Core secret is
+# stored in this file.
 applications:
   - name: textile-dpp-api
     path: api
@@ -8,15 +13,18 @@ applications:
     disk_quota: 2G
     routes:
       - route: textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
+    services:
+      # SAP AI Core: the Gen AI Hub SDK reads client id, secret, token URL and
+      # API URL from this binding (VCAP_SERVICES). Do NOT add AICORE_AUTH_URL,
+      # AICORE_CLIENT_ID, AICORE_CLIENT_SECRET or AICORE_BASE_URL to env: the
+      # SDK prefers env vars over the binding, so they would hide it.
+      - ((aicore_instance))
     env:
       ALLOWED_ORIGIN: https://textile-dpp.cfapps.eu10-005.hana.ondemand.com
       API_BASE_URL: https://textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
       APP_ENV: production
       API_KEY: ((api_key))
-      AICORE_AUTH_URL: ((aicore_auth_url))
-      AICORE_CLIENT_ID: ((aicore_client_id))
-      AICORE_CLIENT_SECRET: ((aicore_client_secret))
-      AICORE_BASE_URL: ((aicore_base_url))
+      # The binding has no resource group; the SDK takes it from this variable.
       AICORE_RESOURCE_GROUP: ((aicore_resource_group))
       HANA_ADDRESS: ((hana_address))
       HANA_PORT: ((hana_port))

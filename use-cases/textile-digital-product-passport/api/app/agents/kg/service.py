@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from collections.abc import Iterable, Mapping, Sequence
@@ -10,6 +11,33 @@ from typing import Any, AsyncIterator, Literal
 
 from .models import AgentInvocationContext, KGToolContext
 from .runtime import AgentRuntime
+
+logger = logging.getLogger(__name__)
+
+
+def _is_ai_core_auth_error(error: Exception) -> bool:
+    """Return whether a failure came from SAP AI Core rejecting credentials.
+
+    Covers the AI Core SDK token request (any subclass of
+    ``AIAPIAuthenticatorException``, matched by class name so this module does
+    not import the SDK) and provider responses with HTTP 401 or 403.
+
+    Args:
+        error: Exception raised while invoking the agent runtime.
+
+    Returns:
+        ``True`` when SAP AI Core authentication or authorization failed.
+    """
+
+    if getattr(error, "status_code", None) in (401, 403):
+        return True
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) in (401, 403):
+        return True
+    return any(
+        cls.__name__ == "AIAPIAuthenticatorException"
+        for cls in type(error).__mro__
+    )
 
 
 class AgentUnavailableError(RuntimeError):
@@ -27,6 +55,11 @@ class NoSafeQueryError(ValueError):
 # Added to the response when the agent tried KG tools but none of them succeeded.
 UNGROUNDED_ANSWER_WARNING = (
     "No knowledge-graph query succeeded; this answer is not backed by graph evidence."
+)
+# Added when at least one tool succeeded, but another tool ended in failure.
+PARTIAL_TOOL_FAILURE_WARNING = (
+    "One or more knowledge-graph tool calls failed during this turn; "
+    "inspect the step trace before relying on absence claims."
 )
 
 
@@ -100,6 +133,7 @@ class KGAgentService:
                 if not exists:
                     raise KeyError(subject["id"])
             planner_schema: str | None = None
+            schema_loader = None
             if self.retrieval_strategy == "sparql_only":
                 active_graphs, planner_schema = await asyncio.to_thread(
                     self.backend.active_query_context,
@@ -110,12 +144,19 @@ class KGAgentService:
                     self.backend.active_graph_scope,
                     active,
                 )
+                if hasattr(self.backend, "active_query_context"):
+                    schema_loader = (
+                        lambda release=active: self.backend.active_query_context(
+                            release
+                        )[1]
+                    )
             tool_context = KGToolContext(
                 repository=self.backend.repository,
                 active_graphs=active_graphs,
                 subject=subject,
                 evidence_view=evidence_view,
                 backend=self.backend,
+                schema_loader=schema_loader,
             )
             invocation_context = AgentInvocationContext(
                 system_context=_system_context(
@@ -139,6 +180,12 @@ class KGAgentService:
                     persist=False,
                 )
             except Exception as error:
+                logger.exception("Knowledge-graph agent invocation failed")
+                if _is_ai_core_auth_error(error):
+                    raise AgentUnavailableError(
+                        "The application could not authenticate with SAP AI Core; "
+                        "contact the application administrator."
+                    ) from error
                 if tool_context.calls >= tool_context.max_calls and not _successful(
                     tool_context.steps
                 ):
@@ -169,6 +216,16 @@ class KGAgentService:
             )
             if tool_context.steps and not successful:
                 warnings.append(UNGROUNDED_ANSWER_WARNING)
+            elif successful:
+                last_status_by_tool: dict[str, str] = {}
+                for step in tool_context.steps:
+                    tool_name = str(step.get("tool") or "")
+                    if tool_name:
+                        last_status_by_tool[tool_name] = str(step.get("status") or "")
+                if any(
+                    status != "success" for status in last_status_by_tool.values()
+                ):
+                    warnings.append(PARTIAL_TOOL_FAILURE_WARNING)
             await self.runtime.save_turn(
                 resolved_context,
                 message,
@@ -261,12 +318,20 @@ def _system_context(
         "user explicitly labels a value as a product model or report number, "
         "pass that value directly to the matching retrieval tool; do not call "
         "resolve_product_identifier first. Resolve only genuinely ambiguous "
-        "identifiers. Prefer deterministic tools for identifier "
+        "identifiers (or when variant size/EAN metadata is needed); for a "
+        "16-digit variant focus, the first 13 digits are its model_id for "
+        "model-level attributes such as Tier-1 supplier name, origin, brand, "
+        "category, or composition. Prefer deterministic tools for identifier "
         "resolution, selected DPP fields, field history, related products, carbon-footprint "
         "coverage, report "
-        "overviews, and quality observations. Use get_related_products for general similarity. "
+        "overviews, and quality observations. Use get_related_products for general similarity "
+        "or single-dimension shared-key discovery relative to the focus model by "
+        "passing dimensions (for example dimensions=[\"supplier\"] for other "
+        "products from the same Tier-1 supplier; supported keys: fibre, supplier, "
+        "facility, origin, brand, category, certification). "
         "For a specific value/material, another field, or combined criteria across DPPs, "
-        "load answer-kg-questions and the relevant workflow skills, then use "
+        "load answer-kg-questions (which provides the active ontology and field "
+        "catalogue) and the relevant workflow skills, then use "
         "query_knowledge_graph. Cross-DPP discovery defaults to current, even on "
         "a differences screen; an explicit user source/view request (including "
         "printed_label or comparison) takes precedence. Product-specific "

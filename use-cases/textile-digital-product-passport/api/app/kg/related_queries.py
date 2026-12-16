@@ -1,5 +1,7 @@
 """Fixed current-portfolio queries comparing business keys across DPP models."""
 
+from collections.abc import Sequence
+
 from app.kg.rdf import BASE_IRI, resource_iri
 
 # Each path ends at the shared business value, never a product-specific record.
@@ -78,22 +80,61 @@ def build_related_product_query(
     )
 
 
-def build_related_coverage_query(product_model_id: str) -> str:
+def validate_related_dimensions(dimensions: Sequence[str] | None) -> list[str]:
+    """Validate and normalize an optional subset of related-product dimensions.
+
+    Args:
+        dimensions: Optional sequence of dimension keys. ``None`` selects all
+            seven supported dimensions.
+
+    Returns:
+        Deduplicated list of canonical dimension names in requested order.
+
+    Raises:
+        ValueError: If an empty list or unsupported dimension name is supplied.
+    """
+
+    if dimensions is None:
+        return list(RELATED_MATCHES)
+    normalized = list(
+        dict.fromkeys(
+            str(item).strip().lower()
+            for item in dimensions
+            if str(item).strip()
+        )
+    )
+    if not normalized:
+        raise ValueError("At least one related-product dimension is required")
+    invalid = [item for item in normalized if item not in RELATED_MATCHES]
+    if invalid:
+        raise ValueError(
+            f"Unsupported related-product dimension(s): {', '.join(invalid)}. "
+            f"Supported: {', '.join(RELATED_MATCHES)}"
+        )
+    return normalized
+
+
+def build_related_coverage_query(
+    product_model_id: str,
+    dimensions: Sequence[str] | None = None,
+) -> str:
     """Count portfolio, per-dimension model coverage, and focus keys in one query.
 
     Args:
         product_model_id: Focus model identifier, safely encoded as an IRI.
+        dimensions: Optional subset of RELATED_MATCHES keys to include.
 
     Returns:
         Guard-ready grouped SELECT with at most sixteen rows: source/non-source
-        groups for seven dimensions plus the portfolio population.
+        groups for the selected dimensions plus the portfolio population.
     """
 
+    selected = validate_related_dimensions(dimensions)
     source = resource_iri("product-model", product_model_id)
     branches = [
         '{ ?model a dpp:ProductModel ; dpp:identifier ?key . BIND("portfolio" AS ?dimension) }'
     ]
-    for dimension in RELATED_MATCHES:
+    for dimension in selected:
         branches.append(
             "{ ?model a dpp:ProductModel .\n"
             + _key_pattern("?model", "?key", dimension, "Coverage")

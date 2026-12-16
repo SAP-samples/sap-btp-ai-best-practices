@@ -40,9 +40,11 @@ Main concepts:
 - An SAP HANA Cloud instance with the Knowledge Graph engine (triple store) enabled, and a
   database user with the `SPARQL QUERY` and `SPARQL UPDATE` system privileges that can create
   tables in its own schema, or create (or use) the schema named in `HANA_SCHEMA`.
-- An SAP AI Core service key with access to SAP Generative AI Hub, and deployments for the
-  models named in `api/.env` (`DOCUMENT_PROCESSING_MODEL`) and in
-  `api/app/agents/kg/config/agent.yaml` (KG assistant).
+- An SAP AI Core service instance (offering `aicore`) in Cloud Foundry for
+  deployments, and (for local development) a service key for access to SAP
+  Generative AI Hub, with deployments for the models named in `api/.env`
+  (`DOCUMENT_PROCESSING_MODEL`) and in `api/app/agents/kg/config/agent.yaml` (KG
+  assistant).
 - For deployment: the Cloud Foundry CLI and a space in SAP BTP, Cloud Foundry environment.
 
 ## Local setup
@@ -62,7 +64,9 @@ Main concepts:
 
    | Variable | Meaning |
    |---|---|
-   | `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET`, `AICORE_BASE_URL`, `AICORE_RESOURCE_GROUP` | SAP AI Core service key values |
+   | `AICORE_INSTANCE` | Name of the SAP AI Core service instance that `deploy.sh` binds the API to. Optional, default `aicore` |
+   | `AICORE_RESOURCE_GROUP` | SAP AI Core resource group holding the model deployments (required both locally and for `deploy.sh`) |
+   | `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET`, `AICORE_BASE_URL` | SAP AI Core service-key values for **local runs only** (`cf create-service-key` / `cf service-key` on the instance: `url`, `clientid`, `clientsecret`, `serviceurls.AI_API_URL`). In Cloud Foundry these come from the bound `aicore` service instance (`VCAP_SERVICES`). `invalid_client / Bad credentials` means the key was rotated or deleted: create a new one |
    | `HANA_ADDRESS`, `HANA_PORT`, `HANA_USER`, `HANA_PASSWORD`, `HANA_ENCRYPT` | SAP HANA Cloud connection |
 | `HANA_SCHEMA` | Optional schema for the application tables, created on start if missing (for example `TEXTILE_DPP`). Empty = the `HANA_USER`'s own schema |
    | `API_KEY` | Shared secret. Every `/api/v1/*` call must send it in the `X-API-Key` header |
@@ -300,11 +304,20 @@ variant question, set `subject.type` to `variant` and use `${VARIANT_ID}`.
 
 Deployment is a manual step:
 
-1. Fill `api/.env` as described in [Local setup](#local-setup).
+1. Fill `api/.env` as described in [Local setup](#local-setup). `deploy.sh` reads
+   `AICORE_INSTANCE`, `AICORE_RESOURCE_GROUP` and the `HANA_*` values from `api/.env`; the AI Core
+   client id, secret, and URLs come from the service binding on Cloud Foundry,
+   not from `api/.env`.
 2. In `manifest.yaml`, change the application names, the routes and the `ALLOWED_ORIGIN`,
    `API_BASE_URL`, `VITE_API_BASE_URL` and `VITE_APP_HOST` values to your landscape.
-3. Create a service instance named `Cloud Logging` in your space (SAP Cloud Logging), or
-   remove the binding step from `deploy.sh`.
+3. Make sure the target space has an SAP AI Core service instance (offering `aicore`)
+   whose resource group holds the model deployments, and an SAP Cloud Logging instance
+   named `Cloud Logging`. Set the AI Core instance name in `AICORE_INSTANCE` in
+   `api/.env` (default `aicore`) or per run with `AICORE_INSTANCE=<name> ./deploy.sh`.
+   The SAP AI SDK prefers the `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`,
+   `AICORE_CLIENT_SECRET` and `AICORE_BASE_URL` environment variables over the binding,
+   so do not add them to `manifest.yaml`; `deploy.sh` removes them from the API app if an
+   earlier deployment left them there.
 4. Log in and deploy:
 
    ```bash
@@ -315,8 +328,10 @@ Deployment is a manual step:
    ./deploy.sh
    ```
 
-`deploy.sh` generates a random `API_KEY` for the deployment, reads the credentials from
-`api/.env`, runs `cf push` for the API and UI applications in `manifest.yaml`, binds the API to
-`Cloud Logging` and restarts it. The API creates its HANA tables on its first start. Then load
-the data as described in [Load the sample data](#load-the-sample-data), with `api/.env`
-pointing to the same HANA instance.
+`deploy.sh` generates a random `API_KEY` for the deployment, reads HANA credentials
+and `AICORE_RESOURCE_GROUP` from `api/.env`, runs `cf push` for the API and UI
+applications in `manifest.yaml` (binding `textile-dpp-api` to `AICORE_INSTANCE`),
+unsets any legacy `AICORE_*` credential variables on the API app, binds it to
+`Cloud Logging`, and restarts it. The API creates its HANA tables on its first start.
+Then load the data as described in [Load the sample data](#load-the-sample-data), with
+`api/.env` pointing to the same HANA instance.

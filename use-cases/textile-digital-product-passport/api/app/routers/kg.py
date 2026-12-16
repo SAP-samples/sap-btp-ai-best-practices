@@ -649,16 +649,28 @@ async def get_field_history(
 
 
 @router.get("/dpp/{model_id}/related", response_model=RelatedResponse)
-async def get_related(request: Request, model_id: str) -> RelatedResponse:
+async def get_related(
+    request: Request,
+    model_id: str,
+    dimension: list[str] | None = Query(default=None),
+) -> RelatedResponse:
     """Return products related through the fixed approved graph dimensions."""
 
     try:
+        kwargs: dict[str, Any] = {"model_id": model_id}
+        if dimension is not None:
+            kwargs["dimensions"] = dimension
         result = await run_in_threadpool(
             _backend(request).get_related,
-            model_id=model_id,
+            **kwargs,
         )
     except KeyError as error:
         raise _not_found("DPP", model_id) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from error
     return RelatedResponse.model_validate(result)
 
 

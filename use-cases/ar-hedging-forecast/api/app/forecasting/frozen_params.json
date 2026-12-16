@@ -1,0 +1,37 @@
+{
+  "_about": "Frozen multi-horizon AR cash forecasting hyperparameters (Layers A, B, C, Model F, Unlinked U). Change a value deliberately and update this file in the same commit.",
+  "model_name": "sap-rpt-1.6",
+  "model_version": "1",
+  "seeds": [20261122, 1, 2, 3, 4],
+  "draw_rows": 500,
+  "batch_rows": 512,
+  "cash_horizons": [1, 2, 3, 4],
+  "billing_horizons_cut": [0, 1, 2, 3, 4],
+  "first_cut_month": "2025-01",
+  "as_of_lag_days": 5,
+  "layer_a": {
+    "n_ctx": 6,
+    "min_cust_eur": 100000.0,
+    "min_ctx_line_eur": 50000.0
+  },
+  "layer_b": {
+    "min_payer_eur": 100000.0,
+    "min_ccy_status_eur": 50000.0,
+    "ctx_months": 12
+  },
+  "layer_c": {
+    "demand_plan_version": "900",
+    "alpha_weight": "auto",
+    "alpha_weight_default": 3.0,
+    "window_cycles": 3
+  },
+  "model_f": {
+    "cohort_min_payer_eur": 100000.0,
+    "ctx_months": 12,
+    "max_lag": 5,
+    "cut_curve_horizon_months": 5
+  },
+  "unlinked": {
+    "window_months": 12
+  }
+}

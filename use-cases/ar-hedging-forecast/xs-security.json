@@ -1,0 +1,82 @@
+{
+  "xsappname": "ar-cash-forecast",
+  "tenant-mode": "dedicated",
+  "description": "AR Cash Receipt Forecast & Hedging Workbench",
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.User",
+      "description": "Base access to the application"
+    },
+    {
+      "name": "$XSAPPNAME.BusinessPartner",
+      "description": "Business Partner forecast submission and entity monitoring access"
+    },
+    {
+      "name": "$XSAPPNAME.HedgeManager",
+      "description": "Hedge Manager portfolio monitoring, risk alerts, consolidation and approval access"
+    },
+    {
+      "name": "$XSAPPNAME.Auditor",
+      "description": "Auditor read-only oversight, accuracy tracking and audit trail access"
+    }
+  ],
+  "attributes": [
+    {
+      "name": "CompanyCode",
+      "description": "SAP company code(s) a Business Partner is responsible for (one role per company code, static value; a role without value gives no access)",
+      "valueType": "string",
+      "valueRequired": false
+    }
+  ],
+  "role-templates": [
+    {
+      "name": "BusinessPartner",
+      "description": "Business Partner — Forecast Submission & Entity Monitoring (restricted by CompanyCode)",
+      "scope-references": [
+        "$XSAPPNAME.User",
+        "$XSAPPNAME.BusinessPartner"
+      ],
+      "attribute-references": [
+        "CompanyCode"
+      ]
+    },
+    {
+      "name": "HedgeManager",
+      "description": "Hedge Manager — Monitoring, Risk Alerts, Consolidation & Approval",
+      "scope-references": [
+        "$XSAPPNAME.User",
+        "$XSAPPNAME.HedgeManager"
+      ]
+    },
+    {
+      "name": "Auditor",
+      "description": "Auditor — Read-only Oversight & Audit Trail",
+      "scope-references": [
+        "$XSAPPNAME.User",
+        "$XSAPPNAME.Auditor"
+      ]
+    }
+  ],
+  "role-collections": [
+    {
+      "name": "ar-cash-forecast_HedgeManager",
+      "description": "AR Cash Forecast — Hedge Manager users",
+      "role-template-references": [
+        "$XSAPPNAME.HedgeManager"
+      ]
+    },
+    {
+      "name": "ar-cash-forecast_Auditor",
+      "description": "AR Cash Forecast — Auditor users",
+      "role-template-references": [
+        "$XSAPPNAME.Auditor"
+      ]
+    }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": [
+      "https://*.cfapps.eu10-005.hana.ondemand.com/**"
+    ]
+  }
+}
