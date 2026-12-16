@@ -12,6 +12,8 @@ from rdflib import Graph
 from app.kg.hana_governance import GovernanceRepository
 from app.kg.hana_schema import SPARQL_PROCEDURE
 
+_SPARQL_JSON_ACCEPT_HEADER = "Accept: application/sparql-results+json"
+
 
 class GraphRepository(GovernanceRepository):
     """Add application-scoped RDF graph and SPARQL operations."""
@@ -76,10 +78,15 @@ class GraphRepository(GovernanceRepository):
         """Execute a read-only SPARQL query and parse the JSON result."""
 
         with self.connection() as connection:
-            raw, _ = self._sparql_raw(
-                connection, query, accept="application/sparql-results+json"
+            raw, meta = self._sparql_raw(
+                connection, query, accept=_SPARQL_JSON_ACCEPT_HEADER
             )
-        data = json.loads(raw)
+        try:
+            data = json.loads(raw)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise RuntimeError(
+                f"SPARQL execution returned non-JSON payload ({meta or 'no headers'})"
+            ) from error
         if "boolean" in data:
             return bool(data["boolean"])
         variables = data.get("head", {}).get("vars", [])

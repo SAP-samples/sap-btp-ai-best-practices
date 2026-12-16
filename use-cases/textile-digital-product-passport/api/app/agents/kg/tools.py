@@ -143,29 +143,41 @@ async def get_related_products(
     purpose: str,
     model_id: str,
     runtime: ToolRuntime[AgentInvocationContext, dict[str, Any]],
+    dimensions: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Return current-portfolio general similarity across seven business keys.
+    """Return current-portfolio general similarity or filtered key matches.
 
-    For a specific fibre/value, another field, combined criteria, or an explicit
-    evidence view, load relevant skills and use query_knowledge_graph instead.
-    Includes key coverage and completeness. Supplier names and certification
-    schemes do not establish shared entity identity or certification approval.
+    Supports any subset of ``dimensions`` from ``fibre``, ``supplier``,
+    ``facility``, ``origin``, ``brand``, ``category``, and ``certification``
+    (for example ``dimensions=["supplier"]`` to find other products from the
+    same Tier-1 supplier). For a specific literal value, another field, combined
+    AND criteria, or an explicit non-current evidence view, load relevant skills
+    and use query_knowledge_graph instead. Includes key coverage and
+    completeness. Supplier names and certification schemes do not establish
+    shared entity identity or certification approval.
 
     Args:
         purpose: Short explanation of why related products are needed.
         model_id: Exact 13-digit model identifier.
         runtime: Server-injected backend and trace context.
+        dimensions: Optional subset of matching dimensions to evaluate.
 
     Returns:
         Compact related-product evidence plus the complete service artifact.
     """
 
+    request: dict[str, Any] = {"model_id": model_id}
+    if dimensions is not None:
+        request["dimensions"] = dimensions
     return await _run_read_tool(
         "get_related_products",
         purpose,
-        {"model_id": model_id},
+        request,
         runtime,
-        lambda context: context.backend.reads.related_products(model_id=model_id),
+        lambda context: context.backend.reads.related_products(
+            model_id=model_id,
+            dimensions=dimensions,
+        ),
     )
 
 
@@ -379,11 +391,20 @@ async def query_knowledge_graph(
             max_limit=context.repository.settings.sparql_row_limit,
         )
     except (TypeError, ValueError) as error:
+        message = f"Query rejected by the safety guard: {error}"
+        if (
+            "Unknown DPP ontology terms" in str(error)
+            or "Unknown SPARQL ontology namespaces" in str(error)
+        ):
+            message += (
+                " Load answer-kg-questions with load_skill to inspect the "
+                "active DPP ontology and field catalogue."
+            )
         step = _error_step(
             "query_knowledge_graph",
             normalized_purpose,
             {"sparql": sparql},
-            f"Query rejected by the safety guard: {error}",
+            message,
             query=sparql,
         )
         await context.append_step(step)
@@ -396,7 +417,7 @@ async def query_knowledge_graph(
             "query_knowledge_graph",
             normalized_purpose,
             {"sparql": sparql},
-            "The knowledge graph could not execute this query.",
+            _sanitize_sparql_execution_error(error),
             query=guarded,
         )
         await context.append_step(step)
@@ -559,6 +580,47 @@ def _tool_context(
     if not isinstance(context, KGToolContext):
         raise ToolException("Knowledge-graph tool context is unavailable.")
     return context
+
+
+def _sanitize_sparql_execution_error(error: Exception) -> str:
+    """Return a safe, actionable SPARQL failure hint without internal details."""
+
+    text = str(error).lower()
+    if any(
+        token in text
+        for token in ("syntax", "parse", "unexpected token", "lexical")
+    ):
+        return (
+            "The knowledge graph rejected this SPARQL syntax. Check prefixes, "
+            "punctuation, and HANA SPARQL syntax, or load answer-kg-questions "
+            "to inspect the active ontology and examples."
+        )
+    if any(
+        token in text
+        for token in (
+            "group by",
+            "aggregate",
+            "unbound",
+            "bind",
+            "optional",
+            "not in group",
+        )
+    ):
+        return (
+            "The knowledge graph could not execute this SPARQL aggregation or "
+            "OPTIONAL/BIND pattern. Ensure every non-aggregated SELECT variable "
+            "is in GROUP BY and bind identifiers with triples inside OPTIONAL "
+            "rather than outer BIND aliases."
+        )
+    if any(
+        token in text
+        for token in ("timeout", "timed out", "memory", "canceled", "cancelled")
+    ):
+        return (
+            "The knowledge graph query exceeded execution limits. Narrow the "
+            "graph pattern or add stricter filters and LIMIT."
+        )
+    return "The knowledge graph could not execute this query."
 
 
 def _error_step(

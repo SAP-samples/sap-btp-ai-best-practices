@@ -24,6 +24,7 @@ from app.kg.quality.dpp_view import QualityViewIndex, quality_dpp
 from app.kg.quality.identity import resolve_product_subject
 from app.kg.quality.rdf import quality_resource_iri
 from app.kg.rdf import guard_select_query, resource_iri
+from app.kg.related_queries import validate_related_dimensions
 from app.kg.readiness import ReadinessConfig
 from app.kg.readiness import NOT_APPLICABLE_STATUS
 from app.kg.readiness import compute as compute_readiness
@@ -50,6 +51,10 @@ _FIELD_REQUEST_ALIASES = {
     "fiber composition": ("F023", "F024"),
     "fibre composition": ("F023", "F024"),
     "material composition": ("F023", "F024"),
+    "vendor": ("F055",),
+    "vendor name": ("F055",),
+    "factory": ("F055", "F056", "F057"),
+    "factory name": ("F055",),
 }
 
 
@@ -283,18 +288,30 @@ class KnowledgeGraphReadService:
             metadata={"model_id": model, "field_id": field_value, "view": selected_view},
         )
 
-    def related_products(self, *, model_id: str) -> ReadResult:
+    def related_products(
+        self, *, model_id: str, dimensions: Sequence[str] | None = None
+    ) -> ReadResult:
         """Return current related models and their business-key coverage.
 
         Args:
             model_id: Exact 13-digit product-model identifier.
+            dimensions: Optional subset of related-product dimensions.
 
         Returns:
             Existing related-product response and one evidence row per product.
         """
 
         model = _validate_model_id(model_id)
-        data = self.backend.get_related(model_id=model)
+        selected = (
+            validate_related_dimensions(dimensions)
+            if dimensions is not None
+            else None
+        )
+        data = (
+            self.backend.get_related(model_id=model, dimensions=selected)
+            if selected is not None
+            else self.backend.get_related(model_id=model)
+        )
         return ReadResult(
             data=data,
             evidence=[dict(item) for item in data.get("related", [])],
@@ -302,7 +319,7 @@ class KnowledgeGraphReadService:
                 "model_id": model,
                 "related_count": len(data.get("related", [])),
                 **{key: data[key] for key in (
-                    "view", "total_models", "coverage", "complete", "warnings"
+                    "dimensions", "view", "total_models", "coverage", "complete", "warnings"
                 ) if key in data},
             },
         )

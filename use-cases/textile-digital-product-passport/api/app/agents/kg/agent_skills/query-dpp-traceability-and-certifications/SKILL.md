@@ -12,7 +12,9 @@ required user input.
 ## Traceability fields
 
 Retrieve country of origin, supplier/facility, and processing fields through
-selected `FieldAssertion` evidence for the requested view. Return subject
+selected `FieldAssertion` evidence for the requested view. Key field IDs are
+`F055` (`Tier-1 Supplier Name`), `F056` (`Tier-1 Facility Identifier (UFI)`),
+and `F057` (`Tier-1 Facility Country`). Return subject
 identifier, field ID/name, value, governance, and source. Do not equate product
 origin with facility country or promote an ordering supplier into a factory.
 
@@ -34,7 +36,10 @@ supplier, origin, or chemical verdict from the certificate alone.
 
 ## Matching across products
 
-Cross-DPP discovery defaults to current. Use explicit `countryOfOrigin` and
+Single-dimension shared-supplier or shared-origin discovery relative to the focus
+model can use `get_related_products(model_id, dimensions=["supplier"])` (or
+`["origin"]`) directly without writing SPARQL. Cross-DPP discovery defaults to
+current. Use explicit `countryOfOrigin` and
 `suppliedBy/rdfs:label` paths for those current recorded keys; use assertions
 for scalar fields and requested alternative views. Supplier labels establish a
 shared recorded name, not verified organization identity. `manufacturedAt`
