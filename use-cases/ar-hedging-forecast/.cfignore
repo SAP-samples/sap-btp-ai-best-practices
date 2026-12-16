@@ -1,0 +1,14 @@
+.venv
+venv/
+__pycache__
+
+# Local copy of the AI Core service binding (secrets; written by api/scripts/setup_local_bindings.py)
+vcap-local.json
+vcap-local.json.*
+.vcap-local.json.*
+
+# Offline ETL reference, research experiments, raw extracts, and sample seed bundles
+bdc_etl_reference/
+demo_predictions/
+data/
+api/sample_data/

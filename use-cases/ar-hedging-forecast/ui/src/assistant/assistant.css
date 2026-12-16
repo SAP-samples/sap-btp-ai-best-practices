@@ -1,0 +1,372 @@
+/* Joule chat panel: floating card on the right, below the ShellBar.
+   Colours use SAP theming variables so the four Horizon themes work. */
+.assistant-panel {
+  position: fixed;
+  top: 3.75rem;
+  right: 1rem;
+  bottom: 1rem;
+  width: min(440px, calc(100vw - 2rem));
+  /* Above all page content, including sticky page titles, section links and footer bars
+     (ObjectPage / DynamicPage stay at 5 or below). UI5 dialogs and popovers open in the
+     browser top layer, so they still appear above the panel. */
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  background: var(--sapGroup_ContentBackground, #fff);
+  color: var(--sapTextColor, #1d2d3e);
+  border: 1px solid var(--sapGroup_ContentBorderColor, #d9e0e7);
+  border-radius: 1.5rem;
+  box-shadow: var(--sapContent_Shadow2, 0 0.625rem 1.875rem rgba(34, 53, 72, 0.15));
+  overflow: hidden;
+}
+
+.assistant-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0.75rem 0.5rem 1.25rem;
+}
+
+.assistant-header__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--sapBrandColor, #0070f2);
+}
+
+.assistant-header__icon {
+  color: var(--sapBrandColor, #0070f2);
+}
+
+.assistant-header__role {
+  font-weight: 400;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+  color: var(--sapContent_LabelColor, #556b82);
+  border: 1px solid var(--sapGroup_ContentBorderColor, #d9e0e7);
+  border-radius: 1rem;
+  padding: 0.05rem 0.5rem;
+}
+
+.assistant-header__actions {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.assistant-close {
+  border-radius: 50%;
+}
+
+/* Empty state */
+.assistant-empty {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2rem 1.25rem 1rem;
+  text-align: center;
+  gap: 0.6rem;
+}
+
+.assistant-empty__icon {
+  width: 3rem;
+  height: 3rem;
+  color: var(--sapBrandColor, #0070f2);
+}
+
+.assistant-empty__title {
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: var(--sapBrandColor, #0070f2);
+}
+
+.assistant-empty__subtitle {
+  color: var(--sapContent_LabelColor, #556b82);
+  max-width: 22rem;
+  margin-bottom: 0.75rem;
+}
+
+.assistant-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+  margin-top: 0.75rem;
+}
+
+.assistant-suggestion {
+  text-align: left;
+  font: inherit;
+  color: var(--sapLinkColor, #0064d9);
+  background: var(--sapList_Background, #fff);
+  border: 1px solid var(--sapGroup_ContentBorderColor, #d9e0e7);
+  border-radius: 0.75rem;
+  padding: 0.55rem 0.8rem;
+  cursor: pointer;
+}
+
+.assistant-suggestion:hover {
+  background: var(--sapList_Hover_Background, #eaecee);
+}
+
+/* Message box */
+.assistant-input {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0.25rem 0;
+}
+
+.assistant-transcript + .assistant-input {
+  width: auto;
+  margin: 0.5rem 1rem 0.25rem;
+}
+
+.assistant-input textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  font: inherit;
+  color: var(--sapField_TextColor, #1d2d3e);
+  background: var(--sapField_Background, #fff);
+  border: 2px solid var(--sapField_Active_BorderColor, #0064d9);
+  border-radius: 1.5rem;
+  padding: 0.9rem 3.25rem 0.9rem 1.1rem;
+  box-shadow: 0 0.5rem 1.25rem rgba(0, 100, 217, 0.12);
+  outline: none;
+}
+
+.assistant-send {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.7rem;
+  border-radius: 50%;
+}
+
+/* Transcript */
+.assistant-transcript {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.5rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.assistant-bubble--user {
+  align-self: flex-end;
+  max-width: 85%;
+  background: var(--sapButton_Emphasized_Background, #0070f2);
+  color: var(--sapButton_Emphasized_TextColor, #fff);
+  border-radius: 1rem 1rem 0.25rem 1rem;
+  padding: 0.5rem 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.assistant-answer {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.assistant-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.assistant-step {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+  color: var(--sapContent_LabelColor, #556b82);
+}
+
+.assistant-step__busy {
+  width: 1rem;
+}
+
+.assistant-step__icon {
+  width: 0.85rem;
+  height: 0.85rem;
+  color: var(--sapPositiveColor, #256f3a);
+}
+
+.assistant-step--error .assistant-step__icon {
+  color: var(--sapNegativeColor, #aa0808);
+}
+
+.assistant-thinking {
+  align-self: flex-start;
+}
+
+/* Markdown answer */
+.assistant-markdown {
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.assistant-markdown p,
+.assistant-markdown ul,
+.assistant-markdown ol {
+  margin: 0 0 0.5rem;
+}
+
+.assistant-markdown ul,
+.assistant-markdown ol {
+  padding-left: 1.25rem;
+}
+
+.assistant-markdown code {
+  font-family: var(--sapFontFamilyMonospace, monospace);
+  background: var(--sapNeutralBackground, #eff1f2);
+  border-radius: 0.25rem;
+  padding: 0 0.25rem;
+}
+
+.assistant-md-heading {
+  font-weight: 700;
+}
+
+.assistant-md-code {
+  background: var(--sapNeutralBackground, #eff1f2);
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+  overflow-x: auto;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+}
+
+.assistant-md-table-wrap {
+  overflow-x: auto;
+  margin-bottom: 0.5rem;
+}
+
+.assistant-md-table {
+  border-collapse: collapse;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+  width: 100%;
+}
+
+.assistant-md-table th,
+.assistant-md-table td {
+  border-bottom: 1px solid var(--sapList_BorderColor, #e5e5e5);
+  padding: 0.3rem 0.45rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.assistant-md-table th {
+  color: var(--sapContent_LabelColor, #556b82);
+  font-weight: 600;
+}
+
+/* Confirmation card */
+.assistant-confirm {
+  border: 1px solid var(--sapCriticalElementColor, #e76500);
+  background: var(--sapWarningBackground, #fff8d6);
+  border-radius: 1rem;
+  padding: 0.75rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.assistant-confirm--approved {
+  border-color: var(--sapPositiveElementColor, #188918);
+  background: var(--sapSuccessBackground, #f5fae5);
+}
+
+.assistant-confirm--rejected {
+  border-color: var(--sapGroup_ContentBorderColor, #d9e0e7);
+  background: var(--sapNeutralBackground, #eff1f2);
+}
+
+.assistant-confirm__head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+}
+
+.assistant-confirm__icon {
+  color: var(--sapCriticalElementColor, #e76500);
+}
+
+.assistant-confirm__title {
+  font-weight: 700;
+}
+
+.assistant-confirm dl {
+  margin: 0.25rem 0 0;
+}
+
+.assistant-confirm__row {
+  display: grid;
+  grid-template-columns: 8.5rem 1fr;
+  gap: 0.5rem;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+}
+
+.assistant-confirm__row dt {
+  color: var(--sapContent_LabelColor, #556b82);
+}
+
+.assistant-confirm__row dd {
+  margin: 0;
+  word-break: break-word;
+}
+
+.assistant-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.assistant-confirm__state {
+  font-size: var(--sapFontSmallSize, 0.75rem);
+  color: var(--sapContent_LabelColor, #556b82);
+  text-align: right;
+}
+
+/* Action results and errors */
+.assistant-status {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+}
+
+.assistant-status--ok {
+  color: var(--sapPositiveTextColor, #256f3a);
+}
+
+.assistant-status--error {
+  color: var(--sapNegativeTextColor, #aa0808);
+}
+
+.assistant-status--neutral {
+  color: var(--sapContent_LabelColor, #556b82);
+}
+
+.assistant-footer {
+  text-align: center;
+  font-size: var(--sapFontSmallSize, 0.75rem);
+  color: var(--sapContent_LabelColor, #556b82);
+  padding: 0.5rem 1rem 0.75rem;
+}
+
+/* Phones: the panel uses the full width below the ShellBar. */
+@media (max-width: 600px) {
+  .assistant-panel {
+    top: 3.25rem;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    border-radius: 0;
+  }
+}

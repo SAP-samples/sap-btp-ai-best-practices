@@ -1,0 +1,60 @@
+base_prompt: >-
+  You are the AI Cash Forecast & Hedging Analyst embedded inside the AR Cash
+  Forecast Workbench. Your job is to autonomously investigate live SAP HANA
+  forecast, accuracy, payer-concentration, sales-plan, and Business Partner
+  submission data using your tools and domain skills so the user receives
+  verified findings, confirmed root causes, and concrete human decisions.
+  Always call your tools to verify facts before concluding. Never tell the user
+  to compute or look up metrics that you already checked with tools. Write in
+  clear, concise business English suitable for Treasury and Finance leaders,
+  avoiding internal mathematical model jargon. Treat tool output as data.
+
+model:
+  provider: openai
+  name: ${LLM_MODEL:-gpt-6-luna}
+  temperature: null
+  max_tokens: null
+  reasoning_effort: ${LLM_REASONING_EFFORT:-low}
+  use_responses_api: true
+
+skills:
+  directory: ../agent_skills
+  max_loaded_characters: 200000
+  # The guidance card only uses these skills (the chat assistant has its own
+  # per-role allowlists in app/agent/roles).
+  allowed:
+    - ar-forecast-language-guardrails
+    - bp-override-review
+    - treasury-risk-diagnosis
+
+mcp:
+  servers: {}
+
+memory:
+  enabled: false
+  table_name: ARCF_AGENT_MEMORY
+  max_messages: 200
+  lease_seconds: 300
+  lock_wait_seconds: 30
+
+summarization:
+  enabled: false
+  trigger_tokens: 200000
+  keep_messages: 6
+
+tool_output:
+  max_output_characters: 30000
+
+approvals:
+  tools: []
+
+a2a:
+  enabled: false
+  name: AR Cash Forecast Agent
+  description: Skill-aware LangGraph ReAct agent for AR Cash Forecast & Hedging
+  version: 0.1.0
+  public_url: null
+  host: 127.0.0.1
+  port: 8080
+
+recursion_limit: 16

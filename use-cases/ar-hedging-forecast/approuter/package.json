@@ -1,0 +1,16 @@
+{
+  "name": "ar-cash-forecast-approuter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SAP application router: serves the built React UI (with SPA history fallback) and forwards /api calls to the FastAPI backend. Private deployment signs users in via SAP BTP XSUAA (xs-app.json); public showcase has no sign-in (xs-app.public.json).",
+  "scripts": {
+    "start": "node start.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@sap/approuter": "23.5.0"
+  }
+}

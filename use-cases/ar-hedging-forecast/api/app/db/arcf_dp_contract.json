@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "tables": {
+    "ARCF_DP_INVOICE": {
+      "description": "Third-party invoices and residual items, one row per item",
+      "columns": [
+        {"name": "ITEM_KEY", "hana": "NVARCHAR(60) PRIMARY KEY", "sqlite": "TEXT PRIMARY KEY", "optional": false},
+        {"name": "ROOT_INVOICE_KEY", "hana": "NVARCHAR(60) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CUSTOMER_ID", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CURRENCY", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "POSTING_DATE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ENTRY_DATE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "DOCUMENT_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "CLEARING_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "NET_DUE_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "PAYMENT_TERMS", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "AMOUNT_DC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "AMOUNT_LC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "ITEM_ROLE", "hana": "NVARCHAR(16) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "IS_REVERSED", "hana": "BOOLEAN NOT NULL", "sqlite": "INTEGER NOT NULL", "optional": false},
+        {"name": "IN_WINDOW", "hana": "BOOLEAN NOT NULL", "sqlite": "INTEGER NOT NULL", "optional": false},
+        {"name": "SALES_ORG", "hana": "NVARCHAR(20)", "sqlite": "TEXT", "optional": true},
+        {"name": "SOLD_TO", "hana": "NVARCHAR(30)", "sqlite": "TEXT", "optional": true},
+        {"name": "DIST_CHANNEL", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "DIVISION", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true}
+      ]
+    },
+    "ARCF_DP_PAYMENT_EVENT": {
+      "description": "Payments, clearings and reversals of each invoice",
+      "columns": [
+        {"name": "EVENT_ID", "hana": "NVARCHAR(64) PRIMARY KEY", "sqlite": "TEXT PRIMARY KEY", "optional": false},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ROOT_INVOICE_KEY", "hana": "NVARCHAR(60) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "EVENT_TYPE", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "LABEL_SOURCE", "hana": "NVARCHAR(30)", "sqlite": "TEXT", "optional": true},
+        {"name": "EVENT_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "KNOWN_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "PAID_AMOUNT_DC", "hana": "DECIMAL(18, 2)", "sqlite": "REAL", "optional": true},
+        {"name": "PAID_AMOUNT_LC", "hana": "DECIMAL(18, 2)", "sqlite": "REAL", "optional": true}
+      ]
+    },
+    "ARCF_DP_CREDIT_ALLOCATION": {
+      "description": "Credits of each invoice, one row per invoice and date they were known",
+      "columns": [
+        {"name": "ALLOC_ID", "hana": "NVARCHAR(64) PRIMARY KEY", "sqlite": "TEXT PRIMARY KEY", "optional": false},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ROOT_INVOICE_KEY", "hana": "NVARCHAR(60) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "KNOWN_DATE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CREDIT_AMOUNT_DC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "CREDIT_AMOUNT_LC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false}
+      ]
+    },
+    "ARCF_DP_OPEN_ORDER_SNAPSHOT": {
+      "description": "Open sales order lines on each cut-off day",
+      "columns": [
+        {"name": "SNAPSHOT_ID", "hana": "NVARCHAR(64) PRIMARY KEY", "sqlite": "TEXT PRIMARY KEY", "optional": false},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "SNAPSHOT_DATE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ORDER_ID", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ITEM_NO", "hana": "NVARCHAR(12) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "PAYER_ID", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CURRENCY", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "SALES_ORG", "hana": "NVARCHAR(20)", "sqlite": "TEXT", "optional": true},
+        {"name": "ORDER_TYPE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "PAYMENT_TERMS", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "STATUS", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "OPEN_DC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "OPEN_LC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "ORDER_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "REQ_DELIVERY_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "IS_DELIVERED", "hana": "BOOLEAN NOT NULL", "sqlite": "INTEGER NOT NULL", "optional": false},
+        {"name": "IS_CONFIRMED", "hana": "BOOLEAN NOT NULL", "sqlite": "INTEGER NOT NULL", "optional": false},
+        {"name": "DELIVERED_SHARE", "hana": "DOUBLE", "sqlite": "REAL", "optional": true},
+        {"name": "CONFIRMED_SHARE", "hana": "DOUBLE", "sqlite": "REAL", "optional": true}
+      ]
+    },
+    "ARCF_DP_INVOICE_ORDER_LINK": {
+      "description": "Order lines of each invoice",
+      "columns": [
+        {"name": "LINK_ID", "hana": "NVARCHAR(64) PRIMARY KEY", "sqlite": "TEXT PRIMARY KEY", "optional": false},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ROOT_INVOICE_KEY", "hana": "NVARCHAR(60) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ORDER_ID", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ITEM_NO", "hana": "NVARCHAR(12) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ALLOC_SHARE", "hana": "DOUBLE NOT NULL", "sqlite": "REAL NOT NULL", "optional": false}
+      ]
+    },
+    "ARCF_DP_DEMAND_PLAN": {
+      "description": "Sales plan snapshots per sales organisation and month",
+      "columns": [
+        {"name": "PLAN_ID", "hana": "NVARCHAR(64) PRIMARY KEY", "sqlite": "TEXT PRIMARY KEY", "optional": false},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "SNAPSHOT_DATE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "PLAN_VERSION", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "SALES_ORG", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "PLAN_MONTH", "hana": "NVARCHAR(7) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "PLAN_LC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "CURRENCY", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false}
+      ]
+    },
+    "ARCF_DP_BANK_ACTUALS_MONTHLY": {
+      "description": "Customer bank receipts per month and currency",
+      "columns": [
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "VALUE_MONTH", "hana": "NVARCHAR(7) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CURRENCY", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ACTUAL_BANK_DC", "hana": "DECIMAL(18, 2) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "LINE_COUNT", "hana": "INTEGER NOT NULL", "sqlite": "INTEGER NOT NULL", "optional": false}
+      ]
+    },
+    "ARCF_DP_CUSTOMER_TERMS": {
+      "description": "Default payment terms of each customer",
+      "columns": [
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CUSTOMER_ID", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "PAYMENT_TERMS", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true}
+      ]
+    },
+    "ARCF_DP_CUSTOMER_MASTER": {
+      "description": "Customer names (KNA1.NAME1) of the customers of each company code, for display only; never a model input",
+      "columns": [
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CUSTOMER_ID", "hana": "NVARCHAR(30) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CUSTOMER_NAME", "hana": "NVARCHAR(200)", "sqlite": "TEXT", "optional": true}
+      ]
+    },
+    "ARCF_DP_PAYMENT_TERMS": {
+      "description": "Payment terms master per company code",
+      "columns": [
+        {"name": "PAYMENT_TERMS", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "DAY_LIMIT", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "BASELINE_RULE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "FIXED_DAY", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "ADD_MONTHS", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "DAYS_1", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "DAYS_2", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "DAYS_3", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "FIXED_DAY_1", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "ADD_MONTHS_1", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true}
+      ]
+    },
+    "ARCF_DP_CYCLE_CALENDAR": {
+      "description": "Cut-off and download day of each cycle",
+      "columns": [
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "ORIGIN_CYCLE", "hana": "NVARCHAR(7) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CUTOFF_DATE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "DOWNLOAD_DATE", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "CUTOFF_MODE", "hana": "NVARCHAR(16) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false}
+      ]
+    },
+    "ARCF_DP_LOAD_LOG": {
+      "description": "One row per step of a data load: what was loaded and up to which date the data goes",
+      "columns": [
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "LOAD_ID", "hana": "NVARCHAR(36) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "STEP", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "STATUS", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "STARTED_AT", "hana": "NVARCHAR(26) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "FINISHED_AT", "hana": "NVARCHAR(26)", "sqlite": "TEXT", "optional": true},
+        {"name": "DATA_UNTIL", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "ROWS_WRITTEN", "hana": "INTEGER", "sqlite": "INTEGER", "optional": true},
+        {"name": "CONTROLS", "hana": "NCLOB", "sqlite": "TEXT", "optional": true}
+      ]
+    },
+    "ARCF_FX_RATE_MONTHLY": {
+      "description": "Monthly exchange rates to the local currency",
+      "columns": [
+        {"name": "COMPANY_CODE", "hana": "NVARCHAR(10) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CCY", "hana": "NVARCHAR(5) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "LOCAL_CCY", "hana": "NVARCHAR(5) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "MONTH", "hana": "NVARCHAR(7) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "SOURCE", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "BASE_RATE_TYPE", "hana": "NVARCHAR(4)", "sqlite": "TEXT", "optional": true},
+        {"name": "EFFECTIVE_RATE_TYPE", "hana": "NVARCHAR(4)", "sqlite": "TEXT", "optional": true},
+        {"name": "LOCAL_PER_UNIT", "hana": "DECIMAL(24, 12) NOT NULL", "sqlite": "REAL NOT NULL", "optional": false},
+        {"name": "VALID_FROM", "hana": "NVARCHAR(10)", "sqlite": "TEXT", "optional": true},
+        {"name": "METHOD", "hana": "NVARCHAR(20) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "N_OBS", "hana": "INTEGER NOT NULL", "sqlite": "INTEGER NOT NULL", "optional": false},
+        {"name": "LOAD_BATCH_ID", "hana": "NVARCHAR(36) NOT NULL", "sqlite": "TEXT NOT NULL", "optional": false},
+        {"name": "CREATED_AT", "hana": "TIMESTAMP DEFAULT CURRENT_UTCTIMESTAMP NOT NULL", "sqlite": "TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL", "optional": false}
+      ]
+    }
+  }
+}

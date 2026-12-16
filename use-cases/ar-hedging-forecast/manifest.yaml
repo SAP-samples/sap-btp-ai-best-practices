@@ -1,0 +1,73 @@
+---
+# Cloud Foundry deployment for the AR Cash Forecast Workbench (PRIVATE deployment).
+#
+# Two isolated apps behind SAP BTP sign-in (XSUAA):
+#   - ar-cash-forecast-api: FastAPI backend (path: api). Accepts only signed-in
+#     users carrying a valid XSUAA JWT with $XSAPPNAME.User and one of the three
+#     business roles (BusinessPartner, HedgeManager, Auditor).
+#   - ar-cash-forecast-ui: SAP application router (path: approuter). Signs users
+#     in through SAP BTP, serves the built React UI from approuter/resources and
+#     forwards /api/* with the user's JWT.
+#
+# The API also binds the SAP AI Core instance named by AICORE_SERVICE_INSTANCE; its
+# credentials reach the app through VCAP_SERVICES (no AI Core secrets in env).
+#
+# Both apps bind to the XSUAA instance ar-cash-forecast-xsuaa (created/updated
+# by ./setup-btp-roles.sh sync or ./deploy.sh private from xs-security.json).
+# Access is granted by assigning one or more Role Collections:
+#   - ar-cash-forecast_BusinessPartner
+#   - ar-cash-forecast_HedgeManager
+#   - ar-cash-forecast_Auditor
+applications:
+  - name: ar-cash-forecast-api
+    path: api
+    buildpack: python_buildpack
+    stack: cflinuxfs5
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    memory: 8G
+    disk_quota: 2G
+    routes:
+      - route: ar-cash-forecast-api.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - ar-cash-forecast-xsuaa
+      - ((aicore_service_instance))
+    env:
+      API_BASE_URL: https://ar-cash-forecast-api.cfapps.eu10-005.hana.ondemand.com
+      APP_ENV: production
+      # AI Core credentials come from the bound aicore service (VCAP_SERVICES);
+      # only the non-secret resource group is set here.
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      LLM_MODEL: ((llm_model))
+      LLM_REASONING_EFFORT: ((llm_reasoning_effort))
+      HANA_ADDRESS: ((hana_address))
+      HANA_PORT: ((hana_port))
+      HANA_USER: ((hana_user))
+      HANA_PASSWORD: ((hana_password))
+      HANA_ENCRYPT: ((hana_encrypt))
+      HANA_SCHEMA: ((hana_schema))
+      REPORTING_CURRENCY: ((reporting_currency))
+      # Reset Demo button (deletes the submissions, approvals and read marks of the
+      # selected cycle and company code). The code default is "false"; set "true" only
+      # on a demo landscape, never where real forecasts are entered. Change it here
+      # and redeploy (or: cf set-env ar-cash-forecast-api DEMO_RESET_ENABLED false
+      # && cf restart ar-cash-forecast-api).
+      DEMO_RESET_ENABLED: "true"
+  - name: ar-cash-forecast-ui
+    path: approuter
+    buildpack: nodejs_buildpack
+    stack: cflinuxfs5
+    command: npm start
+    memory: 256M
+    routes:
+      - route: ar-cash-forecast.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - ar-cash-forecast-xsuaa
+    env:
+      XS_APP_CONFIG: xs-app.json
+      destinations: >
+        [{"name": "ar-cash-forecast-api",
+          "url": "https://ar-cash-forecast-api.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": true,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000
