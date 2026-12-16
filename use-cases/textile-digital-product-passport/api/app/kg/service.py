@@ -47,6 +47,7 @@ from app.kg.related_queries import (
     RELATED_MATCHES,
     build_related_coverage_query,
     build_related_product_query,
+    validate_related_dimensions,
 )
 from app.kg.rdf import (
     build_ontology_graph,
@@ -971,30 +972,33 @@ class KnowledgeGraphBackend:
             "unrevisioned_assertions": unrevisioned,
         }
 
-    def get_related(self, *, model_id: str) -> dict[str, Any]:
+    def get_related(
+        self, *, model_id: str, dimensions: Sequence[str] | None = None
+    ) -> dict[str, Any]:
         """Return current models sharing business keys, with coverage and caps.
 
         Args:
             model_id: Published focus model identifier.
+            dimensions: Optional subset of related-product dimensions.
 
         Returns:
             Ranked distinct models, literal matching evidence, current-view
             coverage, and warnings distinguishing missing data from truncation.
         """
 
+        selected_dimensions = validate_related_dimensions(dimensions)
         if self.repository.latest_dpp_version(model_id) is None:
             raise KeyError(model_id)
         active = self.repository.get_active_release()
         if active is None:
             raise KeyError(model_id)
-        dimensions = list(RELATED_MATCHES)
         # Pin core graphs once; F056 values live in provenance assertions.
         graph_scope = [active[key] for key in (
             "ontology_graph_iri", "data_graph_iri", "provenance_graph_iri"
         )]
         cap = min(self.settings.sparql_row_limit, 100)
         coverage_query = guard_select_query(
-            build_related_coverage_query(model_id),
+            build_related_coverage_query(model_id, selected_dimensions),
             active_graphs=graph_scope,
             allowed_graphs=graph_scope,
             max_limit=cap,
@@ -1007,7 +1011,7 @@ class KnowledgeGraphBackend:
         if complete:
             total_models = sum(int(row["modelCount"]) for row in coverage_rows
                                if row["dimension"] == "portfolio")
-            for dimension in dimensions:
+            for dimension in selected_dimensions:
                 groups = [row for row in coverage_rows if row["dimension"] == dimension]
                 model_count = sum(int(row["modelCount"]) for row in groups)
                 source_keys = sum(int(row["keyCount"]) for row in groups
@@ -1028,7 +1032,7 @@ class KnowledgeGraphBackend:
                 "portfolio and coverage counts could not be verified."
             )
         related: dict[str, dict[str, Any]] = {}
-        for dimension in dimensions:
+        for dimension in selected_dimensions:
             if coverage and not coverage[dimension]["source_key_count"]:
                 continue
             query = guard_select_query(
@@ -1073,7 +1077,7 @@ class KnowledgeGraphBackend:
             item["score"] = len(item["shared_dimensions"])
         return {
             "model_id": model_id,
-            "dimensions": dimensions,
+            "dimensions": selected_dimensions,
             "view": "current",
             "total_models": total_models,
             "coverage": coverage,
