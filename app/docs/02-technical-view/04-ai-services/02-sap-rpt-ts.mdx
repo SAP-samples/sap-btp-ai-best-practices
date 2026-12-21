@@ -1,0 +1,416 @@
+---
+title: "SAP-RPT-TS: Time Series Forecasting"
+sidebar_label: "SAP-RPT-TS"
+description: "SAP-RPT-TS is SAP's pretrained time series foundation model for zero-shot forecasting with covariates, confidence ranges, quantiles, deterministic rules, and hierarchical reconciliation."
+hide_title: true
+---
+
+import useBaseUrl from "@docusaurus/useBaseUrl";
+import LoginWall from "@site/src/components/LoginWall";
+import TrackableLink from "@site/src/components/TrackableLink";
+import IconLinkButton from "@site/src/components/IconLinkButton";
+import PageViewTracker from "@site/src/components/tracking/PageViewTracker";
+import Link from "@docusaurus/Link";
+import PageContributors from "@site/src/components/PageContributors";
+
+<PageViewTracker />
+
+<div className="hero-header">
+  <h1>SAP-RPT-TS: Time Series Forecasting with the RPT Family</h1>
+</div>
+
+<div className="section-with-background">
+  <div className="row">
+    <div className="col col--12">
+      <h2>Steps</h2>
+      <ol className="steps-list">
+        <li>
+          <Link to="#1-overview">Overview</Link>
+        </li>
+        <li>
+          <Link to="#2-pre-requisites">Pre-requisites</Link>
+        </li>
+        <li>
+          <Link to="#3-key-choices-and-guidelines">Key Choices and Guidelines</Link>
+        </li>
+        <li>
+          <Link to="#4-implementation">Implementation</Link>
+        </li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<LoginWall renderOnlyWhenLoggedIn={true}>
+  <TrackableLink
+    href="https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/rest"
+    className="button button--primary button--lg download-source-btn"
+    target="_blank"
+    trackingFeature="DOWNLOAD_RPT_TS"
+  >
+    <span>Download Source Code</span>
+  </TrackableLink>
+</LoginWall>
+
+## <span className="step-number">1</span> <span className="step-title">Overview</span> {#1-overview}
+
+### Description
+
+[SAP-RPT-TS](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-ts) is SAP's pretrained time series foundation model. It extends the RPT family from static tables to time-ordered data and forecasts business series such as demand, sales, volumes, or operational metrics.
+
+Like the rest of the family, SAP-RPT-TS works through in-context learning. Each request carries the history of one or more series, optionally with related variables (covariates), and the response returns a multi-step forecast. There is no model to train, tune, or keep per series. The forecast is probabilistic: besides a point forecast, the model returns a range or a set of quantiles that express how uncertain each future step is.
+
+For forecasting with models trained inside SAP HANA (PAL and APL algorithms such as ARIMA, exponential smoothing, or additive models), see the [Time Series Forecasting](/docs/technical-view/predictive-ai/time-series-forecasting) best practice. The [Choosing Between SAP-RPT-TS and Trained Models](#choosing-between-sap-rpt-ts-and-trained-models) section below compares both approaches.
+
+### Expected Outcome
+
+Forecasts for one or many business series, with uncertainty ranges, from a single API call and without training or maintaining a forecasting model per series.
+
+<LoginWall>
+
+### Benefits
+
+- **No Training per Series:** New series, products, or locations can be forecast as soon as they have history. There are no per-series models to fit, store, or retrain.
+- **Probabilistic Forecasts:** Confidence ranges and quantiles support decisions that depend on risk, such as safety stock, capacity, or conservative budgets.
+- **Covariates:** Past drivers (for example web traffic) and known future drivers (planned promotions, holidays, price changes, weather forecasts) can be supplied to improve the forecast.
+- **Many Series per Request:** One request can forecast many series, independently or with shared learning across related series.
+- **Consistent Hierarchies:** Forecasts across aggregation levels (for example total, region, store) can be reconciled so that every parent equals the sum of its children.
+- **Business Rules:** Deterministic rules can force known values, such as zero sales on closed days.
+- **Lightweight Runtime:** The model runs efficiently on standard CPU infrastructure, which keeps cost and latency low across many series.
+
+### Key Concepts
+
+| Concept | Description |
+| --- | --- |
+| **Series** | One sequence of observations to forecast, for example monthly sales of one product in one store. A request contains a list of series. |
+| **Target** | The values to forecast. A series can carry one target, or several targets that share the same timeline and covariates (multivariate). |
+| **Horizon** | The number of future steps to forecast. |
+| **Timestamps** | The time of each observation. Optional but recommended: without them, the response contains no forecast dates. |
+| **Past covariates** | Variables observed over the history, with the same length as the target. |
+| **Future covariates** | Variables whose future values are known in advance, with one value per forecast step. Every future covariate must also appear in the past covariates. |
+| **Point forecast** | The single value returned per step (median by default). |
+| **Confidence range and quantiles** | The uncertainty around the point forecast. An 80% range runs from the 0.1 to the 0.9 quantile. |
+
+## <span className="step-number">2</span> <span className="step-title">Pre-requisites</span> {#2-pre-requisites}
+
+### Commercial
+
+- SAP AI Core with the "Extended" tier on SAP BTP
+- SAP AI Launchpad (Optional but recommended)
+
+You can find pricing details for AI Core "Extended" in the [Discovery Center – AI Core](https://discovery-center.cloud.sap/serviceCatalog/sap-ai-core?tab=service_plan&region=all&service_plan=extended&commercialModel=btpea).
+
+### Technical
+
+- Setup SAP Business Technology Platform (SAP BTP) subaccount ([Setup Guide](/docs/technology/sap-business-technology-platform#setup-guide))
+- Create an instance of SAP AI Core ([Setup Guide](/docs/technology/sap-ai-core#setup-guide))
+- Subscribe to SAP AI Launchpad ([Setup Guide](/docs/technology/sap-ai-launchpad))
+- Create one deployment per RPT model you plan to use, in this case `sap-rpt-ts`. All RPT models use the `foundation-models` scenario and the `aicore-sap` executable ID.
+
+### High-level Reference Architecture
+
+<img src={useBaseUrl("ai-services/sap-rpt/images/Access to Generative RPT-1 Model.png")} alt="High-level Reference Architecture for SAP-RPT-TS" />
+
+#### SAP Business Technology Platform (SAP BTP)
+
+[SAP Business Technology Platform (BTP)](/docs/technology/sap-business-technology-platform) is an integrated suite of cloud services, databases, AI, and development tools that enable businesses to build, extend, and integrate SAP and non-SAP applications efficiently.
+
+#### SAP AI Core
+
+[SAP AI Core](/docs/technology/sap-ai-core) is a managed AI runtime that enables scalable execution of AI models and pipelines, integrating seamlessly with SAP applications and data on SAP BTP. SAP-RPT-TS is deployed through the `foundation-models` scenario using the `aicore-sap` executable ID.
+
+## <span className="step-number">3</span> <span className="step-title">Key Choices and Guidelines</span> {#3-key-choices-and-guidelines}
+
+### Model Specifications
+
+([SAP Help: SAP-RPT-TS](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-ts))
+
+| Specification | sap-rpt-ts (version 1) |
+| --- | --- |
+| Maximum history per series | 8,192 observations (longer series are truncated to the most recent 8,192) |
+| Maximum horizon | 1,024 steps (larger values are truncated) |
+| Targets plus covariates per series | Keep below 128 |
+| Missing timestamps | Supported, as long as filled timestamps do not exceed 20% of the supplied timestamps |
+| Supported structures | Univariate and multivariate targets, past covariates, future covariates |
+
+#### Choosing Between SAP-RPT-TS and Trained Models {#choosing-between-sap-rpt-ts-and-trained-models}
+
+| Aspect | SAP-RPT-TS | Trained models in SAP HANA (PAL / APL) |
+| --- | --- | --- |
+| **Setup** | One API call per batch of series; no training | Fit, store, and periodically refit a model per series or segment |
+| **New series** | Forecast as soon as history exists | Need a fitted model first |
+| **Uncertainty** | Ranges and quantiles from the same call | Depends on the algorithm (for example prediction intervals in additive models) |
+| **Control and transparency** | Options and rules; model internals are not exposed | Full control of algorithm, parameters, and components (trend, seasonality) |
+| **Data location** | Data sent to the SAP AI Core deployment | Data stays in SAP HANA |
+| **Typical fit** | Many heterogeneous series, short-lived products, fast start, limited data science capacity | Established forecasting processes needing explicit model control, in-database processing, or algorithms with specific assumptions |
+
+The two approaches can be combined: evaluate SAP-RPT-TS next to the current PAL or APL model on the same rolling backtest and keep the one that performs better for each group of series.
+
+#### History Length
+
+- Send as much history as is available and relevant, up to 8,192 observations per series. Short histories reduce forecast quality and widen the ranges.
+- Use regularly spaced timestamps. A limited number of gaps is filled automatically; above 20% filled timestamps the request is rejected.
+- Mark missing values in the target as `null` rather than removing the step.
+
+### Covariates
+
+- Use **past covariates** for drivers that are only known up to today (for example web visits or measured temperature).
+- Use **future covariates** only for values that are genuinely known for the forecast period: planned promotions, holidays, opening calendars, contractual prices, weather forecasts. Using actual future values that would not be known at forecast time inflates backtest results.
+- Every future covariate must also be present as a past covariate, and its length must equal the horizon.
+- A "same period last year" value, sent as a past and future covariate, is a simple way to give the model an explicit seasonal reference.
+
+### Point Forecast Choice
+
+| `point_forecast` | Choose when |
+| --- | --- |
+| `median` **(default)** | Each step should be close to the actual value. Robust to outliers; suited to smooth, continuous series. |
+| `mean` | Totals matter (stock, budget) and the series is lopsided, for example intermittent demand with many zero periods. Computed from the quantiles, so pass a dense `quantile_levels` list (for example every 0.05). |
+| `hierarchical_forecast` | Several aggregation levels must add up. See [Hierarchical Forecasting](#hierarchical-forecasting). |
+
+On intermittent series the median can sit far below the real total volume, because most individual periods are zero. Choose the point forecast by the decision the number feeds, not by default.
+
+### Confidence Ranges and Quantiles
+
+- `confidence_interval` sets the width of the returned range: `0.8` (default, 0.1–0.9 quantiles), `0.9` (0.05–0.95), or `null` to switch it off.
+- `quantile_levels` returns exactly the quantiles you ask for, for example `[0.1, 0.5, 0.9]`.
+- `output_quantile: true` returns the full fixed grid of 21 quantiles, for custom intervals or pinball-loss evaluation.
+- Typical uses: capacity planning at the 0.9 quantile, conservative budgets at the 0.1 quantile, the median as the expected value.
+- `clip_min` and `clip_max` bound the point forecast (for example `clip_min: 0` for counts). They do not change the ranges or quantiles, so a clipped forecast can fall outside the reported range.
+
+### Deterministic Rules
+
+`options.rules` sets the forecast to a fixed value whenever a numeric future covariate meets a condition, for example zero sales when a store is closed:
+
+```json
+"options": {
+  "rules": [
+    {"covariate": "closed", "operator": "==", "threshold": 1, "forecast_value": 0}
+  ]
+}
+```
+
+- Supported operators: `==`, `!=`, `>`, `>=`, `<`, `<=`.
+- A matching rule overrides the point forecast of that step for every target of the series. When several rules match, the last one in the list applies.
+- Rules change only the point forecast, not the ranges or quantiles.
+- The rule covariate must be a numeric future covariate present in every series of the request.
+- Mandatory business rules belong here or in the application, not in the hope that the model learns them from history.
+
+### Hierarchical Forecasting {#hierarchical-forecasting}
+
+Send only the lowest level of the hierarchy. With `point_forecast: "hierarchical_forecast"`, the service forecasts every level and reconciles the results through MinT-WLS so that each parent equals the sum of its children at every step.
+
+- Define each leaf series' position with `hierarchical_labels`, and the levels from coarsest to finest with `hierarchical_levels`. Use `null` as the first level to add a grand total.
+- **Make labels unique within their parent.** Each level is grouped by its own label value only. If two regions both contain a store labeled "A", the "A" node aggregates across regions and the hierarchy no longer adds up. Combine the parent into the child label (for example `"North | A"`).
+- Hierarchical responses return the tree in `hierarchical_result`, with no ranges or quantiles. `result` is empty.
+- Reconciliation can improve or worsen accuracy at a given level. Compare reconciled and direct forecasts on your own data, and verify that parents equal the sum of their children after every change to the hierarchy.
+
+### Cross-Learning and Enhanced Forecast
+
+- `cross_learning: true` lets the model share information across the series of one request. Enable it only when the series are related (for example the same product family across stores), and evaluate it per request. Leave it off (default) for unrelated series.
+- `enhanced_forecast: true` applies additional inference techniques for higher accuracy, at higher latency. Input time points are billed at 4x. Keep it only if a backtest shows a gain that justifies the cost.
+
+### Evaluating Forecasts: Rolling Backtests
+
+A single holdout period can make any method look better or worse than it is. Evaluate with a rolling backtest:
+
+1. Choose many cut-off points in the history.
+2. At each cut-off, forecast the next horizon using only data before the cut-off.
+3. Compare the forecasts against the actual values and against a simple baseline, such as **seasonal naive** (the value of the same period last year).
+4. Report error metrics across all cut-offs and series:
+   - **MAPE** (mean absolute percentage error). Avoid it when actuals can be zero or close to zero.
+   - **WAPE** (sum of absolute errors divided by sum of actuals). Preferable when some series are small.
+   - **Range hit rate:** the share of actuals inside the forecast range. For an 80% range, a value near 0.80 means well-sized ranges.
+
+Each (cut-off, series) pair can be sent as its own series in one request, which fits a whole backtest into a few calls. Do not combine this with `cross_learning`: later cut-offs would leak future values into earlier ones. To test `cross_learning`, send one request per cut-off.
+
+### Data Quality Best Practices
+
+- Use one consistent time grain per series (day, week, month) and aggregate before sending.
+- Keep series identifiers outside the payload and map responses back by position. The response arrays follow the order of the request.
+- Handle structural breaks (store openings, product relaunches) explicitly, for example by starting the history after the break or by adding a covariate.
+- Check for leakage in future covariates before trusting backtest results.
+
+:::note
+The accuracy and fairness of the forecasts depend on the quality, length, regularity, and balance of the data provided. Any bias present in the input data can result in biased or skewed outputs.
+:::
+
+## <span className="step-number">4</span> <span className="step-title">Implementation</span> {#4-implementation}
+
+Call the deployment directly over REST at `{DEPLOYMENT_URL}/predict`. In Python, the SDK can still provide authentication and deployment lookup, as shown below.
+
+Deployment values: scenario `foundation-models`, executable `aicore-sap`, model name `sap-rpt-ts`, version `1` (or `latest`).
+
+### Request
+
+```bash
+curl --request POST \
+  --url "$DEPLOYMENT_URL/predict" \
+  --header "Authorization: Bearer $AUTH_TOKEN" \
+  --header "AI-Resource-Group: default" \
+  --header "Content-Type: application/json" \
+  --data '{
+    "horizon": 3,
+    "data": [
+      {
+        "timestamp": ["2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"],
+        "target": [120, 135, 128, 142, 150, 149],
+        "past_covariates": {
+          "promotion": [0, 1, 0, 0, 1, 0],
+          "web_visits": [900, 1100, 950, 990, 1200, 1150]
+        },
+        "future_covariates": {
+          "promotion": [1, 0, 0]
+        }
+      }
+    ],
+    "options": {
+      "confidence_interval": 0.8,
+      "point_forecast": "median",
+      "clip_min": 0
+    }
+  }'
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `horizon` | Yes | Number of future steps, greater than 0 and up to 1,024. |
+| `data` | Yes | List of series. Series can have different lengths and are forecast independently unless `cross_learning` or `hierarchical_forecast` is used. |
+| `data[].target` | Yes | History values, `null` for missing. A list of lists for several targets on one timeline. |
+| `data[].timestamp` | No | Same length as the target. Formats: integers, `YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS`, `YYYY-MM-DD HH:MM:SS.fffffff`, `HH:MM:SS`. Read as written, without time zone conversion. |
+| `data[].past_covariates` | No | Map of name to values, same length as the target. Numeric or text values. |
+| `data[].future_covariates` | No | Map of name to values, length equal to `horizon`. Each name must also exist in `past_covariates`. |
+| `options` | No | `confidence_interval`, `quantile_levels`, `output_quantile`, `point_forecast`, `clip_min`, `clip_max`, `cross_learning`, `enhanced_forecast`, `rules`, `hierarchical_labels`, `hierarchical_levels`. Unknown fields are rejected. |
+
+### Response
+
+Arrays are nested by series, then target, then step:
+
+| Field | Shape | Content |
+| --- | --- | --- |
+| `result` | `[series][target][step]` | Point forecast. Empty for hierarchical forecasts. |
+| `confidence_interval_output` | `[series][target][2][step]` | Lower (index 0) and upper (index 1) bound of the range. |
+| `selected_quantile_result` | `[series][target][quantile][step]` | Only when `quantile_levels` is set. |
+| `quantile_result` | `[series][target][21][step]` | Only when `output_quantile` is `true`. |
+| `result_timestamp` | `[series][step]` | Dates of the forecast steps (`null` without input timestamps). |
+| `detected_interval` | `[series]` | Spacing inferred from the timestamps. |
+| `hierarchical_result` | Tree | Only for `hierarchical_forecast`. |
+| `all_null_targets` | List | Targets whose history was entirely `null`. |
+| `usage` | Object | Input and output time points, the billing unit. |
+
+### Python (SAP AI SDK for authentication, REST for the request)
+
+This pattern uses the Python SDK proxy to obtain the authentication headers and the deployment URL, and sends the request body unchanged, so every current field reaches the service.
+
+```python
+import requests
+from gen_ai_hub.proxy.core.proxy_clients import get_proxy_client
+
+# The proxy reads the AICORE_* environment variables, fetches the OAuth token
+# and resolves the running sap-rpt-ts deployment.
+proxy = get_proxy_client("gen-ai-hub")
+deployment = proxy.select_deployment(model_name="sap-rpt-ts")
+
+series_ids = ["store-north-01"]
+request_body = {
+    "horizon": 3,
+    "data": [
+        {
+            "timestamp": ["2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"],
+            "target": [120, 135, 128, 142, 150, 149],
+        }
+    ],
+    "options": {"confidence_interval": 0.8, "clip_min": 0},
+}
+
+response = requests.post(f"{deployment.url}/predict", headers=proxy.request_header, json=request_body, timeout=120)
+response.raise_for_status()
+forecast = response.json()
+
+# Map the nested arrays back to series identifiers by position.
+for series_position, series_id in enumerate(series_ids):
+    points = forecast["result"][series_position][0]
+    lower, upper = forecast["confidence_interval_output"][series_position][0]
+    dates = forecast["result_timestamp"][series_position]
+    for date, point, low, high in zip(dates, points, lower, upper):
+        print(series_id, date, point, low, high)
+```
+
+### Error Handling
+
+| Status | Meaning | Action |
+| --- | --- | --- |
+| **400** | Business rule violated: timestamp and target length differ, unsupported timestamp format, more than 20% missing timestamps, future covariate missing from past covariates or with a length different from `horizon`, rule covariate missing or not numeric | Read `detail` and correct the request. Do not retry unchanged. |
+| **422** | Schema error: missing field, wrong type, value out of range, unknown field | Read `detail` (field location and message) and correct the request. |
+| **429** | Rate limit reached | Retry with backoff, respecting `Retry-After` when present. |
+| **500** | Server error | Retry a limited number of times, then surface the error. |
+
+For large requests (many series or long histories), compress the body with gzip (`Content-Encoding: gzip`) and split very large batches into several requests.
+
+### Configuration
+
+| Variable | Description |
+| --- | --- |
+| `AICORE_AUTH_URL` | Authentication URL from the service key. |
+| `AICORE_CLIENT_ID` | OAuth2 client ID from the service key. |
+| `AICORE_CLIENT_SECRET` | OAuth2 client secret from the service key. |
+| `AICORE_BASE_URL` | SAP AI Core API base URL. |
+| `AICORE_RESOURCE_GROUP` | SAP AI Core resource group, often `default`. |
+
+### Tutorials and Learning Journeys
+
+- [SAP Help: SAP-RPT-TS](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-ts)
+- [SAP Help: SAP-RPT-TS Inference Request Overview](https://help.sap.com/docs/sap-ai-core/generative-ai/inference-request-overview)
+- [SAP Community: SAP-RPT-TS, SAP's new Time Series Foundation Model](https://community.sap.com/t5/technology-blog-posts-by-sap/sap-rpt-ts-sap-s-new-time-series-foundation-model/ba-p/14507166)
+- [SAP Community: Hands-on Tutorial: Improve your time-series forecasts with SAP-RPT-TS](https://community.sap.com/t5/technology-blog-posts-by-sap/hands-on-tutorial-improve-your-time-series-forecasts-with-sap-s-tabular-ai/ba-p/14514276)
+
+### Reference Code
+
+**Recommended:**
+
+- [SAP Business AI Platform Best Practices - RPT REST (SAP-RPT-TS)](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/rest)
+
+<br />
+
+<div className="section-with-background blue">
+
+## <span className="post-article-first-title">Related Best Practices</span>
+
+<ul className="button-grid">
+  <IconLinkButton href="/docs/technical-view/ai-services/sap-rpt" text="Access to SAP RPT Model" />
+  <IconLinkButton href="/docs/technical-view/ai-services/sap-rpt-decisions" text="SAP-RPT-Decisions: Typed Business Decisions" />
+  <IconLinkButton href="/docs/technical-view/generative-ai/plain/access-to-generative-ai-models" text="Access to Generative AI Models" />
+  <IconLinkButton href="/docs/technical-view/predictive-ai/time-series-forecasting" text="Time Series Forecasting" />
+  <IconLinkButton href="/docs/technical-view/predictive-ai/anomaly-detection" text="Anomaly Detection" />
+  <IconLinkButton href="/docs/technical-view/predictive-ai/classification" text="Classification" />
+  <IconLinkButton href="/docs/technical-view/predictive-ai/regression" text="Regression" />
+</ul>
+
+</div>
+
+<br />
+
+<div className="section-with-background purple">
+
+## Related AI Capabilities
+
+<h3>
+  <Link to={useBaseUrl("/docs/functional-view/information-analysis-and-processing")}>Information Analysis & Processing</Link>
+</h3>
+
+<ul className="button-grid">
+  <IconLinkButton href="/docs/functional-view/information-analysis-and-processing/information-classification-in-categories" text="Information Classification in Categories" />
+</ul>
+
+</div>
+
+<br />
+
+<div className="section-with-background gradient-violet-blue">
+
+## Contributors
+
+<PageContributors contributorIds={["francisco-robledo"]} />
+
+</div>
+
+</LoginWall>
