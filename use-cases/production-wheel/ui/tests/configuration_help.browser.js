@@ -9,18 +9,24 @@
  */
 async (page) => {
   const origin = "http://127.0.0.1:5187";
-  const settings = { matrix_mode: "FLEXIBLE", maximum_group_size: 7 };
+  const settings = {
+    demand_days_per_week: 5,
+    pv_mode: "OPTIMIZED",
+    coverage_basis: "ADJUSTED_GROUP",
+    matrix_mode: "FLEXIBLE",
+    maximum_group_size: 7,
+  };
   const profiles = [
     { profile_id: "profile-a", name: "Profile A", plant: "P1", revision: 2, settings },
     { profile_id: "profile-b", name: "Profile B", plant: "P1", revision: 1, settings: { ...settings, matrix_mode: "HARD" } },
   ];
   const datasets = [
-    { dataset_id: "dataset-a", name: "Dataset A", status: "published", metadata: { plant: "P1" } },
-    { dataset_id: "dataset-b", name: "Dataset B", status: "published", metadata: { plant: "P1" } },
+    { dataset_id: "dataset-a", name: "Dataset A", status: "published", metadata: { plant: "P1", settings: { demand_days: 130 } } },
+    { dataset_id: "dataset-b", name: "Dataset B", status: "published", metadata: { plant: "P1", settings: { demand_days: 80 } } },
   ];
   const guide = {
     "workspace-dataset": { title: "Published dataset", text: "Select the data for this run." },
-    matrix: { title: "Compatibility matrix", text: "The scenario may change the profile default.", fields: { HARD: "Strict compatibility." } },
+    scope: { title: "Plant / SEFI scope", text: "Restrict blocks in JSON." },
   };
   const drafts = new Map();
   const errors = [];
@@ -64,7 +70,7 @@ async (page) => {
   await page.evaluate(() => localStorage.removeItem("production-wheel.selection"));
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${origin}/#workspace`);
-  await page.getByRole("button", { name: "About Compatibility matrix", exact: true }).waitFor();
+  await page.getByRole("button", { name: "About Plant / SEFI scope", exact: true }).waitFor();
   await page.locator("#workspace-profile").selectOption("profile-a");
   await page.locator("#workspace-dataset").selectOption("dataset-a");
   // A successful POST must be followed by a complete draft render, not an error banner.
@@ -73,35 +79,35 @@ async (page) => {
     || document.querySelector("#draft-revision").textContent === "Draft · revision 1",
   );
   if (await page.locator("#notice").isVisible()) throw new Error(await page.locator("#notice").textContent());
-  if (await page.locator("#matrix-default").textContent() !== "Plant profile default: Avoid allowed")
-    throw new Error("The plant profile default did not survive help mounting.");
+  if (!await page.locator("#inherited-profile").textContent().then((t) => t.includes("Avoid allowed")))
+    throw new Error("The plant profile summary did not survive help mounting.");
   await page.locator("#run-list").getByText("No runs for this snapshot yet.", { exact: true }).waitFor();
-  const savedNode = await page.locator("#matrix-default").elementHandle();
+  const savedNode = await page.locator("#inherited-profile").elementHandle();
 
   // The help dialog still opens and closes after draft rendering.
-  await page.getByRole("button", { name: "About Compatibility matrix", exact: true }).click();
-  await page.locator("dialog[open]").getByText(guide.matrix.text, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "About Plant / SEFI scope", exact: true }).click();
+  await page.locator("dialog[open]").getByText(guide.scope.text, { exact: true }).waitFor();
   await page.locator("dialog[open]").getByRole("button", { name: "Close", exact: true }).click();
 
-  // Scenario overrides and repeated dataset/profile changes reuse the preserved node.
-  await page.locator("#matrix").selectOption("DIAGNOSTIC");
+  // Scenario scope edits and repeated dataset/profile changes reuse the preserved node.
+  await page.locator("#scope").fill('[{"plant":"P1"}]');
   await page.locator("#save-draft").click();
   await page.waitForFunction(() => document.querySelector("#draft-revision").textContent === "Draft · revision 2");
-  if (drafts.get("draft-1").request.config.matrix_mode !== "DIAGNOSTIC")
-    throw new Error("Saving the scenario did not retain its compatibility override.");
+  if (JSON.stringify(drafts.get("draft-1").request.scope) !== '[{"plant":"P1"}]')
+    throw new Error("Saving the scenario did not retain its scope.");
   await page.locator("#workspace-dataset").selectOption("dataset-b");
   await page.waitForFunction(() => document.querySelector("#draft-revision").textContent === "Draft · revision 1");
   await page.locator("#workspace-profile").selectOption("profile-b");
-  await page.waitForFunction(() => document.querySelector("#matrix-default").textContent === "Plant profile default: Strict");
-  if (!await savedNode.evaluate((node) => node === document.querySelector("#matrix-default")))
+  await page.waitForFunction(() => document.querySelector("#inherited-profile").textContent.includes("Strict"));
+  if (!await savedNode.evaluate((node) => node === document.querySelector("#inherited-profile")))
     throw new Error("Help or draft rendering replaced the supporting element.");
 
   // Returning to the workspace exercises GET restoration with help enabled.
   await page.locator("[data-nav=datasets]").click();
   await page.locator("#review-title").waitFor();
   await page.locator("[data-nav=workspace]").click();
-  await page.getByRole("button", { name: "About Compatibility matrix", exact: true }).waitFor();
-  await page.waitForFunction(() => document.querySelector("#matrix-default")?.textContent === "Plant profile default: Strict");
+  await page.getByRole("button", { name: "About Plant / SEFI scope", exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector("#inherited-profile")?.textContent.includes("Strict"));
   if (!calls.some((call) => call.path === "/api/run-drafts/draft-3" && call.method === "GET"))
     throw new Error("The selected draft was not restored from the API.");
   if (await page.locator("#notice").isVisible()) throw new Error(await page.locator("#notice").textContent());

@@ -52,7 +52,7 @@ from production_wheel.sap_settings.policy import (
     resolve_policy, validate_rows)
 
 LOOKUP_VIEWS = ("dc_network", "dc_abc_classes", "dc_pallet_quantities", "production_version_masses",
-                "recipe_characters")
+                "recipe_characters", "dc_sales_scenarios")
 SAMPLES = 8
 
 
@@ -101,9 +101,13 @@ def wheel_members(fini_master: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _flag(value: Any) -> bool:
-    """Read a boolean that may be persisted as text."""
+    """Read a boolean that may be persisted as text ('1'/'0' or 'true'/'false')."""
 
-    return value is True or str(value).lower() == "true"
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    return str(value or "").strip().lower() in {"1", "1.0", "true"}
 
 
 # Generated rows per compared tab: (view, row filter, extra fields set on each row).

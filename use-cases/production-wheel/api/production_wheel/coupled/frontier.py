@@ -26,7 +26,8 @@ may use the time left until the deadline (it usually stops earlier, at
 convergence or after ``DEFAULT_COLUMN_ROUNDS`` rounds), and the integer masters
 always run (seconds). A loop or search cut by the deadline marks the result
 ``time_limited``. ``per_block_total_seconds`` stays the per-SEFI budget of the
-block search; it sets the price-loop budget only when no deadline is given.
+block search; it sets the price-loop budget only when no deadline is given
+(see ``price_loop_seconds`` and ``docs/run-budget.md``).
 """
 
 from __future__ import annotations
@@ -55,11 +56,21 @@ from production_wheel.pareto import (
     block_deadline_summary,
     build_greenfield_block_options,
 )
-from production_wheel.rule_models import SelectionBound
+from production_wheel.rule_models import SelectionBound, UtilizationBalance
 from production_wheel.schemas import RunConfig
 
-from .master import RuleRow, minimum_j_ch, option_objective, solve_master, solve_master_lp
-from .pricing import BlockPricingData, matrix_cap_for, prepare_block, price_blocks
+from .master import (
+    BalanceSpec,
+    RuleRow,
+    minimum_j_ch,
+    option_exceeds,
+    option_objective,
+    solve_master,
+    solve_master_lp,
+    solve_minimum_exceeds,
+    solve_minimum_soft_slack,
+)
+from .pricing import BlockPricingData, matrix_cap_for, prepare_block, prepare_blocks, price_blocks
 
 COUPLED_EXECUTION_MODE = "rule_coupled_block_options"
 COUPLED_SOLVER_METHOD = "highs_rule_coupled_partition_master"
@@ -113,9 +124,85 @@ def price_loop_seconds(coupling_seconds: float | None, per_block_total_seconds: 
 
 
 def rule_rows(config: RunConfig) -> tuple[RuleRow, ...]:
-    """Selection-bound rules as master rows, in ``linear_rows`` order."""
+    """Selection-bound rules as master rows, in ``coupled_measure_specs`` order."""
     return tuple(RuleRow(r.constraint_id, r.lower, r.upper)
                  for r in config.business_rules if isinstance(r, SelectionBound))
+
+
+def balance_specs(config: RunConfig) -> tuple[BalanceSpec, ...]:
+    """Utilization-balance rules referencing bucket columns after ``rule_rows``."""
+    offset = sum(1 for r in config.business_rules if isinstance(r, SelectionBound))
+    specs: list[BalanceSpec] = []
+    for rule in config.business_rules:
+        if not isinstance(rule, UtilizationBalance):
+            continue
+        k = len(rule.buckets)
+        specs.append(
+            BalanceSpec(
+                rule_id=rule.constraint_id,
+                enforcement=rule.enforcement,
+                bucket_row_indexes=tuple(range(offset, offset + k)),
+                capacities=tuple(float(b.capacity) for b in rule.buckets),
+                max_spread=rule.max_spread,
+                max_utilization=rule.max_utilization,
+                elastic_tolerance=float(rule.elastic_tolerance),
+            )
+        )
+        offset += k
+    return tuple(specs)
+
+
+def _row_senses(rows: Sequence[RuleRow], specs: Sequence[BalanceSpec]) -> tuple[str, ...]:
+    """Return polish-preservation sense per column of ``loads``."""
+    senses: list[str] = []
+    for row in rows:
+        if row.lower is None and row.upper is not None:
+            senses.append("upper")
+        elif row.lower is not None and row.upper is None:
+            senses.append("lower")
+        else:
+            senses.append("equal")
+    for spec in specs:
+        for _ in spec.bucket_row_indexes:
+            senses.append("equal")
+    return tuple(senses)
+
+
+def _fast_precheck_from_pools(
+    pools: Sequence[CandidatePool],
+    population: Sequence[CandidateMember],
+    config: RunConfig,
+) -> dict | None:
+    """Run the <1s aggregate LP precheck using PVs visible in the candidate pools."""
+    from pathlib import Path
+    from production_wheel.candidates.models import ProductionVersion
+    from production_wheel.precheck import precheck_rules
+    from production_wheel.scenarios import CanonicalInputs
+
+    seen_pvs: dict[tuple[str, str, str], ProductionVersion] = {}
+    for pool in pools:
+        plant, sefi = pool.block_key
+        for cand in pool.candidates:
+            key = (plant, sefi, cand.pv_id)
+            if key not in seen_pvs:
+                seen_pvs[key] = ProductionVersion(
+                    plant=plant,
+                    sefi=sefi,
+                    pv_id=cand.pv_id,
+                    nominal_lot_litres=cand.nominal_lot_litres,
+                    active=True,
+                    nominal_lot_kg=getattr(cand, "nominal_lot_kg", None),
+                )
+    if not seen_pvs:
+        return None
+    inputs = CanonicalInputs(
+        extracted_directory=Path("."),
+        fini_rows=(),
+        members=tuple(population),
+        production_versions=tuple(seen_pvs.values()),
+        optimized_pv_members=tuple(population),
+    )
+    return precheck_rules(inputs, config)
 
 
 def _option_from_selection(data: BlockPricingData, selection, source: str) -> GreenfieldBlockOption:
@@ -152,10 +239,11 @@ def _restricted(point):
 class _OptionLibrary:
     """Block options with their rule loads, deduplicated by partition."""
 
-    def __init__(self, data: dict, rows: Sequence[RuleRow]):
+    def __init__(self, data: dict, rows: Sequence[RuleRow], load_columns: int | None = None):
         """Start empty for the given prepared blocks and rule rows."""
         self.data = data
         self.rows = rows
+        self.load_columns = len(rows) if load_columns is None else int(load_columns)
         self.options: list[GreenfieldBlockOption] = []
         self.load_rows: list[np.ndarray] = []
         self.indexes: list[tuple[int, ...]] = []
@@ -176,77 +264,128 @@ class _OptionLibrary:
 
     @property
     def loads(self) -> np.ndarray:
-        """Array ``(options, rule rows)``."""
-        return np.array(self.load_rows, dtype=float).reshape(len(self.options), len(self.rows))
+        """Array ``(options, load_columns)``."""
+        return np.array(self.load_rows, dtype=float).reshape(len(self.options), self.load_columns)
 
     def block_indexes(self, block_key) -> list[tuple[int, ...]]:
         """Candidate positions of every option of one block."""
         return [ix for o, ix in zip(self.options, self.indexes) if o.block_key == block_key]
 
 
-def _infeasibility_detail(rows: Sequence[RuleRow], prices) -> str:
+def _infeasibility_detail(rows: Sequence[RuleRow], prices, specs: Sequence[BalanceSpec] = ()) -> str:
     """Summarize which plant rules still carry positive LP slack and by how much."""
-    if prices is None or prices.row_slacks is None or prices.row_loads is None:
-        return ", ".join(r.rule_id for r in rows)
+    if prices is None:
+        return ", ".join([*(r.rule_id for r in rows), *(s.rule_id for s in specs)])
     parts = []
-    for row, slack, load in zip(rows, prices.row_slacks, prices.row_loads):
-        if slack <= 1e-6:
-            continue
-        if row.upper is not None and load > row.upper + 1e-6:
-            parts.append(f"{row.rule_id} (minimum achievable load {load:.2f} exceeds upper bound {row.upper:g})")
-        elif row.lower is not None and load < row.lower - 1e-6:
-            parts.append(f"{row.rule_id} (maximum achievable load {load:.2f} is below lower bound {row.lower:g})")
-        else:
-            parts.append(f"{row.rule_id} (unmet slack {slack:.2f})")
-    return "; ".join(parts) if parts else ", ".join(r.rule_id for r in rows)
+    if prices.row_slacks is not None and prices.row_loads is not None:
+        for row, slack, load in zip(rows, prices.row_slacks, prices.row_loads):
+            if slack <= 1e-6:
+                continue
+            if row.upper is not None and load > row.upper + 1e-6:
+                parts.append(f"{row.rule_id} (minimum achievable load {load:.2f} exceeds upper bound {row.upper:g})")
+            elif row.lower is not None and load < row.lower - 1e-6:
+                parts.append(f"{row.rule_id} (maximum achievable load {load:.2f} is below lower bound {row.lower:g})")
+            else:
+                parts.append(f"{row.rule_id} (unmet slack {slack:.2f})")
+    for rule_id, spread, peak, b_slack in getattr(prices, "balance_slacks", ()):
+        if b_slack > 1e-6:
+            parts.append(
+                f"{rule_id} (best achievable spread {spread * 100:.1f} pp, peak {peak * 100:.1f}%, unmet slack {b_slack * 100:.1f} pp)"
+            )
+    return "; ".join(parts) if parts else ", ".join([*(r.rule_id for r in rows), *(s.rule_id for s in specs)])
+
+
+def _has_integer_master_solution(library, specs, *, deadline, random_seed) -> bool:
+    """Fast integer feasibility probe on the current option library."""
+    rem = deadline - time.monotonic()
+    if rem <= 0.5 or not library.options:
+        return False
+    probe = solve_master(
+        list(library.options),
+        library.loads,
+        library.rows,
+        epsilon_j_ch=None,
+        balance_specs=specs,
+        time_limit_seconds=min(10.0, rem),
+        mip_gap=0.5,
+        random_seed=random_seed,
+    )
+    return bool(probe.selected_options)
 
 
 def _generate_columns(library, kind, config, *, rounds, deadline, stage_seconds, worker_count, progress,
-                      exact_initial_options=True):
-    """Column generation for one master objective.
-
-    Each round prices every block that has a load on a row with a non-zero
-    price. Prices are ``-dual`` (HiGHS: reduced cost = c - A^T y), scaled by
-    ``PRICE_SCALES``. While the LP master still has positive rule slack,
-    soft ``DIAGNOSTIC`` matrix-exception caps are relaxed so hard plant rules
-    take priority.
-
-    Stops early when:
-    - no rule has a non-zero price or no improving option exists with zero slack
-      (``converged``);
-    - no improving option exists while slack remains positive: ``infeasible_lp``
-      when every block was priced to optimality (proving LP infeasibility over
-      the candidate pools), else ``stalled_infeasible``;
-    - ``deadline`` is reached (``time``).
-
-    Returns:
-        ``(rounds run, stop reason, final_prices)``.
-    """
+                      exact_initial_options=True, specs: Sequence[BalanceSpec] = (),
+                      exceeds_cap: float | None = None, block_exceeds_caps: dict | None = None):
+    """Column generation for one master objective with damped dual stabilization and integer gap check."""
     seed = config.solver_limits.random_seed
     last_prices = None
+    prev_weights: np.ndarray | None = None
+    has_hard_rules = bool(library.rows) or any(s.enforcement == "hard" for s in specs)
+    lp_feasible_seen = False
     for round_number in range(1, rounds + 1):
         if time.monotonic() >= deadline:
             return round_number - 1, "time", last_prices
-        prices = solve_master_lp(library.options, library.loads, library.rows, kind, random_seed=seed)
+        prices = solve_master_lp(
+            library.options,
+            library.loads,
+            library.rows,
+            kind,
+            balance_specs=specs,
+            random_seed=seed,
+            exceeds_cap=exceeds_cap,
+        )
         last_prices = prices
         weights = -prices.rule_duals
-        active = np.abs(weights) > 1e-9
-        if not active.any():
-            return round_number - 1, "converged", prices
-        objective = option_objective(library.options, kind)
+        exc_weight = max(0.0, -float(prices.exceeds_dual))
         has_slack = prices.slack > 1e-9
+        if not has_slack:
+            lp_feasible_seen = True
+        active = np.abs(weights) > 1e-9
+        if not active.any() and exc_weight <= 1e-9:
+            if (
+                not has_slack
+                and has_hard_rules
+                and prices.fractional_blocks
+                and not _has_integer_master_solution(library, specs, deadline=deadline, random_seed=seed)
+            ):
+                # LP is feasible with fractional block choices, but no integer combination exists yet.
+                pass
+            else:
+                return round_number - 1, "converged", prices
+        # Damped dual stabilization: when duals oscillate across rounds, add a
+        # midpoint weight vector alongside PRICE_SCALES to dampen bang-bang swings.
+        weight_sets = [weights * scale for scale in PRICE_SCALES]
+        if prev_weights is not None and prev_weights.shape == weights.shape:
+            if float(np.dot(prev_weights, weights)) < 0.0 or (round_number >= 3 and prices.slack > 1e-9):
+                weight_sets.append(0.5 * (weights + prev_weights))
+        prev_weights = weights.copy()
+
+        objective = option_objective(library.options, kind)
+        opt_exc = option_exceeds(library.options) if exc_weight > 1e-9 else None
         requests = []
         for block_key, data in library.data.items():
-            if not np.any(data.loads[active]):
+            affected_by_rules = bool(active.any() and np.any(data.loads[active]))
+            affected_by_exc = bool(exc_weight > 1e-9 and np.any(data.exceeds_filling_roc))
+            is_fractional = block_key in prices.fractional_blocks
+            if not affected_by_rules and not affected_by_exc and not is_fractional:
                 continue
             existing = library.block_indexes(block_key)
-            priced = [objective[i] + weights @ library.load_rows[i]
-                      for i, o in enumerate(library.options) if o.block_key == block_key]
+            priced = [
+                objective[i]
+                + (exc_weight * opt_exc[i] if opt_exc is not None else 0.0)
+                + weights @ library.load_rows[i]
+                for i, o in enumerate(library.options)
+                if o.block_key == block_key
+            ]
             start = existing[int(np.argmin(priced))] if existing else ()
             # Hard plant rules always outrank soft DIAGNOSTIC compatibility preferences.
-            cap = None if has_slack else matrix_cap_for(data, existing, config)
-            requests.append((block_key, kind, [weights * scale for scale in PRICE_SCALES],
-                             cap, start))
+            cap = None if (has_slack or kind in ("exceeds", "feasibility")) else matrix_cap_for(data, existing, config)
+            blk_exc_cap = (
+                None
+                if (has_slack or kind in ("exceeds", "feasibility") or block_exceeds_caps is None)
+                else block_exceeds_caps.get(block_key)
+            )
+            requests.append((block_key, kind, weight_sets, cap, start, blk_exc_cap, exc_weight))
         done = 0
 
         def completed():
@@ -256,8 +395,8 @@ def _generate_columns(library, kind, config, *, rounds, deadline, stage_seconds,
             if progress:
                 progress(f"pricing_{kind}_round_{round_number}", done, len(requests))
 
-        remaining = max(deadline - time.monotonic(), 1.0)
-        results = price_blocks(library.data, requests, time_limit_seconds=min(stage_seconds, remaining),
+        rem = max(deadline - time.monotonic(), 1.0)
+        results = price_blocks(library.data, requests, time_limit_seconds=min(stage_seconds, rem),
                                config=config, worker_count=worker_count, on_complete=completed)
         improving = False
         added = False
@@ -271,16 +410,63 @@ def _generate_columns(library, kind, config, *, rounds, deadline, stage_seconds,
                 if not library.add(option):
                     continue
                 added = True
-                base = option.coverage_numerator if kind == "coverage" else option.j_ch
-                reduced = base + weights @ library.load_rows[-1] - prices.block_duals[block_key]
+                if kind == "feasibility":
+                    base = 0.0
+                elif kind == "exceeds":
+                    base = sum(float(item.coefficients.exceeds_filling_roc_cap) for item in option.selected)
+                elif kind == "coverage":
+                    base = option.coverage_numerator
+                else:
+                    base = option.j_ch
+                exc_contrib = (
+                    exc_weight * sum(float(item.coefficients.exceeds_filling_roc_cap) for item in option.selected)
+                    if kind not in ("exceeds", "feasibility") and exc_weight > 1e-9
+                    else 0.0
+                )
+                reduced = base + exc_contrib + weights @ library.load_rows[-1] - prices.block_duals[block_key]
                 if reduced < -1e-6 * max(1.0, abs(prices.block_duals[block_key])):
                     improving = True
         if not improving:
             if not has_slack:
+                if (
+                    has_hard_rules
+                    and prices.fractional_blocks
+                    and round_number < rounds
+                    and time.monotonic() < deadline
+                    and not _has_integer_master_solution(library, specs, deadline=deadline, random_seed=seed)
+                ):
+                    # Probe fractional blocks with stronger/perturbed dual scales to close the LP-integer gap.
+                    scale_bump = 2.0 ** min(round_number, 4)
+                    perturbed = [
+                        weights * scale_bump,
+                        weights * (-scale_bump),
+                        weights + np.where(np.abs(weights) > 1e-9, np.sign(weights) * scale_bump, scale_bump),
+                    ]
+                    frac_reqs = [
+                        (bk, kind, perturbed, None, (), None, exc_weight)
+                        for bk in prices.fractional_blocks
+                        if bk in library.data
+                    ]
+                    if frac_reqs:
+                        rem_frac = max(deadline - time.monotonic(), 1.0)
+                        frac_res = price_blocks(
+                            library.data, frac_reqs, time_limit_seconds=min(stage_seconds, rem_frac),
+                            config=config, worker_count=worker_count,
+                        )
+                        extra_added = False
+                        for bk, selections in sorted(frac_res.items()):
+                            data = library.data[bk]
+                            for selection in selections:
+                                if library.add(_option_from_selection(data, selection, f"intgap_{kind}_{round_number:02d}")):
+                                    extra_added = True
+                        if extra_added:
+                            continue
+                    return round_number, "lp_feasible_no_integer", prices
+                # Hard rules are satisfied (even if soft balance carries its minimum possible slack).
                 return round_number, "converged", prices
             if not added or all_optimal:
                 return round_number, ("infeasible_lp" if all_optimal else "stalled_infeasible"), prices
-    return rounds, "round_limit", last_prices
+    return rounds, ("lp_feasible_no_integer" if lp_feasible_seen and has_hard_rules else "round_limit"), last_prices
 
 
 def build_coupled_frontier(
@@ -332,6 +518,58 @@ def build_coupled_frontier(
     started = time.monotonic()
     population = tuple(members)
     rows = rule_rows(config)
+    specs = balance_specs(config)
+    total_load_cols = len(rows) + sum(len(spec.bucket_row_indexes) for spec in specs)
+
+    # Fast-fail (<1s) aggregate LP pre-check before starting block search or pricing models.
+    precheck = _fast_precheck_from_pools(pools, population, config)
+    if precheck and precheck.get("blocking"):
+        total = sum(len(p.candidates) for p in pools)
+        detail_parts = []
+        for diag in precheck.get("rule_diagnostics", []):
+            if diag.get("status") != "infeasible":
+                continue
+            cid = diag["constraint_id"]
+            if diag.get("kind") == "selection_bound":
+                achieved = diag.get("achieved_lp_load", 0.0)
+                if diag.get("upper") is not None and achieved > diag["upper"] + 1e-6:
+                    detail_parts.append(
+                        f"{cid} (minimum achievable load {achieved:.2f} exceeds upper bound {diag['upper']:g})"
+                    )
+                elif diag.get("lower") is not None and achieved < diag["lower"] - 1e-6:
+                    detail_parts.append(
+                        f"{cid} (maximum achievable load {achieved:.2f} is below lower bound {diag['lower']:g})"
+                    )
+                else:
+                    detail_parts.append(f"{cid} (unmet slack {diag.get('slack', 0.0):.2f})")
+            else:
+                detail_parts.append(
+                    f"{cid} (spread {diag.get('achieved_spread_pct', 0.0):.1f} pp, "
+                    f"peak {diag.get('achieved_peak_pct', 0.0):.1f}%)"
+                )
+        detail = "; ".join(detail_parts) or "; ".join(precheck.get("errors", []))
+        if precheck.get("summary"):
+            detail = f"{detail}. {precheck['summary']}"
+        target = min(minimum_point_count, point_count)
+        failure = GreenfieldBlockFailure(
+            ("*", "*"),
+            total,
+            "infeasible_plant_rules",
+            f"Plant rules cannot be satisfied with the available production versions (fast pre-check): {detail}",
+        )
+        return GreenfieldFrontierResult(
+            config=config, pools=tuple(pools), members=population, block_options=(),
+            points=(), coverage_anchor_hash="", operations_anchor_hash="",
+            elapsed_seconds=time.monotonic() - started, per_block_stage_seconds=per_block_stage_seconds,
+            per_block_total_seconds=per_block_total_seconds, block_solve_audits=(),
+            block_session_audits=(), block_failures=(failure,),
+            block_execution_mode=COUPLED_EXECUTION_MODE, block_worker_count=block_worker_count,
+            large_block_candidate_threshold=large_block_candidate_threshold,
+            global_epsilon_exponent=global_epsilon_exponent, global_solve_audits=(),
+            minimum_point_count=target, frontier_shortfall=True,
+            time_limited=False, time_limit_detail="",
+        )
+
     block_deadline = (None if deadline is None else
                       deadline - max(PRICING_RESERVE_MIN_SECONDS, PRICING_RESERVE_SHARE * remaining(deadline)))
     block_result = build_greenfield_block_options(
@@ -361,14 +599,10 @@ def build_coupled_frontier(
     if block_result.failures:
         return result((), flat_options)
 
-    # Pricing data of every block, prepared once in this process (forked to workers).
+    # Pricing data of every block, prepared once (vectorized + parallel forked workers).
     by_block = {pool.block_key: tuple(m for m in population if m.block_key == pool.block_key) for pool in pools}
-    data = {}
-    for number, pool in enumerate(sorted(pools, key=lambda p: p.block_key), start=1):
-        data[pool.block_key] = prepare_block(pool, by_block[pool.block_key], config)
-        if progress:
-            progress("pricing_models", number, len(pools))
-    library = _OptionLibrary(data, rows)
+    data = prepare_blocks(pools, by_block, config, worker_count=block_worker_count, progress=progress)
+    library = _OptionLibrary(data, rows, load_columns=total_load_cols)
     for option in flat_options:
         library.add(option)
 
@@ -385,58 +619,161 @@ def build_coupled_frontier(
     loop_deadline = time.monotonic() + min(budget, before_deadline)
     infeasible_lp = False
     last_infeasible_prices = None
-    for kind in ("coverage", "j_ch"):
+    limits = config.solver_limits
+    master_settings = dict(time_limit_seconds=clamp_seconds(limits.time_limit_seconds, deadline,
+                                                            MASTER_FLOOR_SECONDS),
+                           mip_gap=limits.mip_gap, random_seed=limits.random_seed)
+    # Phase-I pure feasibility column generation: when initial block options violate any hard
+    # plant rule, drive hard slack to 0 with base_cost = 0 so large coverage_numerator scales
+    # cannot overwhelm slack_penalty and stall column generation on feasible instances.
+    has_hard_rules = bool(rows) or any(s.enforcement == "hard" for s in specs)
+    lp_gap_only = False
+    if has_hard_rules:
+        init_prices = solve_master_lp(
+            library.options,
+            library.loads,
+            library.rows,
+            "feasibility",
+            balance_specs=specs,
+            random_seed=limits.random_seed,
+        )
+        if init_prices.slack > 1e-9:
+            _, reason, final_prices = _generate_columns(
+                library, "feasibility", config, rounds=column_rounds, deadline=loop_deadline,
+                stage_seconds=stage_seconds, worker_count=block_worker_count,
+                progress=progress, exact_initial_options=not time_limited, specs=specs)
+            if reason == "time" and deadline_bound:
+                time_limited = True
+                time_limit_details.append("The Phase-I feasibility price loop stopped at the time limit.")
+            elif reason == "lp_feasible_no_integer":
+                lp_gap_only = True
+                last_infeasible_prices = final_prices
+            elif reason in ("infeasible_lp", "stalled_infeasible"):
+                last_infeasible_prices = final_prices
+                if reason == "infeasible_lp":
+                    infeasible_lp = True
+
+    enforce_exceeds = (
+        not infeasible_lp
+        and config.cycle_stock_policy.enforce_group_filling_roc
+        and any(np.any(d.exceeds_filling_roc) for d in data.values())
+    )
+    pass0_exceeds_cap: float | None = None
+    block_exceeds_caps: dict | None = None
+    if enforce_exceeds:
         _, reason, final_prices = _generate_columns(
-            library, kind, config, rounds=column_rounds, deadline=loop_deadline,
+            library, "exceeds", config, rounds=column_rounds, deadline=loop_deadline,
             stage_seconds=stage_seconds, worker_count=block_worker_count,
-            progress=progress, exact_initial_options=not time_limited)
+            progress=progress, exact_initial_options=not time_limited, specs=specs)
         if reason == "time" and deadline_bound:
             time_limited = True
-            time_limit_details.append(f"The plant-rule price loop for {kind.replace('_', ' ')} "
+            time_limit_details.append("The plant-rule price loop for filling-RoC cap "
                                       "stopped at the time limit.")
         elif reason in ("infeasible_lp", "stalled_infeasible"):
             last_infeasible_prices = final_prices
             if reason == "infeasible_lp":
                 infeasible_lp = True
-                break
+        if not infeasible_lp:
+            pass0_exceeds_cap = solve_minimum_exceeds(
+                list(library.options), library.loads, rows, specs, **master_settings
+            )
+            if pass0_exceeds_cap is not None:
+                # When global min exceeds equals the sum of per-block minimums, every block
+                # must stay at its own minimum; cap pricing per block so coverage/J_CH rounds
+                # stay strictly inside the Tier-0 manifold.
+                per_block_min: dict = {}
+                for opt in library.options:
+                    val = sum(float(item.coefficients.exceeds_filling_roc_cap) for item in opt.selected)
+                    prev = per_block_min.get(opt.block_key)
+                    if prev is None or val < prev:
+                        per_block_min[opt.block_key] = val
+                if abs(pass0_exceeds_cap - sum(per_block_min.values())) <= 1e-6:
+                    block_exceeds_caps = per_block_min
 
-    limits = config.solver_limits
-    master_settings = dict(time_limit_seconds=clamp_seconds(limits.time_limit_seconds, deadline,
-                                                            MASTER_FLOOR_SECONDS),
-                           mip_gap=limits.mip_gap, random_seed=limits.random_seed)
+    if not infeasible_lp:
+        for kind in ("coverage", "j_ch"):
+            _, reason, final_prices = _generate_columns(
+                library, kind, config, rounds=column_rounds, deadline=loop_deadline,
+                stage_seconds=stage_seconds, worker_count=block_worker_count,
+                progress=progress, exact_initial_options=not time_limited, specs=specs,
+                exceeds_cap=pass0_exceeds_cap, block_exceeds_caps=block_exceeds_caps)
+            if reason == "time" and deadline_bound:
+                time_limited = True
+                time_limit_details.append(f"The plant-rule price loop for {kind.replace('_', ' ')} "
+                                          "stopped at the time limit.")
+            elif reason == "lp_feasible_no_integer":
+                lp_gap_only = True
+                last_infeasible_prices = final_prices
+            elif reason in ("infeasible_lp", "stalled_infeasible"):
+                last_infeasible_prices = final_prices
+                if reason == "infeasible_lp":
+                    infeasible_lp = True
+                    break
+
     options, loads = list(library.options), library.loads
-    coverage_master = solve_master(options, loads, rows, epsilon_j_ch=None, **master_settings)
-    low = minimum_j_ch(options, loads, rows, **master_settings) if coverage_master.selected_options else None
+    # Lexicographic Tier 0a for filling-RoC cap: lock global minimum exceeding groups under hard rules.
+    exceeds_cap: float | None = None
+    if enforce_exceeds:
+        exceeds_cap = solve_minimum_exceeds(options, loads, rows, specs, **master_settings)
+    # Lexicographic Tier 0b for soft UtilizationBalance rules: find minimum achievable
+    # balance slack s*, lock total soft slack <= s* (+ elastic_tolerance if s* > 0).
+    soft_specs = [spec for spec in specs if spec.enforcement == "soft"]
+    soft_slack_cap: float | None = None
+    if soft_specs:
+        min_slack = solve_minimum_soft_slack(
+            options, loads, rows, specs, exceeds_cap=exceeds_cap, **master_settings
+        )
+        if min_slack is not None:
+            if min_slack <= 1e-6:
+                soft_slack_cap = 1e-6
+            else:
+                headroom = max(spec.elastic_tolerance for spec in soft_specs)
+                soft_slack_cap = min_slack + headroom
+    master_kwargs = {
+        **master_settings,
+        "balance_specs": specs,
+        "soft_slack_cap": soft_slack_cap,
+        "exceeds_cap": exceeds_cap,
+    }
+    coverage_master = solve_master(options, loads, rows, epsilon_j_ch=None, **master_kwargs)
+    low = minimum_j_ch(options, loads, rows, **master_kwargs) if coverage_master.selected_options else None
     if not coverage_master.selected_options or low is None:
+        all_rule_ids = [*(r.rule_id for r in rows), *(s.rule_id for s in specs)]
         if time_limited:
             # The rules may well be satisfiable: the search was cut before the
             # price loop produced options that meet them.
             raise TimeLimitReached(
                 "The run time limit was reached before a combination meeting the plant rules "
-                f"({', '.join(r.rule_id for r in rows)}) was found. {' '.join(time_limit_details)} "
+                f"({', '.join(all_rule_ids)}) was found. {' '.join(time_limit_details)} "
                 "Increase wall_time_seconds.")
         total = sum(len(p.candidates) for p in pools)
         if infeasible_lp:
-            detail = _infeasibility_detail(rows, last_infeasible_prices)
+            detail = _infeasibility_detail(rows, last_infeasible_prices, specs)
             failure = GreenfieldBlockFailure(
                 ("*", "*"), total, "infeasible_plant_rules",
                 f"Plant rules cannot be satisfied with the available production versions and grouping rules: {detail}.")
             return result((), options, failures=(failure,))
-        if total < large_block_candidate_threshold:
+        if total < large_block_candidate_threshold and not specs:
             from production_wheel.joint_frontier import build_joint_frontier
             return build_joint_frontier(pools, population, config, point_count=point_count,
                 total_seconds=per_block_total_seconds, stage_seconds=per_block_stage_seconds,
                 exponent=global_epsilon_exponent, progress=progress, minimum_point_count=minimum_point_count,
                 deadline=deadline)
-        detail = _infeasibility_detail(rows, last_infeasible_prices)
+        detail = _infeasibility_detail(rows, last_infeasible_prices, specs)
+        gap_note = (
+            " The LP relaxation was feasible, but no integer combination satisfied all hard rules simultaneously; "
+            "try increasing wall_time_seconds or switching balance rules to soft enforcement."
+            if lp_gap_only
+            else ""
+        )
         failure = GreenfieldBlockFailure(("*", "*"), total, "no_rule_feasible_combination",
             f"No combination of {len(options)} block options satisfies the plant rules "
-            f"({detail}) after column generation.")
+            f"({detail}) after column generation.{gap_note}")
         return result((), options, failures=(failure,))
 
     high = max(low, float(coverage_master.j_ch))
     raw_points, audits = [], []
-    operations_master = solve_master(options, loads, rows, epsilon_j_ch=low, **master_settings)
+    operations_master = solve_master(options, loads, rows, epsilon_j_ch=low, **master_kwargs)
 
     def axes(master):
         """Coverage numerator and J_CH of a master selection."""
@@ -452,7 +789,7 @@ def build_coupled_frontier(
 
     def solve_at(index, epsilon, position, kind="schedule"):
         """Solve the coupled master at one epsilon and record the point and its audit."""
-        master = solve_master(options, loads, rows, epsilon_j_ch=epsilon, **master_settings)
+        master = solve_master(options, loads, rows, epsilon_j_ch=epsilon, **master_kwargs)
         if not master.selected_options:
             return
         point = replace(_restricted(_greenfield_point(index, epsilon, master, pools)),
@@ -469,11 +806,20 @@ def build_coupled_frontier(
         if progress:
             progress("pareto", index, max(len(budgets), index))
 
+    from production_wheel.homogeneity import polish_frontier_points
+    senses = _row_senses(rows, specs)
+
     if high - low <= 1e-7 * max(1.0, abs(high)):
         # Both anchors coincide: one tradeoff, no epsilon interval to sample.
         point = replace(_restricted(_greenfield_point(1, None, coverage_master, pools)),
                         coverage_anchor_match=True, operations_anchor_match=True)
-        return result((point,), options, point.portfolio_hash, point.portfolio_hash)
+        polished, extra_opts = polish_frontier_points(
+            (point,), pools, population, config, block_pricing_data=data, row_senses=senses
+        )
+        seen_opt_keys = {(o.block_key, o.partition_hash) for o in options}
+        all_options = list(options) + [o for o in extra_opts if (o.block_key, o.partition_hash) not in seen_opt_keys]
+        p0 = polished[0]
+        return result(polished, all_options, str(p0.portfolio_hash or ""), str(p0.portfolio_hash or ""))
     budgets = _low_epsilon_budgets(low, high, point_count, global_epsilon_exponent)
     for index, epsilon in enumerate(budgets, start=1):
         solve_at(index, epsilon, (index - 1) / max(1, len(budgets) - 1))
@@ -491,14 +837,34 @@ def build_coupled_frontier(
         points = _nondominated_points(raw_points)
         if len(points) <= before:
             cleared.append(position)
-    retained = {p.portfolio_hash for p in points}
+    pre_polish = points
+    points, extra_opts = polish_frontier_points(
+        pre_polish, pools, population, config, block_pricing_data=data, row_senses=senses
+    )
+    hash_remap = {
+        str(old.portfolio_hash): new
+        for old, new in zip(pre_polish, points)
+        if old.portfolio_hash and new.portfolio_hash
+    }
+    seen_opt_keys = {(o.block_key, o.partition_hash) for o in options}
+    all_options = list(options) + [o for o in extra_opts if (o.block_key, o.partition_hash) not in seen_opt_keys]
+    retained = {p.portfolio_hash for p in pre_polish}
     marked, seen = [], set()
     for audit in audits:
         keep = audit.portfolio_hash in retained and audit.portfolio_hash not in seen
         if keep:
             seen.add(audit.portfolio_hash)
+            mapped = hash_remap.get(audit.portfolio_hash)
+            if mapped is not None and mapped.portfolio_hash != audit.portfolio_hash:
+                audit = replace(
+                    audit,
+                    portfolio_hash=str(mapped.portfolio_hash),
+                    actual_j_ch=float(mapped.j_ch),
+                    demand_weighted_mean_coverage_days=float(mapped.demand_weighted_mean_coverage_days),
+                )
         marked.append(replace(audit, retained_nondominated=keep))
-    coverage_hash = _portfolio_hash(coverage_master.selected_options)
+    coverage_point = min(points, key=lambda p: (p.demand_weighted_mean_coverage_days, p.j_ch), default=None)
+    coverage_hash = str(coverage_point.portfolio_hash) if coverage_point and coverage_point.portfolio_hash else _portfolio_hash(coverage_master.selected_options)
     operations = min(points, key=lambda p: (p.j_ch, p.demand_weighted_mean_coverage_days), default=None)
-    operations_hash = operations.portfolio_hash if operations else ""
-    return result(points, options, coverage_hash, operations_hash, marked)
+    operations_hash = str(operations.portfolio_hash) if operations and operations.portfolio_hash else ""
+    return result(points, all_options, coverage_hash, operations_hash, marked)

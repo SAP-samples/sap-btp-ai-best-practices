@@ -125,10 +125,16 @@ class DatasetService:
 
     def list_datasets(self, filters=None, include_removed=False):
         """Discover datasets by status/plant/name and inclusive ISO creation bounds."""
+        filter_records([], filters, "datasets")
+        sql_filters = {
+            k: v
+            for k, v in (filters or {}).items()
+            if k == "status" and isinstance(v, str)
+        }
         return filter_records(
             [
                 row
-                for row in self.repo.list("datasets")
+                for row in self.repo.list("datasets", sql_filters or None)
                 if include_removed or not row.get("removed_at")
             ],
             filters,

@@ -28,7 +28,7 @@ from typing import Callable, Mapping, Sequence
 import highspy
 import numpy as np
 
-from production_wheel.business_rules import linear_rows
+from production_wheel.business_rules import block_rule_loads, build_sefi_stats
 from production_wheel.candidates import Candidate, CandidateMember, CandidatePool
 from production_wheel.candidates.models import BlockKey
 from production_wheel.optimization.solver import (
@@ -74,6 +74,7 @@ class BlockPricingData:
     j_ch: np.ndarray
     matrix_exceptions: np.ndarray
     loads: np.ndarray
+    exceeds_filling_roc: np.ndarray
 
     @property
     def block_key(self) -> BlockKey:
@@ -117,15 +118,16 @@ def prepare_block(pool: CandidatePool, members: Sequence[CandidateMember],
         ``BlockPricingData`` whose rule rows follow ``linear_rows`` order.
     """
     ordered = tuple(sorted(members, key=_member_key))
-    candidates, coefficients = strategy_candidates(_eligible_candidates((pool,), config), ordered, config)
+    sefi_stats = build_sefi_stats(ordered, config, pools=(pool,))
+    candidates, coefficients = strategy_candidates(
+        _eligible_candidates((pool,), config), ordered, config, pools=(pool,), sefi_stats=sefi_stats
+    )
     position = {_member_key(member): row for row, member in enumerate(ordered)}
     starts, rows = [0], []
     for candidate in candidates:
         rows.extend(sorted(position[key] for key in _candidate_member_keys(candidate)))
         starts.append(len(rows))
-    rule_rows = linear_rows(candidates, ordered, config)
-    loads = np.array([[row["coefficients"].get(c.candidate_hash, 0.0) for c in candidates]
-                      for row in rule_rows], dtype=float).reshape(len(rule_rows), len(candidates))
+    loads = block_rule_loads(candidates, coefficients, ordered, config, sefi_stats=sefi_stats)
     return BlockPricingData(
         pool=pool,
         candidates=candidates,
@@ -138,6 +140,7 @@ def prepare_block(pool: CandidatePool, members: Sequence[CandidateMember],
         j_ch=np.array([c.j_ch for c in coefficients], dtype=float),
         matrix_exceptions=np.array([c.matrix_exceptions for c in coefficients], dtype=float),
         loads=loads,
+        exceeds_filling_roc=np.array([float(c.exceeds_filling_roc_cap) for c in coefficients], dtype=float),
     )
 
 
@@ -159,12 +162,14 @@ def price_block(
     mip_gap: float,
     random_seed: int,
     start: Sequence[int] = (),
+    exceeds_cap: float | None = None,
+    exceeds_weight: float = 0.0,
 ) -> list[PricedSelection]:
     """Solve the block's exact cover once per weight set and return the partitions.
 
     Args:
         data: Prepared block data.
-        base: ``"coverage"`` or ``"j_ch"``: the objective the master minimizes.
+        base: ``"coverage"``, ``"j_ch"``, or ``"exceeds"``: the objective the master minimizes.
         weight_sets: One weight per rule row for each solve (the negated LP
             duals and scaled variants).
         matrix_cap: Upper bound on matrix exception pairs (keeps the
@@ -173,12 +178,23 @@ def price_block(
         mip_gap: Relative MIP gap.
         random_seed: HiGHS seed (deterministic runs).
         start: A valid partition used as MIP start for every solve.
+        exceeds_cap: Optional upper bound on groups exceeding max filling RoC.
+        exceeds_weight: Non-negative LP dual weight on exceeding-group count.
 
     Returns:
         One ``PricedSelection`` per weight set that produced an exact cover.
     """
     n = len(data.candidates)
-    base_cost = data.coverage if base == "coverage" else data.j_ch
+    if base == "feasibility":
+        base_cost = np.zeros(n, dtype=float)
+    elif base == "exceeds":
+        base_cost = data.exceeds_filling_roc
+    elif base == "coverage":
+        base_cost = data.coverage
+    else:
+        base_cost = data.j_ch
+    if base not in ("exceeds", "feasibility") and exceeds_weight > 0.0 and np.any(data.exceeds_filling_roc):
+        base_cost = base_cost + float(exceeds_weight) * data.exceeds_filling_roc
     highs = highspy.Highs()
     highs.setOptionValue("output_flag", False)
     highs.setOptionValue("threads", 1)
@@ -199,6 +215,10 @@ def price_block(
     lp.a_matrix_.value_ = np.ones(len(data.row_index))
     lp.integrality_ = [highspy.HighsVarType.kInteger] * n
     highs.passModel(lp)
+    if exceeds_cap is not None and np.any(data.exceeds_filling_roc):
+        nonzero_exc = np.flatnonzero(data.exceeds_filling_roc)
+        highs.addRow(-highspy.kHighsInf, float(exceeds_cap) + _CAP_TOLERANCE, len(nonzero_exc),
+                     nonzero_exc.astype(np.int32), data.exceeds_filling_roc[nonzero_exc])
     if matrix_cap is not None and np.any(data.matrix_exceptions):
         nonzero = np.flatnonzero(data.matrix_exceptions)
         highs.addRow(-highspy.kHighsInf, float(matrix_cap) + _CAP_TOLERANCE, len(nonzero),
@@ -230,19 +250,106 @@ def price_block(
     return results
 
 
-# Fork-shared registry: set by ``price_blocks`` before the pool starts.
+# Fork-shared registries for parallel block preparation and pricing.
 _DATA: Mapping[BlockKey, BlockPricingData] = {}
+_PREP_POOLS: Mapping[BlockKey, CandidatePool] = {}
+_PREP_MEMBERS: Mapping[BlockKey, tuple[CandidateMember, ...]] = {}
+_PREP_CONFIG: RunConfig | None = None
+_SMALL_BLOCK_CANDIDATE_THRESHOLD = 1_000
 
 
-def _price_registered(block_key, base, weight_sets, matrix_cap, time_limit, mip_gap, seed, start):
-    """Worker entry point: price one fork-inherited block."""
-    return price_block(_DATA[block_key], base, weight_sets, matrix_cap=matrix_cap,
-                       time_limit_seconds=time_limit, mip_gap=mip_gap, random_seed=seed, start=start)
+def _prepare_registered_chunk(block_keys: Sequence[BlockKey]) -> list[tuple[BlockKey, BlockPricingData]]:
+    """Worker entry point: prepare a chunk of fork-inherited blocks."""
+    assert _PREP_CONFIG is not None
+    return [
+        (key, prepare_block(_PREP_POOLS[key], _PREP_MEMBERS[key], _PREP_CONFIG))
+        for key in block_keys
+    ]
+
+
+def prepare_blocks(
+    pools: Sequence[CandidatePool],
+    by_block: Mapping[BlockKey, tuple[CandidateMember, ...]],
+    config: RunConfig,
+    *,
+    worker_count: int = 1,
+    progress: Callable[[str, int, int], None] | None = None,
+) -> dict[BlockKey, BlockPricingData]:
+    """Prepare ``BlockPricingData`` for all blocks, in parallel forked workers when possible."""
+    ordered_pools = sorted(pools, key=lambda p: p.block_key)
+    total = len(ordered_pools)
+    if worker_count <= 1 or total <= 1 or "fork" not in multiprocessing.get_all_start_methods():
+        data: dict[BlockKey, BlockPricingData] = {}
+        for number, pool in enumerate(ordered_pools, start=1):
+            data[pool.block_key] = prepare_block(pool, by_block[pool.block_key], config)
+            if progress:
+                progress("pricing_models", number, total)
+        return data
+
+    global _PREP_POOLS, _PREP_MEMBERS, _PREP_CONFIG
+    _PREP_POOLS = {pool.block_key: pool for pool in ordered_pools}
+    _PREP_MEMBERS = by_block
+    _PREP_CONFIG = config
+    # Sort heaviest blocks first and group small blocks into small chunks so
+    # 700+ tiny blocks don't pay per-block IPC overhead while heavy blocks overlap.
+    heavy = [p.block_key for p in sorted(ordered_pools, key=lambda p: -len(p.candidates))
+             if len(p.candidates) > _SMALL_BLOCK_CANDIDATE_THRESHOLD]
+    small = [p.block_key for p in ordered_pools if len(p.candidates) <= _SMALL_BLOCK_CANDIDATE_THRESHOLD]
+    chunks: list[list[BlockKey]] = [[key] for key in heavy]
+    chunk_size = max(1, min(25, len(small) // max(1, worker_count * 4)))
+    for i in range(0, len(small), chunk_size):
+        chunks.append(small[i : i + chunk_size])
+
+    data = {}
+    done = 0
+    try:
+        with ProcessPoolExecutor(
+            max_workers=min(worker_count, len(chunks)),
+            mp_context=multiprocessing.get_context("fork"),
+        ) as executor:
+            futures = [executor.submit(_prepare_registered_chunk, chunk) for chunk in chunks]
+            for future in as_completed(futures):
+                for key, item in future.result():
+                    data[key] = item
+                    done += 1
+                    if progress:
+                        progress("pricing_models", done, total)
+    finally:
+        _PREP_POOLS = {}
+        _PREP_MEMBERS = {}
+        _PREP_CONFIG = None
+    return data
+
+
+def _price_registered_chunk(chunk, time_limit, mip_gap, seed):
+    """Worker entry point: price a chunk of fork-inherited blocks."""
+    out = []
+    for item in chunk:
+        block_key, base, weight_sets, matrix_cap, start = item[:5]
+        exceeds_cap = item[5] if len(item) > 5 else None
+        exceeds_weight = item[6] if len(item) > 6 else 0.0
+        try:
+            selections = price_block(
+                _DATA[block_key],
+                base,
+                weight_sets,
+                matrix_cap=matrix_cap,
+                time_limit_seconds=time_limit,
+                mip_gap=mip_gap,
+                random_seed=seed,
+                start=start,
+                exceeds_cap=exceeds_cap,
+                exceeds_weight=exceeds_weight,
+            )
+            out.append((block_key, selections))
+        except Exception:  # One block failing keeps the others' columns.
+            out.append((block_key, None))
+    return out
 
 
 def price_blocks(
     data: Mapping[BlockKey, BlockPricingData],
-    requests: Sequence[tuple[BlockKey, str, Sequence[Sequence[float]], float | None, Sequence[int]]],
+    requests: Sequence[tuple],
     *,
     time_limit_seconds: float,
     config: RunConfig,
@@ -253,7 +360,7 @@ def price_blocks(
 
     Args:
         data: Prepared data of every block.
-        requests: ``(block_key, base, weight_sets, matrix_cap, start)`` per block.
+        requests: ``(block_key, base, weight_sets, matrix_cap, start[, exceeds_cap, exceeds_weight])`` per block.
         time_limit_seconds: HiGHS limit of each solve.
         config: Run configuration (MIP gap and seed).
         worker_count: Maximum parallel processes (1 = in this process).
@@ -266,11 +373,15 @@ def price_blocks(
     limits = config.solver_limits
     results: dict[BlockKey, list[PricedSelection]] = {}
     if worker_count <= 1 or len(requests) <= 1 or "fork" not in multiprocessing.get_all_start_methods():
-        for key, base, weights, cap, start in requests:
+        for item in requests:
+            key, base, weights, cap, start = item[:5]
+            exc_cap = item[5] if len(item) > 5 else None
+            exc_weight = item[6] if len(item) > 6 else 0.0
             try:
                 results[key] = price_block(data[key], base, weights, matrix_cap=cap,
                                            time_limit_seconds=time_limit_seconds, mip_gap=limits.mip_gap,
-                                           random_seed=limits.random_seed, start=start)
+                                           random_seed=limits.random_seed, start=start,
+                                           exceeds_cap=exc_cap, exceeds_weight=exc_weight)
             except Exception:  # One block failing keeps the others' columns.
                 pass
             if on_complete:
@@ -278,19 +389,52 @@ def price_blocks(
         return results
     global _DATA
     _DATA = data
+    # Schedule heavy blocks individually (largest first) and batch small blocks.
+    def _norm_req(item):
+        key, base, weights, cap, start = item[:5]
+        exc_cap = item[5] if len(item) > 5 else None
+        exc_weight = item[6] if len(item) > 6 else 0.0
+        return (key, base, weights, cap, tuple(start), exc_cap, exc_weight)
+
+    heavy_reqs = [
+        _norm_req(item)
+        for item in sorted(
+            requests, key=lambda r: -len(data[r[0]].candidates)
+        )
+        if len(data[item[0]].candidates) > _SMALL_BLOCK_CANDIDATE_THRESHOLD
+    ]
+    small_reqs = [
+        _norm_req(item)
+        for item in requests
+        if len(data[item[0]].candidates) <= _SMALL_BLOCK_CANDIDATE_THRESHOLD
+    ]
+    chunks: list[list] = [[req] for req in heavy_reqs]
+    chunk_size = max(1, min(25, len(small_reqs) // max(1, worker_count * 4)))
+    for i in range(0, len(small_reqs), chunk_size):
+        chunks.append(small_reqs[i : i + chunk_size])
     try:
-        with ProcessPoolExecutor(max_workers=min(worker_count, len(requests)),
+        with ProcessPoolExecutor(max_workers=min(worker_count, len(chunks)),
                                  mp_context=multiprocessing.get_context("fork")) as executor:
-            futures = {executor.submit(_price_registered, key, base, weights, cap, time_limit_seconds,
-                                       limits.mip_gap, limits.random_seed, tuple(start)): key
-                       for key, base, weights, cap, start in requests}
+            futures = [
+                executor.submit(
+                    _price_registered_chunk,
+                    chunk,
+                    time_limit_seconds,
+                    limits.mip_gap,
+                    limits.random_seed,
+                )
+                for chunk in chunks
+            ]
             for future in as_completed(futures):
                 try:
-                    results[futures[future]] = future.result()
-                except Exception:  # One block failing keeps the others' columns.
-                    pass
-                if on_complete:
-                    on_complete()
+                    chunk_results = future.result()
+                except Exception:
+                    chunk_results = []
+                for key, selections in chunk_results:
+                    if selections is not None:
+                        results[key] = selections
+                    if on_complete:
+                        on_complete()
     finally:
         _DATA = {}
     return results

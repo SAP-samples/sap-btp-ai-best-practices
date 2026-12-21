@@ -20,7 +20,7 @@
 #
 # Like the private API, the public API reads its SAP AI Core credentials from a
 # binding to the AI Core instance named by the variable aicore_instance (set by
-# deploy.sh, AICORE_INSTANCE). 
+# deploy.sh, AICORE_INSTANCE). See docs/ai-core-binding.md.
 #
 # TODO before the first deploy in a new landscape: replace the apps domain
 # cfapps.eu10-005.hana.ondemand.com below (routes and the API destination URL).

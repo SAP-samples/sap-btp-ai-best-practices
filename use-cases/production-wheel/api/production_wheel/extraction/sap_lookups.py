@@ -3,7 +3,8 @@
 SAP settings generation (cycle stock lot size per DC, APO lot size in KG,
 recipe characters) needs reference data that the optimizer itself does not use.
 The customer's inputs workbook already carries it as Excel tables, produced
-upstream from SAP extractions; that upstream extraction is out of scope here.
+upstream from SAP extractions; that upstream extraction is out of scope here
+and documented in ``docs/sap-data-integration-points.md``.
 
 The tables are large (35k-63k rows), so they are streamed in read-only mode
 over the ranges reported by ``xlsx_table_catalog`` and filtered to the dataset
@@ -66,7 +67,18 @@ LOOKUP_SOURCES: dict[str, tuple[str, dict[str, str]]] = {
         "recipe_characters",
         {"List of characters allowed in BW": "list_of_characters_allowed_in_bw"},
     ),
+    # Optional enrichment: populates Sales scenario / Sales network scenario for materials outside the wheel.
+    "Sales_scenario": (
+        "dc_sales_scenarios",
+        {
+            "P-site": "plant",
+            "Material": "material",
+            "Sales scenario": "sales_scenario",
+            "Sales network scenario": "sales_network_scenario",
+        },
+    ),
 }
+_SILENT_WHEN_ABSENT = frozenset({"Sales_scenario"})
 LOOKUP_VIEWS = tuple(view for view, _ in LOOKUP_SOURCES.values())
 _NUMERIC_FIELDS = {"forecast_litres", "pallet_qty", "layer_qty", "package_volume", "lot_size_kg", "lot_size_litres"}
 
@@ -92,6 +104,7 @@ def _plant_filters(plant: str) -> dict[str, Callable[[dict[str, Any]], bool]]:
         "dc_pallet_quantities": lambda row: row["plant"] == plant
         or str(row["fini_plant_key"] or "").endswith(suffix),
         "production_version_masses": lambda row: str(row["sefi_plant_key"] or "").endswith(suffix),
+        "dc_sales_scenarios": lambda row: row["plant"] == plant,
     }
 
 
@@ -120,7 +133,8 @@ def extract_sap_lookups(path: Path, plant: str) -> tuple[dict[str, list[dict[str
         for table_name, (view, mapping) in LOOKUP_SOURCES.items():
             entry = catalog.get(table_name)
             if entry is None:
-                issues.append(_missing(table_name, view, "table not found in the inputs workbook"))
+                if table_name not in _SILENT_WHEN_ABSENT:
+                    issues.append(_missing(table_name, view, "table not found in the inputs workbook"))
                 continue
             rows = []
             for source_row, record in _table_rows(workbook, entry):
@@ -158,7 +172,7 @@ def _missing(table_name: str, view: str, reason: str) -> dict[str, Any]:
         "severity": "warning",
         "entity_key": table_name,
         "reason": f"{view}: {reason}",
-        "action": "SAP settings tabs that need this lookup stay blocked",
+        "action": "SAP settings tabs that need this lookup stay blocked; see docs/sap-data-integration-points.md",
     }
 
 

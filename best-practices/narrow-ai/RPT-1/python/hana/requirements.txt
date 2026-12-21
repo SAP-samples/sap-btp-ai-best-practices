@@ -1,0 +1,8 @@
+hdbcli>=2.20
+rich>=13.0
+python-dotenv>=1.0
+pandas>=2.0
+numpy>=1.26
+tqdm>=4.66
+ipykernel>=6.29
+ipywidgets>=8.1

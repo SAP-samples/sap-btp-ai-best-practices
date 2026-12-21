@@ -9,7 +9,7 @@
  * All data comes from the API; nothing is stored in the browser.
  */
 import { request, downloadExport } from "../services/api.js";
-import { action, el } from "./dom.js";
+import { action, el, loadingNotice } from "./dom.js";
 import { QueryTable } from "./table.js";
 import { currentQuarterLabel, readinessLines, sourceLine } from "./sap_readiness.js";
 
@@ -69,7 +69,8 @@ export function kpiLine(summary) {
 /** Describe the stored selection in one line. */
 export function selectionLine(selection) {
   if (!selection) return "Select a decision scenario above to generate SAP settings.";
-  const label = selection.decision_label || `Point ${selection.point_index}`;
+  const raw = selection.decision_label === "B" ? "Balanced" : selection.decision_label;
+  const label = raw || `Point ${selection.point_index}`;
   return `Selected scenario: ${label} (point ${selection.point_index}).`;
 }
 
@@ -166,24 +167,53 @@ export function mountSapSettings(container, app) {
     return summary;
   }
 
+  /** Show an inline loading state while the run's SAP summary and readiness load. */
+  function setLoading(message = "Loading SAP settings…") {
+    part("selection").textContent = message;
+    part("source").textContent = "";
+    part("kpi").textContent = "";
+    part("tabs").replaceChildren();
+    part("inputs").replaceChildren(loadingNotice(message));
+    part("download").disabled = true;
+    part("generate").disabled = true;
+    evidence.clear();
+  }
+
   /** Load the run's selection and stored summary; reset when nothing is selected. */
   async function load(nextRunId, nextSelection) {
     runId = nextRunId;
     selection = nextSelection || null;
     const token = ++generation;
-    part("selection").textContent = selectionLine(selection);
-    part("generate").disabled = !selection;
-    const stored = selection
-      ? (await request(`/api/runs/${encodeURIComponent(runId)}/sap-settings`)).sap_settings
-      : null;
-    if (token !== generation) return;
-    summary = stored;
-    if (summary?.period_label) part("period").value = summary.period_label;
-    else if (!part("period").value.trim()) part("period").value = currentQuarterLabel(new Date());
-    renderSummary();
-    await refreshReadiness();
-    if (summary) await evidence.refresh(true);
-    else evidence.clear();
+    if (nextRunId) setLoading("Loading SAP settings…");
+    else {
+      part("selection").textContent = selectionLine(selection);
+      part("generate").disabled = !selection;
+      return;
+    }
+    let stored;
+    try {
+      stored = selection
+        ? (await request(`/api/runs/${encodeURIComponent(runId)}/sap-settings`)).sap_settings
+        : null;
+      if (token !== generation) return;
+      summary = stored;
+      if (summary?.period_label) part("period").value = summary.period_label;
+      else if (!part("period").value.trim()) part("period").value = currentQuarterLabel(new Date());
+      part("selection").textContent = selectionLine(selection);
+      part("generate").disabled = !selection;
+      renderSummary();
+      await refreshReadiness();
+      if (token !== generation) return;
+      if (summary) await evidence.refresh(true);
+      else evidence.clear();
+    } catch (error) {
+      if (token === generation) {
+        part("inputs").replaceChildren();
+        part("selection").textContent = selectionLine(selection);
+        part("generate").disabled = !selection;
+      }
+      throw error;
+    }
   }
 
   action(part("generate"), generate, app.fail);
@@ -199,6 +229,7 @@ export function mountSapSettings(container, app) {
   return {
     load,
     generate,
+    setLoading,
     readiness: () => readiness,
     refreshReadiness,
     dispose() {

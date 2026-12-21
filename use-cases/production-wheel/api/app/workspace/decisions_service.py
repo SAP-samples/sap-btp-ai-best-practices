@@ -7,8 +7,6 @@ in the run payload, where SAP settings generation picks it up.
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 from production_wheel.decision_scenarios import DEFAULT_NEIGHBOURS, classify_frontier
 from production_wheel.extraction.common import as_number
 
@@ -45,20 +43,21 @@ class DecisionService:
             int(as_number(row.get("point_index")) or 0): row
             for row in result["points"]
         }
-        batches = defaultdict(float)
-        for row in self.repo.rows(run_id, "groups"):
-            batches[int(as_number(row.get("point_index")) or 0)] += as_number(row.get("frequency_per_week")) or 0.0
+        batches = self.repo.sum_by_point(run_id, "groups", "frequency_per_week")
         for point in frontier["points"]:
             point["group_count"] = as_number(solutions.get(point["point_index"], {}).get("group_count"))
             point["sefi_batches_per_week"] = batches.get(point["point_index"])
             for key in ("single_roc_group_count", "runner_multiple_group_count"):
                 point[key] = as_number(solutions.get(point["point_index"], {}).get(key))
+        selection = result["run"].get("decision_selection")
+        if isinstance(selection, dict) and selection.get("decision_label") == "B":
+            selection = {**selection, "decision_label": "Balanced"}
         metadata = result.get("metadata") or {}
         return {
             **frontier,
             "run_id": run_id,
             "neighbours": neighbours,
-            "selection": result["run"].get("decision_selection"),
+            "selection": selection,
             "frontier_points_retained": metadata.get("frontier_points_retained"),
             "frontier_shortfall": metadata.get("frontier_shortfall"),
             "time_limited": bool(metadata.get("time_limited")),

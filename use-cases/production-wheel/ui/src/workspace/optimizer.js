@@ -1,11 +1,12 @@
 import { profileSummary } from "./settings.js";
-import { fieldDescription, matrixModeLabel, matrixModeOptions } from "./vocabulary.js";
+import { datasetDropdownLabel } from "./import_settings.js";
+import { fieldDescription } from "./vocabulary.js";
 import Chart from "chart.js/auto";
 import { runProgress } from "./progress.js";
 import { profileFreshness, recreatedNote } from "./draft_profile.js";
 import { mountConfigurationHelp } from "./help.js";
 import { request, downloadExport } from "../services/api.js";
-import { action, el, evidence, options, display, fieldLabel } from "./dom.js";
+import { action, el, evidence, loadingNotice, options, display, fieldLabel } from "./dom.js";
 import { mergeDraft, isTerminal, datasetPlants } from "./state.js";
 import { QueryTable } from "./table.js";
 import { renderComparison } from "./comparison.js";
@@ -23,7 +24,7 @@ import { matrixPageView, renderFailureDiagnostics } from "./run_diagnostics.js";
 
 /** Mount the versioned manual optimizer draft, live runs, frontier and audit panels. */
 export function mountOptimizer(target, app) {
-  target.innerHTML = `<section class="page-heading"><div><span class="eyebrow">02 / OPTIMIZATION & REVIEW</span><h1>Optimizer workspace</h1><p>Configure a run. Explore trade-offs. Inspect the evidence behind every point.</p></div><span id="draft-revision" class="badge">No draft selected</span></section><div class="workspace-grid"><section class="card configuration"><div class="section-heading"><h2>Run configuration</h2><span class="step">1</span></div><label>Plant profile<select id="workspace-profile"><option value="">Select plant profile</option></select></label><p id="inherited-profile" class="muted"></p><label>Published dataset<select id="workspace-dataset"><option value="">Select dataset</option></select></label><label>Run title<input id="title" placeholder="Name this scenario"></label><div class="form-grid"><label>Production version<select id="pv"><option>OPTIMIZED</option><option>FIXED</option></select></label><label>Coverage objective<select id="coverage"><option>PARETO</option></select></label><label>Coverage basis<select id="basis"><option>ADJUSTED_GROUP</option><option>BASE_GROUP</option><option>WORST_FINI</option></select></label><label>Compatibility matrix<select id="matrix">${matrixModeOptions()}</select><span id="matrix-default" class="muted"></span></label><label>Global member cap<input type="number" min="7" step="1" id="cap" value="7"></label></div><label>Plant / SEFI scope (JSON)<textarea id="scope" rows="3" placeholder='[{"plant":"...","sefi":"..."}]'>[]</textarea></label><label>Additional scenario constraints (JSON)<textarea id="constraints" rows="3">[]</textarea></label><details><summary>Budget & advanced configuration</summary><label>Execution budget (JSON)<textarea id="budget" rows="8"></textarea></label><label>Complete optimizer config (JSON)<textarea id="advanced-config" rows="9"></textarea></label><p class="muted">Apply advanced JSON to the draft before making further changes in the quick controls.</p><ui5-button id="apply-advanced">Apply advanced config</ui5-button></details><div id="profile-freshness" class="profile-freshness" role="status" hidden></div><p id="draft-state" class="muted" role="status">Select a published dataset to create a draft.</p><div class="actions"><ui5-button id="save-draft">Save draft</ui5-button><ui5-button id="validate-draft">Validate</ui5-button><ui5-button id="launch" design="Emphasized" disabled>Launch run</ui5-button></div><div id="validation"></div></section><section class="card run-panel"><div class="section-heading"><h2>Run history</h2><ui5-button id="refresh-runs" design="Transparent">Refresh</ui5-button></div><p class="muted">Click a selected run again to deselect it.</p><ui5-button id="deselect-run" disabled>Deselect run</ui5-button><div id="run-list" class="run-list"></div><div id="run-status" class="run-status"><p class="muted">Select or launch a run to see live progress.</p></div><div id="run-failure-diagnostics" class="run-diagnostics" hidden></div><ui5-button id="cancel-run" design="Negative" disabled>Cancel selected run</ui5-button><details id="run-matrix-evidence" hidden><summary>Frozen compatibility evidence</summary><p class="muted">Compatibility is frozen with the run. Load a deliberate, paginated page rather than sending the full matrix to chat.</p><div class="actions"><label>Pair status<select id="run-matrix-status"><option value="">All</option><option value="allowed">Allowed</option><option value="blocked">Blocked</option></select></label><ui5-button id="load-run-matrix">Load matrix evidence</ui5-button></div><p id="run-matrix-summary" class="muted"></p><div id="run-matrix-page" class="table-scroll"></div><div class="actions"><ui5-button id="run-matrix-previous" disabled>Previous</ui5-button><ui5-button id="run-matrix-next" disabled>Next</ui5-button></div></details><details><summary>Run metadata</summary><div id="run-metadata"></div></details></section></div><section class="card"><div class="section-heading"><div><span class="eyebrow">FRONTIER</span><h2>Coverage & changeover trade-offs</h2></div><ui5-button id="refresh-results">Refresh results</ui5-button></div><div id="sap-offer" class="profile-freshness sap-offer" role="status" hidden></div><p class="muted">Each point is a candidate decision. Structural validation does not imply business acceptance. Restricted-pool and time-limited results are not global optimality proofs. Changeover is a within-group proxy: singletons score zero; initial and between-group setups are excluded.</p><div id="frontier-empty" class="empty">Run the optimizer to explore available frontier points.</div><div class="chart-wrap"><canvas id="frontier" aria-label="Frontier coverage versus changeover" role="img"></canvas></div><p id="frontier-note" class="muted" role="status"></p><div class="section-heading"><div><span class="eyebrow">DECISION SCENARIOS</span><h3>Balanced, changeover- and inventory-oriented proposals</h3></div><label class="toggle"><input type="checkbox" id="show-all-points"> <span id="show-all-label">Show all frontier points</span></label></div><p class="muted">Balanced is the knee of the curve. Three neighbours on each side favour fewer changeovers (site) or less stock (inventory). Click a row to inspect it; Select stores the decision used for SAP settings.</p><div id="decision-table" class="table-scroll"></div><div id="point-table" class="table-scroll" hidden></div></section><section class="card"><div class="section-heading"><div><span class="eyebrow">POINT EVIDENCE</span><h2 id="point-title">Select a frontier point</h2></div><div class="actions"><ui5-button id="export-wheel" disabled>Export production wheel XLSX</ui5-button><ui5-button id="export" disabled>Export current view CSV</ui5-button></div></div><p class="muted">Common eligible lines show shared production eligibility, not a scheduled line. Use the audit view to inspect validation and proof boundaries.</p><div id="point-evidence"></div></section><section class="card" id="sap-settings"></section><section class="card"><div class="section-heading"><h2>Compare decisions</h2><ui5-button id="compare">Compare points</ui5-button></div><div class="form-grid"><label>Left run<select id="left-run"></select></label><label>Left point<input id="left-point" type="number" min="1" value="1"></label><label>Right run<select id="right-run"></select></label><label>Right point<input id="right-point" type="number" min="1" value="1"></label></div><p class="muted">Comparison retains population changes, membership changes, PV changes and comparability caveats.</p><div id="comparison"></div></section>`;
+  target.innerHTML = `<section class="page-heading"><div><span class="eyebrow">02 / OPTIMIZATION & REVIEW</span><h1>Optimizer workspace</h1><p>Configure a run. Explore trade-offs. Inspect the evidence behind every point.</p></div><span id="draft-revision" class="badge">No draft selected</span></section><div class="workspace-grid"><section class="card configuration"><div class="section-heading"><h2>Run configuration</h2><span class="step">1</span></div><label>Plant profile<select id="workspace-profile"><option value="">Select plant profile</option></select></label><p id="inherited-profile" class="muted"></p><label>Published dataset<select id="workspace-dataset"><option value="">Select dataset</option></select></label><label>Run title<input id="title" placeholder="Name this scenario"></label><label>Plant / SEFI scope (JSON)<textarea id="scope" rows="3" placeholder='[{"plant":"...","sefi":"..."}]'>[]</textarea></label><label>Additional scenario constraints (JSON)<textarea id="constraints" rows="3">[]</textarea></label><details><summary>Budget & advanced configuration</summary><label>Execution budget (JSON)<textarea id="budget" rows="8"></textarea></label><label>Complete optimizer config (JSON)<textarea id="advanced-config" rows="9"></textarea></label><p class="muted">Apply advanced JSON to the draft before making further changes in the quick controls.</p><ui5-button id="apply-advanced">Apply advanced config</ui5-button></details><div id="profile-freshness" class="profile-freshness" role="status" hidden></div><p id="draft-state" class="muted" role="status">Select a published dataset to create a draft.</p><div class="actions"><ui5-button id="save-draft">Save draft</ui5-button><ui5-button id="validate-draft">Validate</ui5-button><ui5-button id="launch" design="Emphasized" disabled>Launch run</ui5-button></div><div id="validation"></div></section><section class="card run-panel"><div class="section-heading"><h2>Run history</h2><ui5-button id="refresh-runs" design="Transparent">Refresh</ui5-button></div><p class="muted">Click a selected run again to deselect it.</p><ui5-button id="deselect-run" disabled>Deselect run</ui5-button><div id="run-list" class="run-list"></div><div id="run-status" class="run-status"><p class="muted">Select or launch a run to see live progress.</p></div><div id="run-failure-diagnostics" class="run-diagnostics" hidden></div><ui5-button id="cancel-run" design="Negative" disabled>Cancel selected run</ui5-button><details id="run-matrix-evidence" hidden><summary>Frozen compatibility evidence</summary><p class="muted">Compatibility is frozen with the run. Load a deliberate, paginated page rather than sending the full matrix to chat.</p><div class="actions"><label>Pair status<select id="run-matrix-status"><option value="">All</option><option value="allowed">Allowed</option><option value="blocked">Blocked</option></select></label><ui5-button id="load-run-matrix">Load matrix evidence</ui5-button></div><p id="run-matrix-summary" class="muted"></p><div id="run-matrix-page" class="table-scroll"></div><div class="actions"><ui5-button id="run-matrix-previous" disabled>Previous</ui5-button><ui5-button id="run-matrix-next" disabled>Next</ui5-button></div></details><details><summary>Run metadata</summary><div id="run-metadata"></div></details></section></div><section class="card"><div class="section-heading"><div><span class="eyebrow">FRONTIER</span><h2>Coverage & changeover trade-offs</h2></div><ui5-button id="refresh-results">Refresh results</ui5-button></div><div id="sap-offer" class="profile-freshness sap-offer" role="status" hidden></div><p class="muted">Each point is a candidate decision. Structural validation does not imply business acceptance. Restricted-pool and time-limited results are not global optimality proofs. Changeover is a within-group proxy: singletons score zero; initial and between-group setups are excluded.</p><div id="frontier-loading" class="frontier-loading" hidden></div><div id="frontier-empty" class="empty">Run the optimizer to explore available frontier points.</div><div class="chart-wrap"><canvas id="frontier" aria-label="Frontier coverage versus changeover" role="img"></canvas></div><p id="frontier-note" class="muted" role="status"></p><div class="section-heading"><div><span class="eyebrow">DECISION SCENARIOS</span><h3>Balanced, changeover- and inventory-oriented proposals</h3></div><label class="toggle"><input type="checkbox" id="show-all-points"> <span id="show-all-label">Show all frontier points</span></label></div><p class="muted">Balanced is the knee of the curve. Three neighbours on each side favour fewer changeovers (site) or less stock (inventory). Click a row to inspect it; Select stores the decision used for SAP settings.</p><div id="decision-table" class="table-scroll"></div><div id="point-table" class="table-scroll" hidden></div></section><section class="card"><div class="section-heading"><div><span class="eyebrow">POINT EVIDENCE</span><h2 id="point-title">Select a frontier point</h2></div><div class="actions"><ui5-button id="export-wheel" disabled>Export production wheel XLSX</ui5-button><ui5-button id="export" disabled>Export current view CSV</ui5-button></div></div><p class="muted">Common eligible lines show shared production eligibility, not a scheduled line. Use the audit view to inspect validation and proof boundaries.</p><div id="point-evidence"></div></section><section class="card" id="sap-settings"></section><section class="card"><div class="section-heading"><h2>Compare decisions</h2><ui5-button id="compare">Compare points</ui5-button></div><div class="form-grid"><label>Left run<select id="left-run"></select></label><label>Left point<input id="left-point" type="number" min="1" value="1"></label><label>Right run<select id="right-run"></select></label><label>Right point<input id="right-point" type="number" min="1" value="1"></label></div><p class="muted">Comparison retains population changes, membership changes, PV changes and comparability caveats.</p><div id="comparison"></div></section>`;
   mountConfigurationHelp(target).catch(app.fail);
   let draft = null;
   let profiles = [];
@@ -36,10 +37,14 @@ export function mountOptimizer(target, app) {
   let pointSort = { field: "point_index", direction: 1 };
   let validatedRevision = null;
   let draftSequence = 0;
+  let runsSequence = 0;
+  let runSequence = 0;
+  let resultsSequence = 0;
   let advancedPending = false;
   let failureDiagnosticsRunId = null;
   let matrixOffset = 0;
   let matrixPage = null;
+  const runSummaries = new Map();
   const launchKeys = new Map();
   const input = (id) => target.querySelector(`#${id}`);
   const table = new QueryTable(input("point-evidence"), {
@@ -84,19 +89,8 @@ export function mountOptimizer(target, app) {
     input("title").value = draft.title || "";
     input("workspace-profile").value = draft.plant_profile_id || "";
     input("inherited-profile").textContent = profileSummary(draft.plant_profile || draft.plant_profile_snapshot);
-    // The profile fixes the member cap; its compatibility mode is only this scenario's default.
-    input("cap").disabled = Boolean(draft.plant_profile_id);
-    const profileMode = (draft.plant_profile || draft.plant_profile_snapshot)?.settings?.matrix_mode;
-    input("matrix-default").textContent = profileMode ? `Plant profile default: ${matrixModeLabel(profileMode)}` : "";
     renderDatasets(true);
     const config = draft.request?.config || {};
-    input("pv").value = config.pv_mode || "OPTIMIZED";
-    input("coverage").value = config.coverage_mode || "PARETO";
-    input("matrix").value = config.matrix_mode || "DIAGNOSTIC";
-    input("basis").value = config.coverage_basis || "ADJUSTED_GROUP";
-    input("cap").value =
-      (config.group_size?.base_limit || 7) +
-      (config.group_size?.max_excess || 0);
     input("scope").value = JSON.stringify(draft.request?.scope || [], null, 2);
     input("constraints").value = JSON.stringify(
       draft.request?.constraints || [],
@@ -162,17 +156,10 @@ export function mountOptimizer(target, app) {
     return mergeDraft(
       draft,
       Object.fromEntries(
-        [
-          "title",
-          "pv",
-          "coverage",
-          "basis",
-          "matrix",
-          "cap",
-          "scope",
-          "constraints",
-          "budget",
-        ].map((key) => [key, input(key).value]),
+        ["title", "scope", "constraints", "budget"].map((key) => [
+          key,
+          input(key).value,
+        ]),
       ),
     );
   }
@@ -214,11 +201,50 @@ export function mountOptimizer(target, app) {
       renderDraft(next);
   }
 
+  /** Switch frontier and decision panels between idle, loading, running, unavailable and ready states. */
+  function setFrontierState(mode, message = "") {
+    const loader = input("frontier-loading");
+    const empty = input("frontier-empty");
+    const decisionTable = input("decision-table");
+    if (mode === "loading") {
+      loader.replaceChildren(loadingNotice(message || "Loading frontier results…"));
+      loader.hidden = false;
+      empty.hidden = true;
+      if (message !== "Checking run status…")
+        decisionTable.replaceChildren(loadingNotice("Loading decision scenarios…"));
+      return;
+    }
+    loader.hidden = true;
+    loader.replaceChildren();
+    if (mode === "ready") {
+      empty.textContent = "No frontier points were published for this run.";
+      empty.hidden = points.length > 0;
+      return;
+    }
+    if (mode === "running") {
+      empty.textContent = message || "This run is still in progress. Frontier points will appear once it completes.";
+      empty.hidden = false;
+      decisionTable.replaceChildren(el("p", "Decision scenarios will appear once the run completes.", "muted"));
+      return;
+    }
+    if (mode === "unavailable") {
+      empty.textContent = message || "This run did not produce frontier points.";
+      empty.hidden = false;
+      decisionTable.replaceChildren();
+      return;
+    }
+    empty.textContent = message || "Run the optimizer to explore available frontier points.";
+    empty.hidden = false;
+    decisionTable.replaceChildren();
+  }
+
   /** Create a fresh draft when selecting a different published dataset. */
   async function chooseDataset() {
     const id = input("workspace-dataset").value;
     const profileId = input("workspace-profile").value;
-    ++draftSequence;
+    const draftSeq = ++draftSequence;
+    ++runSequence;
+    ++resultsSequence;
     app.select({
       dataset_id: id || null,
       draft_id: null,
@@ -233,28 +259,60 @@ export function mountOptimizer(target, app) {
     input("validation").replaceChildren();
     input("launch").disabled = true;
     input("run-list").replaceChildren();
+    runSummaries.clear();
     options(input("left-run"), [], "");
     options(input("right-run"), [], "");
     if (!id) return;
     if (!profileId) {
       input("draft-state").textContent = "Select a plant profile to create a new draft. Existing runs remain available.";
-      await refreshRuns();
+      await refreshRuns({ showLoading: true });
       return;
     }
-    const next = await request("/api/run-drafts", "POST", { dataset_id: id, plant_profile_id: profileId, title: input("title").value.trim() });
-    if (!live || id !== app.state.dataset_id || profileId !== app.state.plant_profile_id) return;
-    renderDraft(next);
-    await refreshRuns();
+    input("draft-revision").textContent = "Loading draft…";
+    input("draft-state").textContent = "Loading draft configuration…";
+    const runsTask = refreshRuns({ showLoading: true });
+    const draftTask = request("/api/run-drafts", "POST", { dataset_id: id, plant_profile_id: profileId, title: input("title").value.trim() })
+      .then((next) => {
+        if (!live || draftSeq !== draftSequence || id !== app.state.dataset_id || profileId !== app.state.plant_profile_id) return;
+        renderDraft(next);
+      })
+      .catch((error) => {
+        if (live && draftSeq === draftSequence) {
+          input("draft-revision").textContent = "No draft selected";
+          input("draft-state").textContent = "Could not create draft. See the notice above.";
+        }
+        throw error;
+      });
+    await Promise.all([draftTask, runsTask]);
   }
 
   /** Populate run history and comparison selectors from server state. */
-  async function refreshRuns() {
+  async function refreshRuns({ showLoading = true } = {}) {
     if (!app.state.dataset_id) return;
     const datasetId = app.state.dataset_id;
-    const result = await request(
-      `/api/runs?dataset_id=${encodeURIComponent(datasetId)}&include_removed=true`,
-    );
-    if (!live || datasetId !== app.state.dataset_id) return;
+    const seq = ++runsSequence;
+    const refreshButton = /** @type {UI5ButtonElement} */ (input("refresh-runs"));
+    if (showLoading) {
+      input("run-list").replaceChildren(loadingNotice("Loading available runs…"));
+      refreshButton.loadingDelay = 0;
+      refreshButton.loading = true;
+    }
+    let result;
+    try {
+      result = await request(
+        `/api/runs?dataset_id=${encodeURIComponent(datasetId)}&include_removed=true`,
+      );
+    } catch (error) {
+      if (live && seq === runsSequence && datasetId === app.state.dataset_id && showLoading) {
+        input("run-list").replaceChildren(el("p", "Could not load runs. Click Refresh to try again.", "muted"));
+      }
+      throw error;
+    } finally {
+      if (live && seq === runsSequence && showLoading) refreshButton.loading = false;
+    }
+    if (!live || seq !== runsSequence || datasetId !== app.state.dataset_id) return;
+    runSummaries.clear();
+    for (const run of result.items || []) runSummaries.set(run.run_id, run);
     if (app.state.run_id && !(result.items || []).some((item) => item.run_id === app.state.run_id)) await selectRun(null);
     input("run-list").replaceChildren();
     if (!result.items?.length)
@@ -340,13 +398,24 @@ export function mountOptimizer(target, app) {
   }
 
   /** Load live progress and schedule bounded polling while the current run is active. */
-  async function pollRun() {
+  async function pollRun({ fetchResults = true, runSeq = runSequence } = {}) {
     clearTimeout(timer);
     const id = app.state.run_id;
     if (!id || !live) return;
-    const run = await request(`/api/runs/${encodeURIComponent(id)}`);
-    if (!live || id !== app.state.run_id) return;
-    const justCompleted = completedTransition(lastStatus.get(id), run.status);
+    let run;
+    try {
+      run = await request(`/api/runs/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (live && id === app.state.run_id && runSeq === runSequence) {
+        input("run-status").replaceChildren(el("p", "Could not load run status. See the notice above.", "muted"));
+        if (fetchResults) setFrontierState("unavailable", "Could not load run status.");
+      }
+      throw error;
+    }
+    if (!live || id !== app.state.run_id || runSeq !== runSequence) return;
+    const previousStatus = lastStatus.get(id);
+    const wasActive = previousStatus != null && !isTerminal(previousStatus);
+    const justCompleted = completedTransition(previousStatus, run.status);
     lastStatus.set(id, run.status);
     input("deselect-run").disabled = false;
     const status = input("run-status");
@@ -376,19 +445,31 @@ export function mountOptimizer(target, app) {
     input("run-matrix-evidence").hidden = false;
     input("cancel-run").disabled = isTerminal(run.status);
     if (isTerminal(run.status)) {
-      await refreshRuns();
-      if (/completed|succeeded/i.test(run.status)) await loadResults({ offerSap: justCompleted });
-      if (/failed/i.test(run.status)) await loadFailureDiagnostics(id);
-    } else
+      const tasks = [];
+      if (wasActive) tasks.push(refreshRuns({ showLoading: false }));
+      if (/completed|succeeded/i.test(run.status) && fetchResults) {
+        setFrontierState("loading", "Loading frontier results…");
+        tasks.push(loadResults({ offerSap: justCompleted }));
+      }
+      if (/failed/i.test(run.status)) {
+        setFrontierState("unavailable", "This run failed and did not produce frontier points.");
+        tasks.push(loadFailureDiagnostics(id));
+      } else if (!/completed|succeeded/i.test(run.status)) {
+        setFrontierState("unavailable", "This run did not produce frontier points.");
+      }
+      await Promise.all(tasks);
+    } else {
+      setFrontierState("running");
       timer = setTimeout(
         () =>
-          pollRun().catch((error) => {
+          pollRun({ fetchResults: true, runSeq }).catch((error) => {
             app.fail(error);
-            if (live)
-              timer = setTimeout(() => pollRun().catch(app.fail), 10000);
+            if (live && runSeq === runSequence)
+              timer = setTimeout(() => pollRun({ fetchResults: true, runSeq }).catch(app.fail), 10000);
           }),
         4000,
       );
+    }
   }
 
   /** Select a run, invalidating previous point evidence and polling ownership. */
@@ -421,12 +502,14 @@ export function mountOptimizer(target, app) {
     input("point-title").textContent = "Select a frontier point";
     input("export").disabled = true;
     input("export-wheel").disabled = true;
-    input("frontier-empty").hidden = false;
+    setFrontierState("idle");
     table.clear();
   }
 
   /** Switch run ownership before loading progress and results. */
   async function selectRun(id) {
+    const runSeq = ++runSequence;
+    ++resultsSequence;
     app.select({ run_id: id, point_index: null });
     clearRunView();
     for (const button of input("run-list").querySelectorAll(".dataset-choice")) {
@@ -434,7 +517,22 @@ export function mountOptimizer(target, app) {
       button.classList.toggle("selected", selected);
       button.setAttribute("aria-pressed", String(selected));
     }
-    if (id) await pollRun();
+    if (!id) return;
+    input("deselect-run").disabled = false;
+    input("run-status").replaceChildren(loadingNotice("Loading run status…"));
+    const knownReady = Boolean(runSummaries.get(id)?.results_ready);
+    if (knownReady) {
+      setFrontierState("loading", "Loading frontier results…");
+      input("point-title").textContent = "Loading frontier point evidence…";
+      sap.setLoading("Loading SAP settings…");
+      await Promise.all([
+        pollRun({ fetchResults: false, runSeq }),
+        loadResults({ offerSap: false }),
+      ]);
+      return;
+    }
+    setFrontierState("loading", "Checking run status…");
+    await pollRun({ fetchResults: true, runSeq });
   }
 
   /** Select a frontier point and load its server-paginated group/member/audit evidence. */
@@ -455,6 +553,8 @@ export function mountOptimizer(target, app) {
       "j_ch",
       "group_count",
       "singleton_group_count",
+      "same_volume_multi_group_pct",
+      "same_pck_multi_group_pct",
       "runner_multiple_group_count",
       "validation_status",
       "result_class",
@@ -554,7 +654,7 @@ export function mountOptimizer(target, app) {
   function renderFrontier() {
     const showAll = input("show-all-points").checked;
     input("point-table").hidden = !showAll;
-    input("show-all-label").textContent = `Show all ${decisions?.points.length ?? 0} frontier points`;
+    input("show-all-label").textContent = `Show all ${decisions?.points?.length ?? 0} frontier points`;
     input("frontier-note").textContent = frontierNote(decisions);
     renderPoints();
     renderDecisionTable(input("decision-table"), decisions, showAll, {
@@ -564,7 +664,7 @@ export function mountOptimizer(target, app) {
     });
     chart?.destroy();
     chart = null;
-    if (!decisions?.points.length) return;
+    if (!decisions?.points?.length) return;
     chart = new Chart(input("frontier"), {
       type: "scatter",
       data: { datasets: frontierDatasets(decisions, showAll) },
@@ -611,34 +711,62 @@ export function mountOptimizer(target, app) {
   async function loadResults({ offerSap = false } = {}) {
     const id = app.state.run_id;
     if (!id) return;
-    const [result, scenarios] = await Promise.all([
-      request(`/api/runs/${encodeURIComponent(id)}/results`),
-      request(`/api/runs/${encodeURIComponent(id)}/decision-scenarios`),
-    ]);
-    if (!live || id !== app.state.run_id) return;
+    const seq = ++resultsSequence;
+    const refreshButton = /** @type {UI5ButtonElement} */ (input("refresh-results"));
+    refreshButton.loadingDelay = 0;
+    refreshButton.loading = true;
+    setFrontierState("loading", "Loading frontier results…");
+    input("point-title").textContent = "Loading frontier point evidence…";
+    sap.setLoading("Loading SAP settings…");
+    let result, scenarios;
+    try {
+      [result, scenarios] = await Promise.all([
+        request(`/api/runs/${encodeURIComponent(id)}/results`),
+        request(`/api/runs/${encodeURIComponent(id)}/decision-scenarios`),
+      ]);
+    } catch (error) {
+      if (live && id === app.state.run_id && seq === resultsSequence) {
+        setFrontierState("unavailable", "Could not load frontier results. Click Refresh results to try again.");
+        input("point-title").textContent = "Select a frontier point";
+        sap.clear();
+      }
+      throw error;
+    } finally {
+      if (live && seq === resultsSequence) refreshButton.loading = false;
+    }
+    if (!live || id !== app.state.run_id || seq !== resultsSequence) return;
     points = (result.points || []).map((point, index) => ({
       ...point,
       ...(point.metrics || {}),
       point_index: point.point_index ?? index + 1,
     }));
     decisions = scenarios;
-    input("frontier-empty").hidden = points.length > 0;
+    setFrontierState("ready");
     renderFrontier();
-    await sap.load(id, decisions.selection);
-    if (offerSap && live && id === app.state.run_id) {
-      const readiness = sap.readiness();
-      sapOffer.show(decisions, readiness, readiness?.last_summary);
+    const sapTask = sap.load(id, decisions.selection);
+    let pointTask = Promise.resolve();
+    if (points.length) {
+      const remembered = points.find(
+        (point) => Number(point.point_index) === Number(app.state.point_index),
+      );
+      pointTask = selectPoint(
+        remembered?.point_index ??
+          decisions.selection?.point_index ??
+          decisions.knee_point_index ??
+          points[0].point_index,
+      );
+    } else {
+      input("point-title").textContent = "Select a frontier point";
     }
-    if (!points.length) return;
-    const remembered = points.find(
-      (point) => Number(point.point_index) === Number(app.state.point_index),
-    );
-    await selectPoint(
-      remembered?.point_index ??
-        decisions.selection?.point_index ??
-        decisions.knee_point_index ??
-        points[0].point_index,
-    );
+    const offerTask = offerSap
+      ? sapTask.then(() => {
+          if (live && id === app.state.run_id && seq === resultsSequence) {
+            const readiness = sap.readiness();
+            sapOffer.show(decisions, readiness, readiness?.last_summary);
+          }
+        })
+      : Promise.resolve();
+    await Promise.all([sapTask, pointTask, offerTask]);
   }
 
   /** Invalidate launch authority when the user changes any draft field. */
@@ -650,11 +778,6 @@ export function mountOptimizer(target, app) {
   }
   for (const key of [
     "title",
-    "pv",
-    "coverage",
-    "basis",
-    "matrix",
-    "cap",
     "scope",
     "constraints",
     "budget",
@@ -705,6 +828,39 @@ export function mountOptimizer(target, app) {
           "Draft changed during validation. Validate the latest revision.",
         );
       evidence(input("validation"), validation);
+      const precheck = validation.feasibility_precheck;
+      if (precheck?.applicable && (precheck.buckets?.length || precheck.status === "unverified" || precheck.fully_verified === false)) {
+        const panel = el("div", null, "precheck-summary");
+        const verNote = precheck.fully_verified === false ? " — some rules require full solve" : "";
+        panel.append(
+          el(
+            "p",
+            `Feasibility pre-check (${precheck.status}${verNote}, ${precheck.elapsed_seconds}s): ${precheck.summary || "checked."}`,
+            "muted",
+          ),
+        );
+        if (precheck.buckets?.length) {
+          const tbl = el("table");
+          const thead = el("thead");
+          const hr = el("tr");
+          for (const h of ["Bucket", "Capacity", "Eligible SEFIs", "Achievable min–max (%)"]) hr.append(el("th", h));
+          thead.append(hr);
+          const tbody = el("tbody");
+          for (const b of precheck.buckets) {
+            const tr = el("tr");
+            tr.append(
+              el("td", String(b.label)),
+              el("td", String(b.capacity)),
+              el("td", String(b.eligible_sefi_count)),
+              el("td", `${b.min_utilization_pct}% – ${b.max_utilization_pct}%`),
+            );
+            tbody.append(tr);
+          }
+          tbl.append(thead, tbody);
+          panel.append(tbl);
+        }
+        input("validation").prepend(panel);
+      }
       validatedRevision = validation.valid ? draft.revision : null;
       input("launch").disabled = !validation.valid;
       input("draft-state").textContent = validation.valid
@@ -752,8 +908,8 @@ export function mountOptimizer(target, app) {
     app.fail,
   );
   action(input("deselect-run"), () => selectRun(null), app.fail);
-  action(input("refresh-runs"), refreshRuns, app.fail);
-  action(input("refresh-results"), loadResults, app.fail);
+  action(input("refresh-runs"), () => refreshRuns({ showLoading: true }), app.fail);
+  action(input("refresh-results"), () => loadResults({ offerSap: false }), app.fail);
   action(input("load-run-matrix"), () => loadMatrixPage(0), app.fail);
   action(
     input("run-matrix-previous"),
@@ -818,7 +974,7 @@ export function mountOptimizer(target, app) {
     const profile = profiles.find((p) => p.profile_id === app.state.plant_profile_id);
     options(input("workspace-dataset"), [["", "Select a published dataset"], ...datasets
       .filter((dataset) => /published/i.test(dataset.status) && (!profile || datasetPlants(dataset).includes(String(profile.plant)) || (includeCurrent && dataset.dataset_id === app.state.dataset_id)))
-      .map((dataset) => [dataset.dataset_id, dataset.name || dataset.dataset_id])], app.state.dataset_id);
+      .map((dataset) => [dataset.dataset_id, datasetDropdownLabel(dataset)])], app.state.dataset_id);
   }
   input("workspace-profile").addEventListener("change", async () => {
     app.select({plant_profile_id: input("workspace-profile").value || null});
@@ -829,11 +985,19 @@ export function mountOptimizer(target, app) {
 
   /** Restore historical drafts and runs, requiring a profile only for new drafts. */
   async function initialize() {
-    const [result, profileResult] = await Promise.all([request("/api/datasets"), request("/api/plant-profiles")]);
+    const datasetsPromise = request("/api/datasets").then((result) => {
+      if (!live) return;
+      datasets = result.items || [];
+      renderDatasets(true);
+    });
+    const profilesPromise = request("/api/plant-profiles?include_matrix=false").then((profileResult) => {
+      if (!live) return;
+      profiles = profileResult.profiles || [];
+      options(input("workspace-profile"), [["", "Select a plant profile"], ...profiles.map((p) => [p.profile_id, `${p.name} · ${p.plant}`])], app.state.plant_profile_id);
+      if (datasets.length) renderDatasets(true);
+    });
+    await Promise.all([datasetsPromise, profilesPromise]);
     if (!live) return;
-    datasets = result.items || [];
-    profiles = profileResult.profiles || [];
-    options(input("workspace-profile"), [["", "Select a plant profile"], ...profiles.map((p) => [p.profile_id, `${p.name} · ${p.plant}`])], app.state.plant_profile_id);
     if (!input("workspace-profile").value && !app.state.draft_id) app.select({plant_profile_id: null});
     // A profile restored from localStorage may belong to another plant than the selected
     // dataset; clear it instead of posting a draft the API would reject with 422.
@@ -845,15 +1009,26 @@ export function mountOptimizer(target, app) {
       input("draft-state").textContent = `Plant profile "${profile.name}" is for plant ${profile.plant}, not this dataset. Select a matching plant profile.`;
     }
     renderDatasets(true);
-    if (app.state.draft_id) await reloadDraft();
-    else if (input("workspace-dataset").value && input("workspace-profile").value) {
-      const next = await request("/api/run-drafts", "POST", {dataset_id: app.state.dataset_id, plant_profile_id: input("workspace-profile").value, title: input("title").value.trim()});
-      // The user may have left the page while the draft was created; #main now holds another page.
-      if (!live) return;
-      renderDraft(next);
-    }
-    await refreshRuns();
-    if (app.state.run_id) await pollRun();
+    const draftTask = app.state.draft_id
+      ? reloadDraft()
+      : (input("workspace-dataset").value && input("workspace-profile").value)
+        ? request("/api/run-drafts", "POST", {dataset_id: app.state.dataset_id, plant_profile_id: input("workspace-profile").value, title: input("title").value.trim()}).then((next) => {
+            if (live) renderDraft(next);
+          })
+        : Promise.resolve();
+    const runsTask = refreshRuns({ showLoading: true }).then(async () => {
+      if (!live || !app.state.run_id) return;
+      const runSeq = ++runSequence;
+      if (runSummaries.get(app.state.run_id)?.results_ready) {
+        await Promise.all([
+          pollRun({ fetchResults: false, runSeq }),
+          loadResults({ offerSap: false }),
+        ]);
+        return;
+      }
+      await pollRun({ fetchResults: true, runSeq });
+    });
+    await Promise.all([draftTask, runsTask]);
   }
   const onDraft = () => reloadDraft().catch(app.fail);
   app.events.addEventListener("draft-changed", onDraft);

@@ -85,16 +85,16 @@ other values, and profile-fixed settings cannot be overridden by the draft
 | Planner may say | Key | Plain name | Values |
 |---|---|---|---|
 | "trade-off", "compare coverage and changeovers" | `coverage_mode` | Optimization goal | Workspace accepts only `PARETO` (trade-off curve). |
-| "coverage by batch", "by pallet", "worst product" | `coverage_basis` | Coverage calculation | `BASE_GROUP`, `ADJUSTED_GROUP`, `WORST_FINI` (see glossary). |
+| "coverage by batch", "by pallet", "worst product" | `coverage_basis` | Coverage calculation | Fixed by the plant profile (`ADJUSTED_GROUP`, `BASE_GROUP`, `WORST_FINI`). Default `ADJUSTED_GROUP`. |
 | "round to full pallets", "minimum pallet" | `pallet_formula` | Pallet rounding rule | Only the reported physical pallet allocation of one batch. `MINIMUM_ONLY`: at least one pallet per FINI. `WHOLE_PALLET_ROUNDING`: round up to whole pallets. Inventory coverage always uses the workbook's one-pallet rule; batches per week and changeovers never use pallets. |
-| "keep current PVs", "let the tool choose PVs", "change batch sizes" | `pv_mode` | PV choice | `FIXED` keeps each FINI's current PV. `OPTIMIZED` lets the solver pick an allowed PV per group. |
-| "respect compatibility strictly", "allow AVOID pairs", "ignore compatibility", "prefer similar volumes", "group similar can volumes, soft" | `matrix_mode` | Compatibility mode | Say the label to users; send the stored value in tool calls. `FLEXIBLE` = **Avoid allowed**: AVOID allowed and reported, not avoided. `DIAGNOSTIC` = **Prefer compatible**: AVOID allowed but minimized before coverage. `HARD` = **Strict**: AVOID and N rejected. `OFF` = **Ignore table**: no AVOID preference (N still forbidden when a profile is selected). Never call DIAGNOSTIC "diagnostic" to users. |
+| "keep current PVs", "let the tool choose PVs", "change batch sizes" | `pv_mode` | PV choice | Fixed by the plant profile (`OPTIMIZED` or `FIXED`). `OPTIMIZED` lets the solver pick an allowed PV per group; `FIXED` keeps each FINI's current PV. |
+| "respect compatibility strictly", "allow AVOID pairs", "ignore compatibility", "prefer similar volumes", "group similar can volumes, soft" | `matrix_mode` | Compatibility mode | Fixed by the plant profile. Say the label to users; send the stored value in tool calls. `FLEXIBLE` = **Avoid allowed**: AVOID allowed and reported, not avoided. `DIAGNOSTIC` = **Prefer compatible**: AVOID allowed but minimized before coverage. `HARD` = **Strict**: AVOID and N rejected. `OFF` = **Ignore table**: no AVOID preference (N still forbidden when a profile is selected). Never call DIAGNOSTIC "diagnostic" to users. |
 | "target coverage between X and Y days" | `target_band` (`lower_days`, `upper_days`) | Coverage reporting band | Default 5-365. Only flags points outside the band; does not constrain the solver. For a hard limit, explain it is not supported (`coverage_bound` is deferred). |
-| "annual working days", "demand days" | `demand_days` | Demand days per year | Default 250. Must match the profile horizon. |
-| "production weeks per year" | `productive_weeks` | Productive weeks per year | Default 50. Used to turn annual demand into weekly runs and Changeover. |
+| "annual working days", "demand days" | `demand_days` | Demand days | Owned by the published dataset (auto-detected from workbook source horizon when present, otherwise 250). |
+| "production weeks per year" | `productive_weeks` | Productive weeks | Computed from `dataset.demand_days / profile.demand_days_per_week` unless explicitly overridden on the dataset. |
 | "usable batch", "batch efficiency", "fill factor" | `canonical_factor` | Usable-batch factor | Between 0 and 1, default 0.90. |
 | "high runner below X days", "low runner above Y days", "medium runners", "runner thresholds" | `runner_thresholds` (`high_max_days`, `low_min_days`, `high_max_ratio`, `low_min_ratio`) | Runner classes | Fixed by the plant profile; change it with a profile settings proposal, never in a scenario. Defaults 10 / 80 days and 3 / 10 times the SEFI's fastest product. Days view: coverage <= `high_max_days` is high, >= `low_min_days` is low. Ratio view: coverage / fastest coverage of the same SEFI <= `high_max_ratio` is high, >= `low_min_ratio` is low. In between is medium; the faster view wins, so the fastest FINI of every SEFI is high. The same cut-offs classify runners in the run's SAP settings. |
-| "managed complexity", "adjusted RoC", "fill slow runners every other batch", "single RoC", "simple and efficient site", "runner multiples" | `cycle_stock_policy` (`mode`, `high_min_days`, `medium_min_days`, `low_min_days`, `medium_batch_factor`, `max_days`, `mixed_groups_only`) | Cycle stock strategy | Fixed by the plant profile; change it with a profile settings proposal, never in a scenario. `mode`: `single` = **Single RoC** (every FINI of a subgroup gets the subgroup's RoC; default, today's behaviour); `runner_multiple` = **Runner multiples** (only the fastest FINI keeps the RoC, every other FINI is filled every 2nd, 3rd... batch, so its RoC is a whole multiple); `optimizer_choice` = **Optimizer chooses** per subgroup. `high_min_days` / `medium_min_days` / `low_min_days` (defaults 0 / 20 / 40): minimum multiplied RoC of a non-fastest high / medium / low runner. `medium_batch_factor` (0.5): a medium runner covers at most this share of one full batch. `max_days` (200): cap of cycle-stock days, also the SAP DC lot-size cap. `mixed_groups_only` (true): with `optimizer_choice`, only subgroups mixing runner classes get the multiple option. Coverage and Changeover of a subgroup follow its strategy. |
+| "managed complexity", "adjusted RoC", "fill slow runners every other batch", "single RoC", "simple and efficient site", "runner multiples", "max 200 days filling RoC", "enforce max cycle stock" | `cycle_stock_policy` (`mode`, `high_min_days`, `medium_min_days`, `low_min_days`, `medium_batch_factor`, `max_days`, `mixed_groups_only`, `max_days_enforcement`) | Cycle stock strategy | Fixed by the plant profile; change it with a profile settings proposal, never in a scenario. `mode`: `single` = **Single RoC** (every FINI of a subgroup gets the subgroup's RoC; default, today's behaviour); `runner_multiple` = **Runner multiples** (only the fastest FINI keeps the RoC, every other FINI is filled every 2nd, 3rd... batch, so its RoC is a whole multiple); `optimizer_choice` = **Optimizer chooses** per subgroup. `high_min_days` / `medium_min_days` / `low_min_days` (defaults 0 / 20 / 40): minimum multiplied RoC of a non-fastest high / medium / low runner. `medium_batch_factor` (0.5): a medium runner covers at most this share of one full batch. `max_days` (200): cap of cycle-stock days, also the SAP DC lot-size cap. `max_days_enforcement`: `multiples_only` (legacy: caps runner multiples and SAP DC lot sizes only; does not cap base group RoC) or `filling_roc_with_exceptions` (enforces every FINI's filling RoC `R * k <= max_days` across all SEFIs as Tier 0, before coverage and Changeover, automatically minimizing the number of exceeding groups wherever `<= max_days` is physically impossible due to PV size, filling lines, compatibility, group size, or zone capacity; pallet-adjusted inventory RoC is not capped). `mixed_groups_only` (true): with `optimizer_choice`, only subgroups mixing runner classes get the multiple option. Coverage and Changeover of a subgroup follow its strategy. |
 | "classify runners by current lot" / "by the chosen PV" | `runner_basis` | Runner classification basis | `reference` uses the source "RoC 1 full SEFI batch" (lot size considered / daily demand), the value SAP settings use; `candidate_pv` uses each candidate PV's effective batch (optimizer only). The ratio view is the same under both. |
 | "odd/even week profile", "planning calendar codes", "minimum lot at DC", "rounding value", "recipe characters", "intermediate DC" | `sap_settings.*` | SAP settings rules | Plant profile section used only when SAP settings are generated after a run; read live, so no re-run is needed. Change with a profile settings proposal (`settings_patch={"sap_settings": {...}}`). Load the sap-settings skill for every key, default and fix. |
 | "assign filling lines", "which line produces each group" | `assign_filling_lines` | Assign a filling line per group | Boolean, default false. Switched on automatically by a preferred line or a rule on the selected line. |
@@ -127,6 +127,7 @@ other values, and profile-fixed settings cannot be overridden by the draft
 | "which class did 2.2 L fall in", "volume band of a product" | `matrix_volume_classes` (run, per product `matrix_volume_class`) | Volume class of each package volume |
 | "add a 2 L stop", "reference volume", "below 1 L", "above 15 L" | class matrix rows: stops (`"2"`) and tails (`"<1"`, `">15"`); `volume_compatibility.inherit_from`, `remove_volumes` | Stops and classes of the volume matrix |
 | "0.5-1 L together, exclude the rest", "at most 1 L apart", "within 25 %" | `volume_compatibility.rules` (`range_group`, `max_difference_litres`, `max_difference_percent`) | Volume compatibility rules (profile matrix proposal) |
+| "ignore discontinued SEFIs/FINIs", "missing IDs policy" | `missing_id_policy` (`error` or `warn_and_skip`) | Missing IDs policy for monthly portfolio drift |
 
 ### Rule expression fields (`group_rule`, `selection_bound`)
 
@@ -149,6 +150,16 @@ other values, and profile-fixed settings cannot be overridden by the draft
 | "changeovers of the group" | `group.j_ch` | Changeover of the group; with runner multiples batches per week x (products filled per batch - 1) |
 | "same PCK" | `group.equal_pck` | All members share one PCK |
 | "single RoC group", "group with runner multiples", "adjusted RoC group" | `group.cycle_stock_strategy` | Cycle stock strategy of the group: `single` or `runner_multiple`; other values are rejected |
+| "largest available PV of the SEFI", "SEFI max batch size", "if the SEFI has a PV > X" | `sefi.max_pv_lot_litres` | Largest active PV nominal lot (litres) available for this SEFI |
+| "smallest available PV of the SEFI", "SEFI min batch size" | `sefi.min_pv_lot_litres` | Smallest active PV nominal lot (litres) available for this SEFI |
+| "largest available PV of the SEFI in kg" | `sefi.max_pv_lot_kg` | Largest active PV nominal lot (kg) available for this SEFI |
+| "number of PVs of the SEFI", "SEFI PV count" | `sefi.pv_count` | Number of active positive PVs in the SEFI catalog |
+| "products in the SEFI", "SEFI size" | `sefi.fini_count` | Total modeled FINIs in this SEFI block |
+| "SEFI total demand" | `sefi.total_demand_litres` | Total modeled demand (litres) across the SEFI |
+| "SEFI has a high runner" | `sefi.has_high_runner` | Whether any modeled FINI in the SEFI is a high runner |
+| "lines available to the SEFI" | `sefi.available_lines` | Union of eligible filling lines across the SEFI |
+| "number of lines available to the SEFI" | `sefi.line_count` | Number of distinct filling lines available to the SEFI |
+| "SEFI wheel frequency", "01W / 02W SEFIs" | `sefi.frequency_code` | Uniform production frequency code of the SEFI (e.g. `01W`, `02W`) |
 | "product", "material" | `member.fini_id` | FINI |
 | "can size", "package volume" | `member.volume` | Package volume (litres) |
 | "PCK", "packaging code" | `member.pck` | PCK |
@@ -167,11 +178,23 @@ Operators: `and`, `or`, `not`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`,
 `min`, `max`, `distinct`, `any`, `all`. Member fields are only valid inside
 exactly one aggregate. A share such as "at least half of the batches" is one
 `selection_bound`: `sum(batch_count x (share condition ? 0.5 : -0.5)) >= 0`.
+Tank utilization balancing across buckets uses one `utilization_balance` rule
+(instead of pairwise `selection_bound` rules) with `buckets`, `max_spread`,
+`max_utilization`, `elastic_tolerance`, and `enforcement` (`soft` or `hard`).
 
 Deferred and rejected: `coverage_bound`, `freeze_assignment`,
 `volume_compatibility_override`. Each rule needs `constraint_id`, `scope`
 (`plant`, `sefi`), `enforcement`, `source_text`, `description` and
 `approval_status`. Use contraint_translation before building rule JSON.
+
+### Micro-homogeneity preference
+
+| Key | Plain name | Meaning |
+|---|---|---|
+| `homogeneity_policy.mode` | Micro-homogeneity mode | Fixed by the plant profile. `off` (disabled, legacy default) or `bounded_secondary` (prefer same exact package volume and PCK within macro tolerance). |
+| `homogeneity_policy.volume_weight` | Volume-mixing weight | Penalty per extra distinct exact package volume in a subgroup (default 1.0). |
+| `homogeneity_policy.pck_weight` | PCK-mixing weight | Penalty per extra distinct PCK code in a subgroup (default 0.35). |
+| `homogeneity_policy.max_macro_degradation_pct` | Macro tolerance (%) | Maximum allowed % increase in coverage and Changeover during the homogeneity polish pass (default 3%). |
 
 ### Advanced solver settings
 
@@ -196,13 +219,14 @@ Change these only on an explicit request; they rarely need tuning.
 
 ## Profile-fixed settings
 
-When a plant profile is selected, its fixed values (for example horizon, runner
-threshold and basis, compatibility table and mode, group-size cap, approved
-rules) cannot be replaced by the draft. Scenario rules can only add
-restrictions. If a request conflicts with a fixed value, say which value is
-fixed and that it belongs to the plant profile, not the draft. You can propose a
-profile change with `propose_profile_settings` or `propose_profile_constraint`;
-it applies to new drafts only after the user approves the card.
+When a plant profile is selected, its fixed values (`pv_mode`, `coverage_basis`,
+`matrix_mode`, `homogeneity_policy`, `demand_days_per_week`, runner threshold and
+basis, compatibility table, group-size cap, approved rules) cannot be replaced by
+the draft. Scenario rules can only add restrictions. If a request conflicts with
+a fixed value, say which value is fixed and that it belongs to the plant profile,
+not the draft. You can propose a profile change with `propose_profile_settings`
+or `propose_profile_constraint`; it applies to new drafts only after the user
+approves the card.
 
 ## Ambiguous wording: ask once
 

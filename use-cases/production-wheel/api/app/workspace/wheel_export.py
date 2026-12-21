@@ -77,10 +77,32 @@ EXTRA_FIELDS = {
     # (production_wheel.volume_classes); blank for exact matrices and older runs.
     "Volume class": "matrix_volume_class",
 }
+PRODUCT_WHEEL_ROC = "Product wheel RoC (days)"
 # The customer's SAP settings template reads this column and uses it instead of
 # "RoC selected PV" when it is filled. It carries the FINI's coverage under
 # runner multiples (production_wheel.cycle_stock), so the template needs no change.
 MANUAL_ROC = "Manual adjusted RoC"
+
+
+def _present(value) -> bool:
+    """Return whether a persisted member field holds a non-empty value."""
+    return value not in (None, "")
+
+
+def _product_wheel_roc(member: dict):
+    """Return the final wheel RoC (days) assigned to a modeled FINI across strategies."""
+    if _present(member.get("fini_wheel_roc_days")):
+        return member["fini_wheel_roc_days"]
+    if _present(member.get("strategy_coverage_days")):
+        return member["strategy_coverage_days"]
+    if _present(member.get("wheel_roc_days")):
+        multiple = member.get("runner_multiple")
+        return (
+            float(member["wheel_roc_days"]) * float(multiple)
+            if _present(multiple)
+            else member["wheel_roc_days"]
+        )
+    return member.get("fini_adjusted_coverage_days")
 
 
 def source_layout(service, dataset_id: str) -> tuple[list[str], dict]:
@@ -181,6 +203,7 @@ def wheel_rows(
                 else None
             )
         row.update({label: member.get(field) for label, field in EXTRA_FIELDS.items()})
+        row[PRODUCT_WHEEL_ROC] = _product_wheel_roc(member) if selected else None
         # Proposal-dependent: a source override belongs to the old wheel's subgroups.
         row[MANUAL_ROC] = (
             member.get("strategy_coverage_days")
@@ -432,6 +455,24 @@ def constraint_summary_rows(
         key = (str(member.get("plant") or ""), str(member.get("sefi") or ""), str(subgroup))
         members_by_group.setdefault(key, []).append(member)
     source = groups if groups else _deduplicated_groups_from_members(members)
+    block_lots: dict[tuple[str, str], list[float]] = {}
+    block_kgs: dict[tuple[str, str], list[float]] = {}
+    block_lines: dict[tuple[str, str], set[str]] = {}
+    block_members_all: dict[tuple[str, str], list[dict]] = {}
+    for (p, s, _pv), kg in pv_kg.items():
+        if kg is not None:
+            block_kgs.setdefault((p, s), []).append(float(kg))
+    for group in source:
+        bk = (str(group.get("plant") or ""), str(group.get("sefi") or ""))
+        lot_v = group.get("nominal_lot_litres")
+        if lot_v not in (None, ""):
+            block_lots.setdefault(bk, []).append(float(lot_v))
+        for line in str(group.get("common_lines") or "").split("|"):
+            if line:
+                block_lines.setdefault(bk, set()).add(line)
+    for m in members:
+        bk = (str(m.get("plant") or ""), str(m.get("sefi") or ""))
+        block_members_all.setdefault(bk, []).append(m)
     group_facts = []
     for group in source:
         plant = str(group.get("plant") or "")
@@ -501,6 +542,33 @@ def constraint_summary_rows(
                         "cycle_stock_strategy": group.get("cycle_stock_strategy") or "single",
                         "equal_pck": bool(group.get("equal_pck_diagnostic")) if group.get("equal_pck_diagnostic") is not None else len(set(pcks)) == 1,
                     },
+                    "sefi": {
+                        "max_pv_lot_litres": max(block_lots.get((plant, sefi), []), default=None),
+                        "min_pv_lot_litres": min(block_lots.get((plant, sefi), []), default=None),
+                        "max_pv_lot_kg": max(block_kgs.get((plant, sefi), []), default=None),
+                        "pv_count": len(set(block_lots.get((plant, sefi), []))),
+                        "fini_count": len(block_members_all.get((plant, sefi), [])),
+                        "total_demand_litres": sum(
+                            float(m["forecast_litres_12m"])
+                            for m in block_members_all.get((plant, sefi), [])
+                            if m.get("forecast_litres_12m") not in (None, "")
+                        ),
+                        "has_high_runner": any(
+                            str(m.get("runner_class") or "").lower() == "high"
+                            for m in block_members_all.get((plant, sefi), [])
+                        ),
+                        "available_lines": sorted(block_lines.get((plant, sefi), set())),
+                        "line_count": len(block_lines.get((plant, sefi), set())),
+                        "frequency_code": (
+                            next(iter(freqs))
+                            if len(freqs := {
+                                str(m.get("production_frequency_code")).strip()
+                                for m in block_members_all.get((plant, sefi), [])
+                                if m.get("production_frequency_code") not in (None, "")
+                            }) == 1
+                            else None
+                        ),
+                    },
                     "members": member_records,
                 },
             )
@@ -564,6 +632,7 @@ def export_wheel(service, run_id: str, point_index: int) -> bytes:
         dict.fromkeys(
             [
                 *headers,
+                PRODUCT_WHEEL_ROC,
                 MANUAL_ROC,
                 *EXTRA_FIELDS,
                 "Effective eligible lines",
@@ -606,11 +675,15 @@ def export_wheel(service, run_id: str, point_index: int) -> bytes:
         },
         {
             "Field": "RoC selected PV / Batches per week",
-            "Meaning": "Wheel RoC of the subgroup in whole days: the batch coverage rounded like the workbook (Excel ROUND, at least 1 day). Batches per week = days per week / this RoC. Pallets do not change it. On the Production wheel sheet, Batches per week and Number of batches repeat for every FINI of the subgroup and must NOT be summed across rows; sum them on the Groups sheet instead.",
+            "Meaning": "Wheel RoC of the subgroup in whole days: the batch coverage rounded like the workbook (Excel ROUND, at least 1 day). Identical for all members of the subgroup; see Product wheel RoC (days) for each FINI's final wheel RoC. Batches per week = days per week / this RoC. Pallets do not change it. On the Production wheel sheet, Batches per week and Number of batches repeat for every FINI of the subgroup and must NOT be summed across rows; sum them on the Groups sheet instead.",
+        },
+        {
+            "Field": PRODUCT_WHEEL_ROC,
+            "Meaning": "Final wheel RoC in days assigned to each modeled FINI across both Single RoC and Runner multiple subgroups (RoC selected PV x Runner multiple). Equals RoC selected PV for Single RoC subgroups and Manual adjusted RoC for Runner multiple subgroups; blank for unassigned FINIs.",
         },
         {
             "Field": MANUAL_ROC,
-            "Meaning": "Filled only for subgroups using runner multiples: the FINI's wheel RoC in days = RoC selected PV x its runner multiple (1 = filled every batch, 2 = every 2nd batch). The SAP settings template uses it instead of RoC selected PV. Blank for Single RoC subgroups.",
+            "Meaning": "Filled only for subgroups using runner multiples: the FINI's wheel RoC in days = RoC selected PV x its runner multiple (1 = filled every batch, 2 = every 2nd batch). Kept for SAP settings template compatibility; blank for Single RoC subgroups. Use Product wheel RoC (days) to read the final RoC for all modeled products.",
         },
         {
             "Field": "Pallets as per subgroup",

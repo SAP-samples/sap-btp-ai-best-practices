@@ -246,6 +246,8 @@ def expand_strategy_variants(
     members: Mapping[tuple[str, str, str], CandidateMember],
     config,
     ratios: Mapping[tuple[str, str, str], float | None],
+    *,
+    sefi_stats=None,
 ) -> tuple[Candidate, ...]:
     """Add or substitute ``runner_multiple`` versions according to the policy mode.
 
@@ -283,7 +285,7 @@ def expand_strategy_variants(
                 continue
         variant = multiple_version(candidate)
         # Pool generation checked the rules on the single figures only.
-        if group_allowed(variant, group, config, ratios):
+        if group_allowed(variant, group, config, ratios, sefi_stats=sefi_stats):
             expanded.append(variant)
     return tuple(expanded)
 

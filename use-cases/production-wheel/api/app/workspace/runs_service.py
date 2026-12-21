@@ -9,7 +9,14 @@ from production_wheel.schemas import SolveRequest
 from .datasets_service import digest, now
 from .discovery import filter_records
 from .models import ExecutionBudget, RunDraft, RunSubmission
-from .plant_profiles import PROFILE_DEFAULT_KEYS, optimizer_view, profile_config, check_profile_source
+from .plant_profiles import (
+    PROFILE_DEFAULT_KEYS,
+    check_profile_source,
+    optimizer_view,
+    profile_config,
+    resolve_dataset_calendar,
+    upgrade_settings,
+)
 from .pv_mode_scope import pv_mode_differences
 from .run_budget import plant_rule_budget_warning
 
@@ -40,7 +47,19 @@ _MISSING = object()
 
 # Profile-owned config keys added after drafts were first stored, with the value an
 # older draft implicitly used (RunConfig defaults, JSON form).
-LEGACY_PROFILE_KEY_DEFAULTS = {"volume_matching": "exact", "matrix_volume_classes": []}
+LEGACY_PROFILE_KEY_DEFAULTS = {
+    "pv_mode": "OPTIMIZED",
+    "coverage_basis": "ADJUSTED_GROUP",
+    "coverage_mode": "PARETO",
+    "volume_matching": "exact",
+    "matrix_volume_classes": [],
+    "homogeneity_policy": {
+        "mode": "off",
+        "volume_weight": 1.0,
+        "pck_weight": 0.35,
+        "max_macro_degradation_pct": 0.5,
+    },
+}
 
 
 def _path_value(record, path):
@@ -89,10 +108,19 @@ class RunService:
             }
         )
         profile = self.get_plant_profile(plant_profile_id) if plant_profile_id else None
+        rows = []
+        p_cfg = {}
+        weeks_origin = "dataset"
         if profile:
             rows = self.repo.rows(dataset_id, "fini_master")
             check_profile_source(profile, rows)
-            config.update(profile_config(profile, rows))
+            p_cfg = profile_config(profile, rows, dataset["metadata"])
+            config.update(p_cfg)
+            _, _, weeks_origin = resolve_dataset_calendar(
+                dataset["metadata"],
+                rows,
+                upgrade_settings(profile["settings"])["demand_days_per_week"],
+            )
         draft = RunDraft(
             draft_id=uuid.uuid4().hex,
             dataset_id=dataset_id,
@@ -118,9 +146,28 @@ class RunService:
                     .get(key, "default"),
                 }
         if profile:
-            for key in profile_config(profile, rows):
+            for key in p_cfg:
+                if key == "demand_days":
+                    draft["parameter_sources"]["request.config.demand_days"] = {
+                        "origin": "dataset",
+                        "dataset_id": dataset_id,
+                        "dataset_parameter_origin": dataset["metadata"]
+                        .get("parameter_sources", {})
+                        .get("demand_days", "default"),
+                    }
+                    continue
+                if key == "productive_weeks" and weeks_origin == "dataset":
+                    draft["parameter_sources"]["request.config.productive_weeks"] = {
+                        "origin": "dataset",
+                        "dataset_id": dataset_id,
+                        "dataset_parameter_origin": dataset["metadata"]
+                        .get("parameter_sources", {})
+                        .get("productive_weeks", "user"),
+                    }
+                    continue
                 draft["parameter_sources"][f"request.config.{key}"] = {
-                    "origin": "plant_profile", "profile_id": profile["profile_id"],
+                    "origin": "plant_profile",
+                    "profile_id": profile["profile_id"],
                     "revision": profile["revision"],
                 }
         # Serialize draft creation with snapshot deletion to prevent orphan drafts.
@@ -232,7 +279,8 @@ class RunService:
         created = self.create_draft(previous["dataset_id"], previous["plant_profile_id"], previous.get("title", ""))
         # Values owned by the profile (matrix pairs, runner thresholds, rules, ...)
         # must come from the new revision; the UI's Save draft marks them explicit too.
-        profile_keys = set(profile_config(created["plant_profile"], [])) - PROFILE_DEFAULT_KEYS
+        dataset_metadata = self.inspect_dataset(created["dataset_id"])["metadata"]
+        profile_keys = set(profile_config(created["plant_profile"], [], dataset_metadata)) - PROFILE_DEFAULT_KEYS
         changed = {}
         for path, source in sorted((previous.get("parameter_sources") or {}).items()):
             parts = path.split(".")
@@ -307,6 +355,39 @@ class RunService:
                         .get("parameter_sources", {})
                         .get(key, "default"),
                     }
+            if merged.get("plant_profile"):
+                profile = merged["plant_profile"]
+                days_per_week = upgrade_settings(profile["settings"])["demand_days_per_week"]
+                new_rows = self.repo.rows(merged["dataset_id"], "fini_master")
+                new_days, new_weeks, weeks_origin = resolve_dataset_calendar(
+                    selected["metadata"], new_rows, days_per_week
+                )
+                if "request.config.demand_days" not in explicit_paths:
+                    merged["request"]["config"]["demand_days"] = new_days
+                    sources["request.config.demand_days"] = {
+                        "origin": "dataset",
+                        "dataset_id": selected["dataset_id"],
+                        "dataset_parameter_origin": selected["metadata"]
+                        .get("parameter_sources", {})
+                        .get("demand_days", "default"),
+                    }
+                if "request.config.productive_weeks" not in explicit_paths:
+                    merged["request"]["config"]["productive_weeks"] = new_weeks
+                    sources["request.config.productive_weeks"] = (
+                        {
+                            "origin": "dataset",
+                            "dataset_id": selected["dataset_id"],
+                            "dataset_parameter_origin": selected["metadata"]
+                            .get("parameter_sources", {})
+                            .get("productive_weeks", "user"),
+                        }
+                        if weeks_origin == "dataset"
+                        else {
+                            "origin": "plant_profile",
+                            "profile_id": profile["profile_id"],
+                            "revision": profile["revision"],
+                        }
+                    )
         sources.update({path: {"origin": "explicit"} for path in explicit_paths})
         self._apply_profile(merged, reject_overrides=True)
         value = RunDraft.model_validate(merged).model_dump(mode="json")
@@ -320,6 +401,15 @@ class RunService:
             },
         )
 
+    def _dataset_metadata_or_none(self, dataset_id):
+        """Read dataset metadata when available without failing synthetic run checks."""
+        if not dataset_id:
+            return None
+        try:
+            return self.inspect_dataset(dataset_id).get("metadata")
+        except KeyError:
+            return None
+
     def _apply_profile(self, draft, reject_overrides=False):
         """Apply only the frozen snapshot; reject attempts to alter its fixed controls."""
         profile = draft.get("plant_profile")
@@ -327,8 +417,9 @@ class RunService:
             return
         rows = self.repo.rows(draft["dataset_id"], "fini_master")
         check_profile_source(profile, rows)
+        dataset_metadata = self._dataset_metadata_or_none(draft.get("dataset_id"))
         fixed = {
-            key: value for key, value in profile_config(profile, rows).items()
+            key: value for key, value in profile_config(profile, rows, dataset_metadata).items()
             if key not in PROFILE_DEFAULT_KEYS
         }
         config = draft["request"]["config"]
@@ -339,6 +430,14 @@ class RunService:
                 # Drafts saved before volume classes lack these keys; read them as the
                 # RunConfig defaults (exact matching, no class map).
                 current = config.get(key, LEGACY_PROFILE_KEY_DEFAULTS.get(key))
+                if (
+                    isinstance(current, (int, float))
+                    and not isinstance(current, bool)
+                    and isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                ):
+                    if abs(float(current) - float(value)) <= 1e-8:
+                        continue
                 if current != value:
                     raise ValueError(f"{key} is fixed by the plant profile; change the profile instead")
         fixed["assign_filling_lines"] = fixed["assign_filling_lines"] or config.get("assign_filling_lines", False)
@@ -385,7 +484,12 @@ class RunService:
             raise ValueError("; ".join(message.message for message in result.messages))
         compiled = compile_request(request, inputs)
         if draft.get("plant_profile"):
-            fixed = profile_config(draft["plant_profile"], self.repo.rows(draft["dataset_id"], "fini_master"))
+            dataset_metadata = self._dataset_metadata_or_none(draft.get("dataset_id"))
+            fixed = profile_config(
+                draft["plant_profile"],
+                self.repo.rows(draft["dataset_id"], "fini_master"),
+                dataset_metadata,
+            )
             effective = compiled.config.model_dump(mode="json")
             for key, value in fixed.items():
                 if key in PROFILE_DEFAULT_KEYS or (key == "assign_filling_lines" and not value):
@@ -413,8 +517,313 @@ class RunService:
         rows = self.repo.rows(draft["dataset_id"], "fini_master")
         return pv_mode_differences(rows, request.get("scope") or [], request.get("config", {}).get("pv_mode", "FIXED"))
 
+    def precheck_profile_rules(
+        self,
+        dataset_id,
+        profile,
+        extra_rules=None,
+        *,
+        pv_mode=None,
+    ):
+        """Run the <1s aggregate LP feasibility pre-check on profile + candidate rules.
+
+        Args:
+            dataset_id: Published dataset identifier.
+            profile: Plant profile dict (with ``plant``, ``settings``, ``rules``,
+                ``matrix_rows``) or ``None`` for ad-hoc rules.
+            extra_rules: Optional list of additional ``BusinessConstraint`` dicts
+                (treated as approved for dry-run evaluation).
+            pv_mode: ``"OPTIMIZED"``, ``"FIXED"``, or ``None`` to use the profile's
+                ``pv_mode`` (or ``"OPTIMIZED"`` without a profile).
+
+        Returns:
+            ``production_wheel.precheck.precheck_rules`` diagnostic dict.
+        """
+        from production_wheel.precheck import precheck_rules
+        from production_wheel.scenarios import canonical_inputs_from_tables
+        from production_wheel.schemas import RunConfig
+
+        dataset = self.inspect_dataset(dataset_id)
+        settings = dataset["metadata"].get("settings", {})
+        effective_pv_mode = pv_mode or (
+            upgrade_settings(profile["settings"])["pv_mode"] if profile else "OPTIMIZED"
+        )
+        config_dict = {
+            "scenario_id": "precheck",
+            "coverage_mode": "PARETO",
+            "pv_mode": effective_pv_mode,
+            "matrix_mode": "OFF",
+        }
+        for key in ("demand_days", "productive_weeks", "canonical_factor"):
+            if key in settings:
+                config_dict[key] = settings[key]
+        tables = self.input_tables(
+            dataset_id,
+            ("fini_master", "production_versions", "production_version_masses"),
+        )
+        rows = tables["fini_master"]
+        if profile:
+            check_profile_source(profile, rows)
+            p_cfg = profile_config(profile, rows, dataset["metadata"])
+            config_dict.update(
+                demand_days=p_cfg["demand_days"],
+                productive_weeks=p_cfg["productive_weeks"],
+                coverage_basis=p_cfg["coverage_basis"],
+                runner_thresholds=p_cfg["runner_thresholds"],
+                runner_basis=p_cfg["runner_basis"],
+                cycle_stock_policy=p_cfg["cycle_stock_policy"],
+                homogeneity_policy=p_cfg["homogeneity_policy"],
+                matrix_mode=p_cfg["matrix_mode"],
+                matrix_pairs=p_cfg["matrix_pairs"],
+                volume_matching=p_cfg["volume_matching"],
+                matrix_volume_classes=p_cfg["matrix_volume_classes"],
+                group_size_overrides=p_cfg["group_size_overrides"],
+                assign_filling_lines=p_cfg["assign_filling_lines"],
+                business_rules=list(p_cfg["business_rules"]),
+            )
+            if "canonical_factor" in p_cfg:
+                config_dict["canonical_factor"] = p_cfg["canonical_factor"]
+        combined_rules = list(config_dict.get("business_rules") or [])
+        if extra_rules:
+            existing_ids = {r.get("constraint_id") for r in combined_rules}
+            for item in extra_rules:
+                rule_dict = dict(item)
+                rule_dict["approval_status"] = "approved"
+                rule_dict["enabled"] = True
+                if profile and not (rule_dict.get("scope") or {}).get("plant"):
+                    rule_dict["scope"] = {**(rule_dict.get("scope") or {}), "plant": profile["plant"]}
+                if rule_dict.get("constraint_id") in existing_ids:
+                    combined_rules = [
+                        rule_dict if r.get("constraint_id") == rule_dict.get("constraint_id") else r
+                        for r in combined_rules
+                    ]
+                else:
+                    combined_rules.append(rule_dict)
+                    existing_ids.add(rule_dict.get("constraint_id"))
+        config_dict["business_rules"] = combined_rules
+        config = RunConfig.model_validate(config_dict)
+        inputs = canonical_inputs_from_tables(tables)
+        if profile:
+            plant = profile["plant"]
+            from dataclasses import replace as dc_replace
+            inputs = dc_replace(
+                inputs,
+                members=tuple(m for m in inputs.members if m.plant == plant),
+                optimized_pv_members=tuple(m for m in inputs.optimized_pv_members if m.plant == plant),
+                production_versions=tuple(v for v in inputs.production_versions if v.plant == plant),
+            )
+        return precheck_rules(inputs, config)
+
+    def precheck_plant_datasets(
+        self,
+        profile,
+        extra_rules=None,
+        *,
+        pv_mode=None,
+        selected_dataset_id=None,
+        dataset_ids=None,
+    ):
+        """Evaluate a plant profile's rules across all published datasets of its plant.
+
+        Used from Plant Settings (where no single dataset is selected) and during
+        conversational constraint proposals so planners see whether a rule set is
+        feasible across every published snapshot of the plant.
+
+        Blocking policy:
+        - If ``selected_dataset_id`` is provided and evaluated, block iff it is blocking.
+        - Otherwise (e.g. Plant Settings with no selected dataset), block iff every
+          evaluated dataset of the plant is blocking. If only some datasets fail,
+          report ``status="partial"`` with explicit warnings naming the failing ones.
+        """
+        import time
+
+        pv_mode = pv_mode or upgrade_settings(profile["settings"])["pv_mode"]
+        if pv_mode not in ("OPTIMIZED", "FIXED"):
+            raise ValueError("pv_mode must be OPTIMIZED or FIXED")
+        started = time.perf_counter()
+        plant = str(profile["plant"])
+        if dataset_ids is not None:
+            candidates = [self.inspect_dataset(did) for did in dataset_ids]
+        else:
+            all_datasets = self.list_datasets({"plant": plant, "status": "published"})
+            # Sort non-selected datasets newest-first while keeping selected first.
+            selected_first = [d for d in all_datasets if d.get("dataset_id") == selected_dataset_id]
+            others = sorted(
+                [d for d in all_datasets if d.get("dataset_id") != selected_dataset_id],
+                key=lambda d: str(d.get("published_at") or d.get("created_at") or ""),
+                reverse=True,
+            )
+            candidates = selected_first + others
+
+        if not candidates:
+            return {
+                "scope": "plant_datasets",
+                "plant": plant,
+                "pv_mode": pv_mode,
+                "applicable": False,
+                "status": "no_datasets",
+                "feasible": True,
+                "blocking": False,
+                "dataset_count": 0,
+                "evaluated_count": 0,
+                "feasible_count": 0,
+                "borderline_count": 0,
+                "infeasible_count": 0,
+                "skipped_count": 0,
+                "selected_dataset_id": selected_dataset_id,
+                "elapsed_seconds": round(time.perf_counter() - started, 4),
+                "errors": [],
+                "warnings": [f"No published datasets exist for plant {plant} to pre-check rules against."],
+                "summary": f"No published datasets found for plant {plant}.",
+                "datasets": [],
+                "buckets": [],
+                "rule_diagnostics": [],
+                "min_achievable_peak_pct": None,
+                "min_achievable_spread_pct": None,
+                "soft_balance_diagnostics": [],
+            }
+
+        dataset_results = []
+        for ds in candidates:
+            did = ds["dataset_id"]
+            dname = ds.get("name") or did
+            published_at = ds.get("published_at") or ds.get("created_at")
+            is_selected = bool(selected_dataset_id and did == selected_dataset_id)
+            try:
+                res = self.precheck_profile_rules(did, profile, extra_rules=extra_rules, pv_mode=pv_mode)
+            except (KeyError, ValueError) as exc:
+                dataset_results.append({
+                    "dataset_id": did,
+                    "dataset_name": dname,
+                    "published_at": published_at,
+                    "is_selected": is_selected,
+                    "applicable": False,
+                    "status": "skipped",
+                    "feasible": False,
+                    "blocking": False,
+                    "elapsed_seconds": 0.0,
+                    "reason": str(exc),
+                    "errors": [],
+                    "warnings": [f"Skipped {dname}: {exc}"],
+                    "buckets": [],
+                    "rule_diagnostics": [],
+                    "min_achievable_peak_pct": None,
+                    "min_achievable_spread_pct": None,
+                    "soft_balance_diagnostics": [],
+                    "summary": f"Skipped: {exc}",
+                })
+                continue
+            dataset_results.append({
+                "dataset_id": did,
+                "dataset_name": dname,
+                "published_at": published_at,
+                "is_selected": is_selected,
+                **res,
+            })
+
+        evaluated = [item for item in dataset_results if item["status"] not in ("skipped", "not_applicable")]
+        applicable = bool(evaluated)
+        feasible_items = [item for item in evaluated if item["status"] == "feasible"]
+        unverified_items = [item for item in evaluated if item["status"] == "unverified"]
+        borderline_items = [item for item in evaluated if item["status"] == "borderline"]
+        infeasible_items = [item for item in evaluated if item.get("blocking") or item["status"] == "infeasible"]
+        skipped_items = [item for item in dataset_results if item["status"] == "skipped"]
+
+        selected_item = next((item for item in evaluated if item["is_selected"]), None)
+        if selected_item is not None:
+            blocking = bool(selected_item.get("blocking"))
+        else:
+            blocking = bool(evaluated) and len(infeasible_items) == len(evaluated)
+
+        if not applicable:
+            overall_status = "not_applicable"
+        elif blocking:
+            overall_status = "infeasible"
+        elif infeasible_items:
+            overall_status = "partial"
+        elif borderline_items:
+            overall_status = "borderline"
+        elif unverified_items and not feasible_items:
+            overall_status = "unverified"
+        else:
+            overall_status = "feasible"
+
+        aggregate_errors = []
+        aggregate_warnings = []
+        if blocking:
+            failing = [selected_item] if selected_item and selected_item.get("blocking") else infeasible_items
+            for item in failing:
+                prefix = f"[{item['dataset_name']}] "
+                for msg in item.get("errors") or [f"Rules are infeasible on {item['dataset_name']}."]:
+                    aggregate_errors.append(prefix + msg)
+        else:
+            for item in infeasible_items:
+                detail = (item.get("errors") or [item.get("summary") or "infeasible"])[0]
+                aggregate_warnings.append(
+                    f"Infeasible on dataset '{item['dataset_name']}': {detail}"
+                )
+        for item in borderline_items:
+            for msg in item.get("warnings") or []:
+                aggregate_warnings.append(f"[{item['dataset_name']}] {msg}")
+        for item in feasible_items + unverified_items:
+            for msg in item.get("warnings") or []:
+                aggregate_warnings.append(f"[{item['dataset_name']}] {msg}")
+        for item in skipped_items:
+            aggregate_warnings.append(f"Skipped dataset '{item['dataset_name']}': {item.get('reason')}")
+
+        primary = selected_item or (evaluated[0] if evaluated else dataset_results[0])
+        if not applicable:
+            summary = f"No demand-linear rules to pre-check across {len(dataset_results)} published dataset(s) of {plant}."
+        elif overall_status == "feasible":
+            summary = f"Feasible across all {len(evaluated)} evaluated published dataset(s) of {plant}."
+        elif overall_status == "borderline":
+            summary = (
+                f"Feasible/borderline across {len(evaluated)} evaluated dataset(s) of {plant} "
+                f"({len(borderline_items)} within the 5% rounding margin)."
+            )
+        elif overall_status == "partial":
+            failed_names = ", ".join(item["dataset_name"] for item in infeasible_items)
+            summary = (
+                f"Feasible on {len(feasible_items) + len(borderline_items)}/{len(evaluated)} evaluated "
+                f"dataset(s) of {plant}; infeasible on: {failed_names}."
+            )
+        else:
+            summary = (
+                f"Infeasible on {len(infeasible_items)}/{len(evaluated)} evaluated published dataset(s) of {plant}."
+            )
+
+        return {
+            "scope": "plant_datasets",
+            "plant": plant,
+            "pv_mode": pv_mode,
+            "applicable": applicable,
+            "status": overall_status,
+            "feasible": overall_status == "feasible",
+            "blocking": blocking,
+            "dataset_count": len(dataset_results),
+            "evaluated_count": len(evaluated),
+            "feasible_count": len(feasible_items),
+            "borderline_count": len(borderline_items),
+            "infeasible_count": len(infeasible_items),
+            "skipped_count": len(skipped_items),
+            "selected_dataset_id": selected_dataset_id,
+            "elapsed_seconds": round(time.perf_counter() - started, 4),
+            "errors": aggregate_errors,
+            "warnings": aggregate_warnings,
+            "summary": summary,
+            "datasets": dataset_results,
+            "buckets": primary.get("buckets", []),
+            "rule_diagnostics": primary.get("rule_diagnostics", []),
+            "min_achievable_peak_pct": primary.get("min_achievable_peak_pct"),
+            "min_achievable_spread_pct": primary.get("min_achievable_spread_pct"),
+            "soft_balance_diagnostics": primary.get("soft_balance_diagnostics", []),
+            "filling_roc_summary": primary.get("filling_roc_summary"),
+        }
+
     def validate_draft(self, draft_id):
         """Report effective request, modeled population, warnings, and blocking errors."""
+        from production_wheel.precheck import precheck_rules
+
         draft = self.get_draft(draft_id)
         # Products the chosen production version mode leaves out but the other mode
         # would include; the agent must tell the user before launching.
@@ -425,15 +834,46 @@ class RunService:
         profile_warnings = [profile_status["message"]] if profile_status and profile_status.get("message") else []
         try:
             compiled, members, coverage = self.checked_inputs(draft)
+            precheck = precheck_rules(compiled.inputs, compiled.config, predicates=compiled._predicates)
             # Plant-wide rules (selection bounds, preferred line) need a longer
             # wall time than the default on a full plant; warn, do not block.
             budget_warning = plant_rule_budget_warning(compiled.config, draft.get("budget"))
+            precheck_warnings = list(precheck.get("warnings") or [])
+            compile_warnings = [str(w.get("message") or w) for w in getattr(compiled, "warnings", ())]
+            if precheck.get("blocking"):
+                return {
+                    "valid": False,
+                    "errors": list(precheck.get("errors") or ["Plant rules are mathematically infeasible for this dataset."]),
+                    "warnings": [
+                        *profile_warnings,
+                        *pv_scope["warnings"],
+                        *compile_warnings,
+                        *precheck_warnings,
+                        *([budget_warning] if budget_warning else []),
+                    ],
+                    "pv_mode_scope": pv_scope,
+                    "effective_request": {
+                        **draft["request"],
+                        "config": compiled.config.model_dump(mode="json"),
+                    },
+                    "counts": {
+                        "modeled_fini_count": len(members),
+                        "block_count": len({m.block_key for m in members}),
+                    },
+                    "applied_constraints": list(compiled.applied),
+                    "matrix_coverage": coverage,
+                    "feasibility_precheck": precheck,
+                    "profile_status": profile_status,
+                    "revision": draft["revision"],
+                }
             return {
                 "valid": True,
                 "errors": [],
                 "warnings": [
                     *profile_warnings,
+                    *compile_warnings,
                     *pv_scope["warnings"],
+                    *precheck_warnings,
                     *([budget_warning] if budget_warning else []),
                     "Per-block solver seconds do not guarantee total elapsed time.",
                     "Business acceptance is not automatically assessed.",
@@ -449,6 +889,7 @@ class RunService:
                 },
                 "applied_constraints": list(compiled.applied),
                 "matrix_coverage": coverage,
+                **({"feasibility_precheck": precheck} if precheck.get("applicable") else {}),
                 "profile_status": profile_status,
                 "revision": draft["revision"],
             }
@@ -590,10 +1031,16 @@ class RunService:
 
     def list_runs(self, filters=None, include_removed=False):
         """List runs by dataset, lifecycle, parent and inclusive ISO creation bounds."""
+        filter_records([], filters, "runs")
+        sql_filters = {
+            k: v
+            for k, v in (filters or {}).items()
+            if k in ("dataset_id", "status") and isinstance(v, str)
+        }
         return filter_records(
             [
                 row
-                for row in self.repo.list("runs")
+                for row in self.repo.list("runs", sql_filters or None)
                 if include_removed or not row.get("removed_at")
             ],
             filters,

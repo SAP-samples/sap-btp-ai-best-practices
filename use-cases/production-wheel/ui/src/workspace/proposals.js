@@ -12,12 +12,13 @@
  */
 import { el } from "./dom.js";
 import { describeSapPatch } from "./sap_settings_form.js";
-import { matrixModeLabel, volumeMatchingLabel } from "./vocabulary.js";
+import { coverageBasisLabel, matrixModeLabel, pvModeLabel, volumeMatchingLabel } from "./vocabulary.js";
 
 const ACTION_LABELS = {
   add_constraint: "Add constraint",
   replace_constraint: "Change constraint",
   remove_constraint: "Remove constraint",
+  set_constraint_enabled: "Toggle constraint",
   update_settings: "Change profile settings",
 };
 
@@ -29,10 +30,21 @@ const ACTION_LABELS = {
 export function ruleSummary(rule) {
   const scope = rule.scope || {};
   const where = [scope.plant && `plant ${scope.plant}`, scope.sefi && `SEFI ${scope.sefi}`].filter(Boolean).join(", ") || "whole profile";
-  const kind = rule.kind === "selection_bound" ? "Limit across selected groups" : "Rule for every group";
+  let kind = "Rule for every group";
+  if (rule.kind === "selection_bound") {
+    kind = "Limit across selected groups";
+  } else if (rule.kind === "utilization_balance") {
+    const mode = rule.enforcement === "hard" ? "hard" : "soft/elastic";
+    const parts = [];
+    if (rule.max_spread != null) parts.push(`spread <= ${Math.round(rule.max_spread * 1000) / 10} pp`);
+    if (rule.max_utilization != null) parts.push(`peak <= ${Math.round(rule.max_utilization * 1000) / 10}%`);
+    const bucketCount = Array.isArray(rule.buckets) ? rule.buckets.length : 0;
+    kind = `Utilization balance (${mode}, ${bucketCount} buckets${parts.length ? `, ${parts.join(", ")}` : ""})`;
+  }
+  const deactivatedSuffix = rule.enabled === false ? " · Deactivated" : "";
   return {
     title: rule.description || rule.constraint_id,
-    meta: `${rule.constraint_id} · ${kind} · ${where}`,
+    meta: `${rule.constraint_id} · ${kind} · ${where}${deactivatedSuffix}`,
     source: rule.source_text || "",
   };
 }
@@ -69,6 +81,22 @@ function changeTarget(change) {
   return `${change.action} ${change.constraint?.constraint_id || change.constraint_id || "settings"}`;
 }
 
+/** Format compact cross-dataset feasibility pre-check lines for a proposal card. */
+function feasibilityLines(summary) {
+  if (!summary) return [];
+  const lines = [];
+  if (summary.summary) lines.push(`Feasibility check: ${summary.summary}`);
+  for (const item of summary.datasets || []) {
+    const tag = item.is_selected ? " (selected)" : "";
+    const metrics = [
+      item.min_achievable_peak_pct != null && `min peak ${item.min_achievable_peak_pct}%`,
+      item.min_achievable_spread_pct != null && `min spread ${item.min_achievable_spread_pct} pp`,
+    ].filter(Boolean).join(", ");
+    lines.push(`• ${item.dataset_name || item.dataset_id}${tag}: ${item.status}${metrics ? ` (${metrics})` : ""}`);
+  }
+  return lines;
+}
+
 /**
  * Summarize a proposal card's content without touching the DOM.
  * @param {object} proposal `profile_proposal` event from the chat stream.
@@ -81,9 +109,10 @@ export function describeProposal(proposal) {
     // match them to the rules they asked for.
     const lines = [];
     changes.forEach((change, index) => {
-      const part = describeProposal({ ...proposal, changes: undefined, change, matrix_summary: undefined });
+      const part = describeProposal({ ...proposal, changes: undefined, change, matrix_summary: undefined, feasibility_summary: undefined });
       lines.push(`${index + 1}. ${ACTION_LABELS[change.action] || "Profile change"}: ${part.lines[0] || ""}`, ...part.lines.slice(1));
     });
+    lines.push(...feasibilityLines(proposal.feasibility_summary));
     return {
       heading: `${changes.length} changes, saved together · ${proposal.profile_name} (revision ${proposal.profile_revision})`,
       lines,
@@ -101,6 +130,8 @@ export function describeProposal(proposal) {
   for (const [key, value] of Object.entries(change.settings || {})) {
     if (key === "matrix_mode") lines.push(`Compatibility mode: ${matrixModeLabel(value)}`);
     else if (key === "volume_matching") lines.push(`Volume matching: ${volumeMatchingLabel(value)}`);
+    else if (key === "pv_mode") lines.push(`Production version: ${pvModeLabel(value)}`);
+    else if (key === "coverage_basis") lines.push(`Coverage basis: ${coverageBasisLabel(value)}`);
     else if (key === "sap_settings") lines.push(...describeSapPatch(value));
     // Nested sections (runner_thresholds, cycle_stock_policy) are merged key by key on the server.
     else if (value && typeof value === "object") for (const [field, item] of Object.entries(value)) lines.push(`${key}.${field}: ${item}`);
@@ -123,6 +154,7 @@ export function describeProposal(proposal) {
       if (summary.unclassified_volumes?.length) lines.push(`Volumes without a class (a run would stop): ${summary.unclassified_volumes.join(", ")} L`);
     }
   }
+  lines.push(...feasibilityLines(proposal.feasibility_summary));
   return {
     heading: `${ACTION_LABELS[change.action] || "Profile change"} · ${proposal.profile_name} (revision ${proposal.profile_revision})`,
     lines,

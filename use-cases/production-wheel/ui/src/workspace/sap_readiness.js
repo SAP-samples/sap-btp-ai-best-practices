@@ -65,10 +65,15 @@ export function readinessLines(readiness) {
   return lines;
 }
 
-/** Label of a point for people: its decision label (B, CO1...) or "point N". */
+/** Normalize legacy "B" label to "Balanced". */
+function displayLabel(label) {
+  return label === "B" ? "Balanced" : label;
+}
+
+/** Label of a point for people: its decision label (Balanced, CO1...) or "point N". */
 function pointLabel(decisions, pointIndex) {
   const point = (decisions?.points || []).find((item) => Number(item.point_index) === Number(pointIndex));
-  return point?.decision_label || `point ${pointIndex}`;
+  return displayLabel(point?.decision_label) || `point ${pointIndex}`;
 }
 
 /**
@@ -87,7 +92,7 @@ export function offerModel(decisions, readiness, summary) {
   const selection = decisions?.selection || null;
   const pointIndex = selection?.point_index ?? decisions?.knee_point_index;
   if (pointIndex === null || pointIndex === undefined) return null;
-  const label = selection?.decision_label || pointLabel(decisions, pointIndex);
+  const label = displayLabel(selection?.decision_label) || pointLabel(decisions, pointIndex);
   const gaps = readinessLines(readiness);
   const suggestion = (readiness.suggestions || []).find((item) => item.status === "suggested") || null;
   const text = stale

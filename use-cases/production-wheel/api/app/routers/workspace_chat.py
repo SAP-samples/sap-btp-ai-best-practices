@@ -107,8 +107,8 @@ def _public_event(event: dict) -> dict | None:
         return {key: event[key] for key in ("type", "run_id", "run") if key in event}
     if event_type == "extraction_settings_proposal":
         return {key: event[key] for key in ("type", "proposal_id", "preview_id", "primary_filename",
-            "summary", "overrides", "modeled_codes", "modeled_rows", "total_rows", "all_available",
-            "warnings") if key in event}
+            "summary", "overrides", "source_horizon_days", "modeled_codes", "modeled_rows",
+            "total_rows", "all_available", "warnings") if key in event}
     if event_type == "profile_proposal":
         return {key: event[key] for key in ("type", "proposal_id", "profile_id", "profile_name",
             "plant", "profile_revision", "summary", "change", "changes", "matrix_summary") if key in event}

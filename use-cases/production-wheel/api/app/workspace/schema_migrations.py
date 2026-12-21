@@ -2,6 +2,8 @@
 
 - ``migrate_option_metrics``: additive typed columns for scalar metrics exported
   by early workspace bundles.
+- ``migrate_subgroup_columns``: widens numeric baseline subgroup columns to
+  ``NVARCHAR(5000)`` so alphanumeric subgroup labels persist cleanly.
 - ``migrate_runner_thresholds``: moves the high / medium / low runner cut-offs
   from SAP policy rows into each plant profile.
 - ``migrate_cycle_stock_policy``: moves the runner RoC multiple settings and the
@@ -295,3 +297,60 @@ def migrate_sap_settings(repo):
     if report["profiles"] or report["policy_rows_removed"]:
         log.warning("SAP settings migration: %s", report)
     return report
+
+
+SUBGROUP_TEXT_COLUMNS = (
+    ("PRODUCTION_WHEEL_DATA_BASELINE_GROUP_METRICS", "BASELINE_SUBGROUP"),
+    ("PRODUCTION_WHEEL_DATA_BASELINE_GROUPS_5_JUNE", "SUBGROUP"),
+    ("PRODUCTION_WHEEL_DATA_BASELINE_ASSIGNMENTS", "BASELINE_SUBGROUP"),
+    ("PRODUCTION_WHEEL_DATA_SAP_CHARACTER_CATALOG", "SUBGROUP"),
+    ("PRODUCTION_WHEEL_DATA_FINI_MASTER", "BASELINE_SUBGROUP"),
+    ("PRODUCTION_WHEEL_DATA_MEMBERS", "BASELINE_SUBGROUP"),
+    ("PRODUCTION_WHEEL_DATA_OPTION_MEMBERS", "BASELINE_SUBGROUP"),
+)
+
+
+def migrate_subgroup_columns(factory):
+    """Widen legacy numeric subgroup columns to NVARCHAR(5000) for alphanumeric codes.
+
+    Args:
+        factory: Runtime HANA connection factory for isolated schema transactions.
+    Returns:
+        ``{"migrated": ["TABLE.COLUMN", ...]}`` for widened columns.
+    """
+    migrated = []
+    connection = factory()
+    cursor = connection.cursor()
+    try:
+        for table, column in SUBGROUP_TEXT_COLUMNS:
+            cursor.execute(
+                "SELECT COLUMN_NAME, DATA_TYPE_NAME FROM SYS.TABLE_COLUMNS WHERE SCHEMA_NAME=CURRENT_SCHEMA AND TABLE_NAME=?",
+                (table,),
+            )
+            columns = dict(cursor.fetchall())
+            if column not in columns:
+                continue
+            col_type = columns[column]
+            if col_type in ("DOUBLE", "INTEGER"):
+                cursor.execute(
+                    f'ALTER TABLE "{table}" ALTER ("{column}" NVARCHAR(5000))'
+                )
+                # Strip '.0' produced when HANA converts integer-valued DOUBLEs to text.
+                cursor.execute(
+                    f'UPDATE "{table}" SET "{column}" = SUBSTRING("{column}", 1, LENGTH("{column}") - 2) WHERE "{column}" LIKE \'%.0\''
+                )
+                migrated.append(f"{table}.{column}")
+            elif col_type == "NVARCHAR":
+                continue
+            else:
+                raise RuntimeError(
+                    f"Incompatible subgroup column {table}.{column}: {col_type}"
+                )
+        connection.commit()
+        return {"migrated": migrated}
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()

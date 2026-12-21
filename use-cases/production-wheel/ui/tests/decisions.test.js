@@ -14,7 +14,7 @@ import {
 /** Nine frontier points: CO2..INV3 labelled around the knee at point 3, two unlabelled. */
 function scenarios(selection = null) {
   const labels = { 1: ["CO2", "changeover_oriented"], 2: ["CO1", "changeover_oriented"],
-    3: ["B", "balanced"], 4: ["INV1", "inventory_oriented"], 5: ["INV2", "inventory_oriented"],
+    3: ["Balanced", "balanced"], 4: ["INV1", "inventory_oriented"], 5: ["INV2", "inventory_oriented"],
     6: ["INV3", "inventory_oriented"] };
   return {
     knee_point_index: 3,
@@ -33,7 +33,7 @@ function scenarios(selection = null) {
 
 test("only the key points are shown by default", () => {
   assert.deepEqual(keyPoints(scenarios()).map((p) => p.decision_label),
-    ["CO2", "CO1", "B", "INV1", "INV2", "INV3"]);
+    ["CO2", "CO1", "Balanced", "INV1", "INV2", "INV3"]);
   assert.equal(scenarioRows(scenarios(), false).length, 6);
   assert.equal(scenarioRows(scenarios(), true).length, 8);
 });

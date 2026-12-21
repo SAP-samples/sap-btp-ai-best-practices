@@ -194,3 +194,39 @@ def test_parallel_and_sequential_pricing_agree():
         return sorted((round(p.demand_weighted_mean_coverage_days, 6), round(p.j_ch, 6)) for p in result.points)
 
     assert axes(1) == axes(2)
+
+
+def test_phase1_feasibility_overcomes_large_coverage_to_load_slope():
+    """Phase-I pure feasibility (base_cost=0) moves high-coverage-slope blocks out of an overloaded tank."""
+    from production_wheel.candidates import CandidateMember
+
+    # One block with tiny small-tank load (0.01 lots/day) but huge coverage increase when moving
+    # from PV1 (500 L) to PV2 (15000 L), so delta_coverage / delta_load >> initial slack_penalty.
+    members = (
+        CandidateMember("F1", "P", "S1", frozenset({"L1"}), 5_000.0, 50.0, 1.0, fixed_pv="PV1", fixed_lot_litres=500.0),
+    )
+    versions = (
+        ProductionVersion("P", "S1", "PV1", 500.0),
+        ProductionVersion("P", "S1", "PV2", 15000.0),
+    )
+    inputs = CanonicalInputs(Path("."), (), members, versions)
+    rule = tank_capacity_rule(0, 1000, 0.0, "zero-small-tank")
+    request = SolveRequest.model_validate({
+        "config": {
+            "coverage_mode": "PARETO",
+            "matrix_mode": "OFF",
+            "pv_mode": "OPTIMIZED",
+            "demand_days": 1000,
+            "productive_weeks": 200,
+        },
+        "constraints": [rule],
+    })
+    compiled = compile_request(request, inputs)
+    modeled = compiled.inputs.members_for(compiled.config)
+    pools = compiled.filter_pools(generate_candidate_pools(modeled, compiled.inputs.production_versions, compiled.config))
+    result = build_coupled_frontier(
+        pools, modeled, compiled.config, point_count=2, block_option_count=2,
+        per_block_total_seconds=10, block_worker_count=1, large_block_candidate_threshold=1,
+    )
+    assert result.points and not result.block_failures
+    assert all(sel.candidate.pv_id == "PV2" for sel in result.points[0].selected)

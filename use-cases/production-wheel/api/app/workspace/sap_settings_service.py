@@ -152,7 +152,7 @@ class SapSettingsService(SapSuggestionsMixin, SapInputsMixin):
         if not run.get("results_ready"):
             return {"run_id": run_id, "available": False,
                     "reason": f"results are not available yet (run status: {run.get('status')})"}
-        inputs = self.sap_inputs(run_id)
+        inputs = self.sap_inputs(run_id, run=run)
         selection = inputs.run.get("decision_selection")
         if point_index is not None:
             point, point_source = int(point_index), "requested"

@@ -59,6 +59,16 @@ def test_run_summary_excludes_replay_payload_and_reports_matrix_summary():
         {"plant_profile", "request", "source_request", "validation", "budget", "metadata"}
     )
 
+    # Runs created after horizon_days moved to the dataset read demand_days and pv_mode from request.config.
+    modern = {
+        **record,
+        "plant_profile": {**record["plant_profile"], "settings": {"demand_days_per_week": 5, "pv_mode": "FIXED"}},
+        "request": {"config": {"demand_days": 130, "pv_mode": "FIXED"}},
+    }
+    modern_summary = run_status(modern)
+    assert modern_summary["configuration"]["horizon_days"] == 130
+    assert modern_summary["configuration"]["pv_mode"] == "FIXED"
+
 
 def test_failure_diagnostics_summarizes_checkpoint_block_failures():
     """A failed run exposes bounded causal evidence instead of its raw checkpoint."""

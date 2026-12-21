@@ -3,7 +3,7 @@
  *
  * Nothing is selected or generated on its own: the notice names the scenario
  * (stored selection, else Balanced), lists what would be blocked and why, and
- * the user decides with one click ("Select B and generate"), asks the
+ * the user decides with one click ("Select Balanced and generate"), asks the
  * Assistant, or dismisses it. See offerModel in sap_readiness.js for the text.
  */
 import { el } from "./dom.js";

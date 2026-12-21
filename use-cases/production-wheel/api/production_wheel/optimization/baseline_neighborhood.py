@@ -198,7 +198,7 @@ def solve_baseline_neighborhood(
     ordered_pools = tuple(sorted(pools, key=lambda item: item.block_key))
     ordered_members = tuple(sorted(members, key=_member_key))
     candidates, coefficients = strategy_candidates(
-        _eligible_candidates(ordered_pools, config), ordered_members, config
+        _eligible_candidates(ordered_pools, config), ordered_members, config, pools=ordered_pools
     )
     baseline_indexes = _baseline_warm_start_indexes(candidates, ordered_members)
     completeness = (

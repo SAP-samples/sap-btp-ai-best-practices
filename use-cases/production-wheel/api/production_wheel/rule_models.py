@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from production_wheel.runners import CYCLE_STOCK_STRATEGIES, RUNNER_CLASSES
 
 
-FIELDS = frozenset("group.size group.common_lines group.selected_line group.pv_id group.pv_lot_litres group.pv_lot_kg group.batch_litres group.batch_count group.demand_litres group.coverage_days group.wheel_roc_days group.batches_per_week group.batches_per_day group.j_ch group.equal_pck group.cycle_stock_strategy member.fini_id member.volume member.pck member.runner member.runner_multiple member.sefi_ratio member.reference_coverage_days member.demand_litres member.xyz_x_dc_count member.xyz_y_dc_count member.xyz_z_dc_count member.primary_dc_count member.secondary_dc_count member.sales_scenario member.sales_network_scenario".split())
+FIELDS = frozenset("group.size group.common_lines group.selected_line group.pv_id group.pv_lot_litres group.pv_lot_kg group.batch_litres group.batch_count group.demand_litres group.coverage_days group.wheel_roc_days group.batches_per_week group.batches_per_day group.j_ch group.equal_pck group.cycle_stock_strategy sefi.max_pv_lot_litres sefi.min_pv_lot_litres sefi.max_pv_lot_kg sefi.pv_count sefi.fini_count sefi.total_demand_litres sefi.has_high_runner sefi.available_lines sefi.line_count sefi.frequency_code member.fini_id member.volume member.pck member.runner member.runner_multiple member.sefi_ratio member.reference_coverage_days member.demand_litres member.xyz_x_dc_count member.xyz_y_dc_count member.xyz_z_dc_count member.primary_dc_count member.secondary_dc_count member.sales_scenario member.sales_network_scenario".split())
 
 
 class RuleModel(BaseModel):
@@ -77,6 +77,8 @@ class BusinessRule(RuleModel):
     description: str | None = Field(default=None, max_length=2000)
     approval_status: Literal["draft", "approved", "rejected"] = "draft"
     enforcement: Literal["hard"] = "hard"
+    # Temporary pause toggle for plant-profile what-if testing without deleting the rule.
+    enabled: bool = True
 
 
 class GroupRule(BusinessRule):
@@ -105,7 +107,45 @@ class SelectionBound(BusinessRule):
         return self
 
 
-BusinessConstraint = Annotated[Union[GroupRule, SelectionBound], Field(discriminator="kind")]
+class UtilizationBucket(RuleModel):
+    """One named capacity bucket whose utilization is sum(measure) / capacity."""
+
+    label: str = Field(min_length=1, max_length=64)
+    measure: Expression
+    capacity: float = Field(gt=0)
+
+
+class UtilizationBalance(BusinessRule):
+    """Balance utilization L_k / C_k across K buckets using O(K) master rows.
+
+    Replaces O(K^2) pairwise balance rules with two continuous envelope variables
+    (u_min, u_max) and 2K linear inequalities. Under ``enforcement == "soft"``,
+    the coupled master minimizes total balance violation lexicographically before
+    tracing the (coverage, J_CH) Pareto frontier.
+    """
+
+    kind: Literal["utilization_balance"] = "utilization_balance"
+    enforcement: Literal["hard", "soft"] = "soft"
+    buckets: tuple[UtilizationBucket, ...] = Field(min_length=2, max_length=20)
+    max_spread: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_utilization: float | None = Field(default=None, gt=0.0, le=10.0)
+    elastic_tolerance: float = Field(default=0.01, ge=0.0, le=0.5)
+
+    @model_validator(mode="after")
+    def validate_balance(self):
+        """Require distinct bucket labels and at least one spread or peak target."""
+        labels = [b.label for b in self.buckets]
+        if len(set(labels)) != len(labels):
+            raise ValueError("utilization balance bucket labels must be unique")
+        if self.max_spread is None and self.max_utilization is None:
+            raise ValueError("utilization balance requires max_spread or max_utilization")
+        return self
+
+
+BusinessConstraint = Annotated[
+    Union[GroupRule, SelectionBound, UtilizationBalance],
+    Field(discriminator="kind"),
+]
 
 
 class MatrixPair(RuleModel):

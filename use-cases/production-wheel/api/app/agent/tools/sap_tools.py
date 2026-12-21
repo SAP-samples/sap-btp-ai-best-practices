@@ -72,17 +72,19 @@ def sap_tools(service: Any, context_id: str, emit: Callable[[dict[str, Any]], No
         """Store the scenario the user chose for SAP settings (direct write).
 
         Call only when the user asked to select a scenario or to generate SAP
-        settings for one. Give point_index, or decision_label such as "B", "CO2",
-        "INV1". A new selection deletes SAP settings generated for the previous
-        one: when cleared_previous_sap_settings would be true, confirm with the
-        user first (get_sap_settings_status shows last_summary)."""
+        settings for one. Give point_index, or decision_label such as "Balanced",
+        "CO2", "INV1". A new selection deletes SAP settings generated for the
+        previous one: when cleared_previous_sap_settings would be true, confirm
+        with the user first (get_sap_settings_status shows last_summary)."""
         run_id = selected_run(run_id)
         if point_index is None:
             if not decision_label:
-                raise ValueError("Give point_index or decision_label (B, CO1..CO3, INV1..INV3).")
+                raise ValueError("Give point_index or decision_label (Balanced, CO1..CO3, INV1..INV3).")
             scenarios = service.decision_scenarios(run_id)
+            raw = decision_label.strip().upper()
+            wanted = "BALANCED" if raw == "B" else raw
             matches = [p for p in scenarios.get("points", [])
-                       if str(p.get("decision_label") or "").upper() == decision_label.strip().upper()]
+                       if str(p.get("decision_label") or "").upper() == wanted]
             if len(matches) != 1:
                 labels = [p["decision_label"] for p in scenarios.get("points", []) if p.get("decision_label")]
                 raise ValueError(f"Unknown decision label {decision_label!r}; available: {', '.join(labels)}")

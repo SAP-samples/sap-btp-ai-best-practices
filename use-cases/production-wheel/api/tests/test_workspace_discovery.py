@@ -88,3 +88,23 @@ def test_http_discovery_exposes_dates_and_rejects_unknown_query_parameters():
     assert [row["dataset_id"] for row in response.json()["items"]] == ["late"]
     assert client.get("/api/runs", params={"created_to": "invalid"}).status_code == 422
     assert client.get("/api/datasets", params={"surprise": "x"}).status_code == 422
+
+
+def test_list_runs_and_datasets_push_indexed_filters_to_repository():
+    """Indexed filters reach repo.list() so HANA does not load unrelated NCLOB payloads."""
+    service = _service()
+    calls = []
+    original_list = service.repo.list
+
+    def spy_list(kind, filters=None):
+        calls.append((kind, filters))
+        return original_list(kind, filters)
+
+    service.repo.list = spy_list
+    assert len(service.list_runs({"dataset_id": "source", "status": "completed"})) == 2
+    assert len(service.list_datasets({"status": "published", "plant": "P"})) == 2
+    assert ("runs", {"dataset_id": "source", "status": "completed"}) in calls
+    assert ("datasets", {"status": "published"}) in calls
+    with pytest.raises(ValueError):
+        service.list_runs({"dataset_id": 123})
+    assert len(calls) == 2

@@ -149,6 +149,9 @@ def _overview(summary: dict[str, Any]) -> list[dict[str, Any]]:
         {"Item": "Changeovers per week with single RoC (KPI)", "Value": summary.get("kpi_single_changeovers_per_week")},
         {"Item": "Subgroups with runner multiples", "Value": summary.get("runner_multiple_subgroups")},
         {"Item": "FINIs with runner-adjusted RoC", "Value": summary.get("runner_adjusted_fini")},
+        {"Item": "Cycle stock rows with pallet conversion", "Value": summary.get("cycle_stock_with_pallet")},
+        {"Item": "Cycle stock rows without pallet conversion", "Value": summary.get("cycle_stock_without_pallet")},
+        {"Item": "DC links skipped (no wheel RoC / ABC)", "Value": summary.get("cycle_stock_dropped_no_abc")},
         {"Item": "Cycle stock policy", "Value": (
             f"{json.dumps(summary['cycle_stock_policy'], sort_keys=True)} ({summary.get('cycle_stock_policy_source')})"
             if summary.get("cycle_stock_policy") else "defaults (generated before the cycle stock strategy)")},
@@ -184,7 +187,7 @@ def export_sap_settings(service, run_id: str) -> bytes:
                         [{"Status": tab["status"], "Message": tab.get("message", "")}])
             continue
         write_sheet(book, sheet_name, [header for header, _ in columns],
-                    [{header: _clean(flag(row.get(name)) if name == "min_lot_identified" else row.get(name))
+                    [{header: _clean(flag(row.get(name)) if name in ("min_lot_identified", "applied") else row.get(name))
                       for header, name in columns} for row in source.view(view)])
     book.active = 0
     buffer = io.BytesIO()

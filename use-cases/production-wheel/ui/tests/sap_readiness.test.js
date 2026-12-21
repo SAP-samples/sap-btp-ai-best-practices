@@ -15,7 +15,7 @@ const READINESS = {
   suggestions: [{ status: "suggested", dataset_name: "Older", values: { calendar_odd_profile: "ODD-W1", calendar_even_profile: "EVEN-W2" } }],
   last_summary: null,
 };
-const DECISIONS = { knee_point_index: 5, selection: null, points: [{ point_index: 5, decision_label: "B" }] };
+const DECISIONS = { knee_point_index: 5, selection: null, points: [{ point_index: 5, decision_label: "Balanced" }] };
 
 test("quarter labels follow the calendar quarter", () => {
   assert.equal(currentQuarterLabel(new Date(2026, 0, 1)), "26Q1");
@@ -42,8 +42,8 @@ test("gap lines list blocked and partial tabs with their fix", () => {
 
 test("the offer names the balanced point without a selection and stays quiet when settings are current", () => {
   const offer = offerModel(DECISIONS, READINESS, null);
-  assert.equal(offer.text, "Run completed. Generate SAP settings for scenario B?");
-  assert.equal(offer.primaryLabel, "Select B and generate");
+  assert.equal(offer.text, "Run completed. Generate SAP settings for scenario Balanced?");
+  assert.equal(offer.primaryLabel, "Select Balanced and generate");
   assert.equal(offer.needsSelection, true);
   assert.equal(offer.pointIndex, 5);
   assert.match(offer.question, /blocked: Planning calendar/);

@@ -11,6 +11,8 @@ interface UI5ButtonElement extends HTMLElement {
   disabled: boolean;
   design: string;
   icon: string;
+  loading?: boolean;
+  loadingDelay?: number;
 }
 
 interface HTMLElementTagNameMap {

@@ -12,7 +12,9 @@ session context, like the selected dataset or run IDs.
 
 from __future__ import annotations
 
+import math
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,6 +62,8 @@ class PendingImport(BaseModel):
     enrichment_filename: str | None = Field(default=None, max_length=255)
     plant: str | None = Field(default=None, max_length=64)
     frequency_inventory: FrequencyInventory
+    source_horizon_days: float | None = Field(default=None, gt=0)
+    source_horizon_status: Literal["detected", "inconsistent", "missing"] | None = None
     overrides: dict = Field(default_factory=dict)
 
 
@@ -70,12 +74,15 @@ SETTING_HELP = {
         f"out of scope. Use the keyword '{ALL_AVAILABLE}' for every code in the workbook."
     ),
     "demand_days": (
-        "Days that convert total demand to daily demand. When not overridden, the import "
-        "uses the source horizon found in the workbook if there is one, otherwise 250."
+        "Days that convert total demand to daily demand. When pending_import.source_horizon_days "
+        "is present, leaving demand_days unset (default) uses that workbook horizon automatically; "
+        "never estimate demand days from months when source_horizon_days is detected. "
+        "Only defaults to 250 when no workbook source horizon is detected."
     ),
     "productive_weeks": (
-        "Productive weeks per year. When not overridden and the workbook gives a source "
-        "horizon, the import uses that horizon divided by five demand days per week."
+        "Productive weeks for the demand horizon. When not overridden on the dataset, "
+        "the plant profile's demand_days_per_week calculates it at optimization time "
+        "(and the workbook preview shows source_horizon_days / 5)."
     ),
     "canonical_factor": "Share of the nominal production-version lot size used as the effective batch (0 to 1].",
 }
@@ -150,6 +157,22 @@ def build_settings_proposal(
             f"{undetermined} FINI rows have no weekly frequency code "
             f"({', '.join(item['value'] for item in inventory['unrecognized'])}) and stay out of scope."
         )
+    detected_horizon = pending.get("source_horizon_days")
+    if (
+        detected_horizon is not None
+        and "demand_days" in overrides
+        and abs(float(overrides["demand_days"]) - float(detected_horizon)) > 1e-6
+    ):
+        detected_label = (
+            int(round(detected_horizon))
+            if math.isclose(float(detected_horizon), round(float(detected_horizon)), abs_tol=1e-6)
+            else detected_horizon
+        )
+        warnings.append(
+            f"Demand days override ({overrides['demand_days']}) differs from the workbook's "
+            f"detected source horizon ({detected_label} days). Leaving demand_days at default "
+            f"uses {detected_label} days automatically."
+        )
     rows_by_code = {item["code"]: item["rows"] for item in inventory.get("codes", [])}
     return {
         "type": "extraction_settings_proposal",
@@ -158,6 +181,7 @@ def build_settings_proposal(
         "primary_filename": pending["primary_filename"],
         "summary": summary.strip(),
         "overrides": overrides,
+        "source_horizon_days": detected_horizon,
         "modeled_codes": modeled_codes,
         "modeled_rows": sum(rows_by_code.get(code, 0) for code in modeled_codes),
         "total_rows": inventory.get("total_rows", 0),

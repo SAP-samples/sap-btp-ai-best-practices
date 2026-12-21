@@ -18,7 +18,7 @@ from app.workspace.plant_profiles import (MAX_BATCH_CHANGES, apply_profile_chang
 from production_wheel.volume_classes import NEAREST_CLASS, label_sort_key
 from app.workspace.matrix_description import expand_matrix_description, summarize_matrix_change
 from .dataset_views import dataset_list_entry
-from .draft_views import compact_draft, compact_validation
+from .draft_views import compact_draft, compact_rule, compact_validation
 from .result_overview import result_overview
 from .sap_tools import sap_tools
 
@@ -55,8 +55,12 @@ def workspace_tools(
         }
 
     def profile_summary(profile):
-        """Keep matrix metadata concise; the service retains all frozen matrix rows."""
-        return {key: value for key, value in profile.items() if key != "matrix_rows"} | {"matrix_pair_count": len(profile.get("matrix_rows", []))}
+        """Keep matrix metadata and rule ASTs concise; the service retains full records."""
+        rules = [compact_rule(rule) for rule in (profile.get("rules") or [])]
+        return (
+            {key: value for key, value in profile.items() if key not in {"matrix_rows", "rules"}}
+            | {"rules": rules, "matrix_pair_count": len(profile.get("matrix_rows", []))}
+        )
 
     @tool
     def list_plant_profiles() -> list:
@@ -82,6 +86,83 @@ def workspace_tools(
         patch = (change.get("settings") or {}).get("volume_matching")
         return patch or upgrade_settings(profile.get("settings") or {})["volume_matching"]
 
+    def _precheck_proposed_profile(resulting_profile):
+        """Run the <1s aggregate LP pre-check across all published datasets of the profile's plant."""
+        dataset_id = service.context(context_id).get("dataset_id")
+        if hasattr(service, "precheck_plant_datasets"):
+            try:
+                return service.precheck_plant_datasets(
+                    resulting_profile, selected_dataset_id=dataset_id
+                )
+            except (KeyError, ValueError):
+                return None
+        if not dataset_id or not hasattr(service, "precheck_profile_rules"):
+            return None
+        try:
+            return service.precheck_profile_rules(dataset_id, resulting_profile)
+        except (KeyError, ValueError):
+            return None
+
+    def _proposal_feasibility_summary(precheck):
+        """Build a compact cross-dataset summary attached to profile_proposal cards."""
+        if not precheck or not precheck.get("applicable"):
+            return None
+        return {
+            "plant": precheck.get("plant"),
+            "status": precheck.get("status"),
+            "blocking": bool(precheck.get("blocking")),
+            "dataset_count": precheck.get("dataset_count"),
+            "evaluated_count": precheck.get("evaluated_count"),
+            "feasible_count": precheck.get("feasible_count"),
+            "borderline_count": precheck.get("borderline_count"),
+            "infeasible_count": precheck.get("infeasible_count"),
+            "summary": precheck.get("summary") or "",
+            "warnings": list(precheck.get("warnings") or [])[:5],
+            "datasets": [
+                {
+                    "dataset_id": item.get("dataset_id"),
+                    "dataset_name": item.get("dataset_name"),
+                    "status": item.get("status"),
+                    "is_selected": bool(item.get("is_selected")),
+                    "min_achievable_peak_pct": item.get("min_achievable_peak_pct"),
+                    "min_achievable_spread_pct": item.get("min_achievable_spread_pct"),
+                }
+                for item in (precheck.get("datasets") or [])
+            ],
+        }
+
+    def _compact_tool_precheck(precheck):
+        """Return a compact feasibility payload so multi-dataset plants never overflow tool context limits."""
+        if not precheck:
+            return precheck
+        compact = {
+            k: v for k, v in precheck.items()
+            if k not in ("datasets", "rule_diagnostics", "warnings", "errors")
+        }
+        compact["errors"] = list(precheck.get("errors") or [])[:6]
+        compact["warnings"] = list(precheck.get("warnings") or [])[:8]
+        compact["rule_diagnostics"] = [
+            d for d in (precheck.get("rule_diagnostics") or [])
+            if d.get("status") != "feasible"
+        ][:10]
+        if "datasets" in precheck:
+            compact["datasets"] = [
+                {
+                    "dataset_id": item.get("dataset_id"),
+                    "dataset_name": item.get("dataset_name"),
+                    "is_selected": bool(item.get("is_selected")),
+                    "status": item.get("status"),
+                    "blocking": bool(item.get("blocking")),
+                    "min_achievable_peak_pct": item.get("min_achievable_peak_pct"),
+                    "min_achievable_spread_pct": item.get("min_achievable_spread_pct"),
+                    "summary": item.get("summary") or "",
+                    "errors": list(item.get("errors") or [])[:2],
+                    "warnings": list(item.get("warnings") or [])[:2],
+                }
+                for item in (precheck.get("datasets") or [])
+            ]
+        return compact
+
     def propose(profile, change, summary):
         """Validate a change against the stored profile and show it to the user for approval.
 
@@ -89,8 +170,23 @@ def workspace_tools(
         Approve, through the same apply_profile_change validation and revision check.
         """
         proposal = proposal_event(profile, summary)
-        apply_profile_change(profile, change)
+        resulting = apply_profile_change(profile, change)
+        precheck = _precheck_proposed_profile(resulting) if change.get("constraint") is not None else None
+        if precheck and precheck.get("blocking"):
+            return {
+                "status": "infeasible_proposal_blocked",
+                "feasibility_precheck": _compact_tool_precheck(precheck),
+                "note": (
+                    "No approval card was shown because this rule set is mathematically infeasible "
+                    "beyond the rounding margin (on the selected dataset or across all published datasets of this plant). "
+                    "Report the per-dataset bucket limits and suggest a feasible alternative "
+                    "(e.g. uniform peak caps or soft utilization_balance)."
+                ),
+            }
         proposal["change"] = change
+        feas_summary = _proposal_feasibility_summary(precheck)
+        if feas_summary is not None:
+            proposal["feasibility_summary"] = feas_summary
         if change.get("matrix_rows") is not None:
             # Reviewable difference shown on the card and returned to the model,
             # so neither has to read every ordered pair.
@@ -112,7 +208,10 @@ def workspace_tools(
                         reclassified_volumes=preview["reclassified_volumes"],
                         unclassified_volumes=[item["volume"] for item in preview["dataset_volumes"]
                                               if item.get("proposed_class") is None])
-        return show_card(proposal, [change])
+        result = show_card(proposal, [change])
+        if precheck and precheck.get("applicable"):
+            result["feasibility_precheck"] = _compact_tool_precheck(precheck)
+        return result
 
     def show_card(proposal, changes):
         """Emit a validated proposal card and build the tool result for the model.
@@ -235,9 +334,81 @@ def workspace_tools(
                 raise ValueError(f"change {position}: {exc}") from exc
         profile = selected_profile(profile_id)
         proposal = proposal_event(profile, summary)
-        apply_profile_changes(profile, built)
+        resulting = apply_profile_changes(profile, built)
+        precheck = _precheck_proposed_profile(resulting)
+        if precheck and precheck.get("blocking"):
+            return {
+                "status": "infeasible_proposal_blocked",
+                "feasibility_precheck": _compact_tool_precheck(precheck),
+                "note": (
+                    "No approval card was shown because these rules are mathematically infeasible "
+                    "beyond the rounding margin (on the selected dataset or across all published datasets of this plant). "
+                    "Report the per-dataset bucket limits and suggest a feasible alternative "
+                    "(e.g. uniform peak caps or soft utilization_balance)."
+                ),
+            }
         proposal["changes"] = built
-        return show_card(proposal, built)
+        feas_summary = _proposal_feasibility_summary(precheck)
+        if feas_summary is not None:
+            proposal["feasibility_summary"] = feas_summary
+        result = show_card(proposal, built)
+        if precheck and precheck.get("applicable"):
+            result["feasibility_precheck"] = _compact_tool_precheck(precheck)
+        return result
+
+    @tool
+    def check_rule_feasibility(
+        rules: list[dict] | None = None,
+        dataset_id: str | None = None,
+        profile_id: str | None = None,
+        pv_mode: str | None = None,
+        include_profile_rules: bool = True,
+    ) -> dict:
+        """Run the <1s aggregate LP feasibility & tank-utilization envelope pre-check.
+
+        Use this before proposing tank capacity limits, zone capacity limits, or
+        utilization balance rules.
+        - When ``dataset_id`` is explicitly passed: checks that single dataset.
+        - When ``dataset_id`` is omitted and a plant profile is selected (e.g. on
+          Plant Settings or Optimizer): systematically evaluates ALL published
+          datasets of that plant and returns a per-dataset table (``datasets``)
+          plus aggregate status, warnings, and bucket envelopes.
+        rules: optional list of candidate selection_bound or utilization_balance rules
+            to test (combined with the profile's existing rules when include_profile_rules
+            is true).
+        Returns status ("feasible" | "borderline" | "partial" | "infeasible" | "not_applicable" | "no_datasets"),
+        per-dataset results when sweeping a plant, per-bucket achievable
+        [min_utilization_pct, max_utilization_pct] and eligible SEFI counts,
+        min_achievable_peak_pct, min_achievable_spread_pct, and errors/warnings.
+        """
+        context = service.context(context_id)
+        resolved_profile_id = profile_id or context.get("plant_profile_id")
+        profile = service.get_plant_profile(resolved_profile_id) if resolved_profile_id else None
+        if profile and not include_profile_rules:
+            profile = {**profile, "rules": []}
+        if dataset_id:
+            return _compact_tool_precheck(
+                service.precheck_profile_rules(
+                    dataset_id, profile, extra_rules=rules or [], pv_mode=pv_mode
+                )
+            )
+        if profile and hasattr(service, "precheck_plant_datasets"):
+            return _compact_tool_precheck(
+                service.precheck_plant_datasets(
+                    profile,
+                    extra_rules=rules or [],
+                    pv_mode=pv_mode,
+                    selected_dataset_id=context.get("dataset_id"),
+                )
+            )
+        resolved_dataset = context.get("dataset_id")
+        if not resolved_dataset:
+            raise ValueError("Select a plant profile or dataset, or pass dataset_id / profile_id before checking rule feasibility")
+        return _compact_tool_precheck(
+            service.precheck_profile_rules(
+                resolved_dataset, profile, extra_rules=rules or [], pv_mode=pv_mode
+            )
+        )
 
     @tool
     def propose_profile_settings(
@@ -248,11 +419,15 @@ def workspace_tools(
     ) -> dict:
         """Propose changing fixed profile settings and/or replacing the volume matrix.
 
-        settings_patch: subset of horizon_days, demand_days_per_week,
+        settings_patch: subset of demand_days_per_week, pv_mode (OPTIMIZED or FIXED),
+            coverage_basis (ADJUSTED_GROUP, BASE_GROUP, or WORST_FINI),
             runner_thresholds (high_max_days, low_min_days, high_max_ratio, low_min_ratio),
             cycle_stock_policy (mode single / runner_multiple / optimizer_choice,
             high_min_days, medium_min_days, low_min_days, medium_batch_factor,
-            max_days, mixed_groups_only), runner_basis, matrix_mode, maximum_group_size,
+            max_days, mixed_groups_only, max_days_enforcement multiples_only /
+            filling_roc_with_exceptions), homogeneity_policy (mode off /
+            bounded_secondary, volume_weight, pck_weight, max_macro_degradation_pct),
+            runner_basis, matrix_mode, volume_matching, maximum_group_size,
             sap_settings (rules of the SAP settings generated after a run; read live, so
             no re-run is needed): calendar_odd_profile / calendar_even_profile
             ("<profile>-<calendar>" plant customizing codes, must differ),
@@ -342,11 +517,14 @@ def workspace_tools(
     def get_pending_import() -> dict:
         """Read the workbook chosen on the Datasets page but not yet extracted.
 
-        Returns its file names, plant, the production frequency codes found in the
-        workbook with FINI row counts (plus values without a weekly code), the
-        overrides already applied, the defaults and what each setting means.
+        Returns its file names, plant, ``source_horizon_days`` and
+        ``source_horizon_status`` (detected / inconsistent / missing), the
+        production frequency codes found in the workbook with FINI row counts
+        (plus values without a weekly code), the overrides already applied, the
+        defaults and what each setting means.
         Call this before discussing or proposing extraction settings; never ask the
-        user to type the frequency codes."""
+        user to type the frequency codes or estimate demand days from months when
+        ``source_horizon_days`` is detected."""
         return pending_import_summary(service.context(context_id).get("pending_import"))
 
     @tool
@@ -497,9 +675,10 @@ def workspace_tools(
     def recreate_draft_with_current_profile(draft_id: str) -> dict:
         """Create a new draft from the current plant profile revision of an outdated draft.
 
-        Keeps the dataset, title and the scenario's own explicit choices (production
-        version mode, compatibility mode, budget, scenario constraints); values the
-        profile owns come from the new revision. The old draft stays unchanged.
+        Keeps the dataset, title and the scenario's own explicit choices (budget,
+        scope, scenario constraints); values the profile owns (including PV mode,
+        coverage basis, compatibility mode, micro-homogeneity, matrix, rules and
+        group cap) come from the new revision. The old draft stays unchanged.
         Returns the new draft, carried_over paths and skipped paths with reasons;
         tell the user about skipped values. Validate the new draft before launch."""
         result = service.recreate_draft_with_current_profile(draft_id)
@@ -755,6 +934,7 @@ def workspace_tools(
         get_plant_profile_details,
         propose_profile_constraint,
         propose_profile_constraints,
+        check_rule_feasibility,
         propose_profile_settings,
         get_dataset_volume_coverage,
         get_pending_import,

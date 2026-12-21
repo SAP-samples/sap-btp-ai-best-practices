@@ -8,14 +8,17 @@ test("profile identity persists and draft edits preserve fixed profile controls"
   const storage = {setItem(_key, value) {saved = value;}, getItem() {return saved;}};
   persistSelection(storage, {plant_profile_id: "profile-1", settings: {private: true}});
   assert.deepEqual(restoreSelection(storage), {plant_profile_id: "profile-1"});
-  const draft = {revision: 2, plant_profile_id: "profile-1", request: {config: {matrix_mode: "HARD", group_size: {base_limit: 4}}}};
-  const result = mergeDraft(draft, {title: " Scenario ", matrix: "OFF", cap: "100", scope: "[]", constraints: "[]", budget: "{}"});
+  const draft = {revision: 2, plant_profile_id: "profile-1", request: {config: {matrix_mode: "HARD", pv_mode: "OPTIMIZED", group_size: {base_limit: 4}}}};
+  const result = mergeDraft(draft, {title: " Scenario ", scope: "[]", constraints: "[]", budget: "{}"});
   assert.equal(result.title, "Scenario");
-  // The profile mode is only a default: the scenario selection is sent.
-  assert.equal(result.request.config.matrix_mode, "OFF");
+  // Profile-backed drafts keep all profile-owned config keys untouched.
+  assert.equal(result.request.config.matrix_mode, "HARD");
+  assert.equal(result.request.config.pv_mode, "OPTIMIZED");
   assert.equal(result.request.config.group_size.base_limit, 4);
   const thresholds = {high_max_days: 10, low_min_days: 80, high_max_ratio: 3, low_min_ratio: 10};
-  const summary = profileSummary({name: "Profile", plant: "1", revision: 2, settings: {runner_thresholds: thresholds}});
+  const summary = profileSummary({name: "Profile", plant: "1", revision: 2, settings: {demand_days_per_week: 5, pv_mode: "FIXED", coverage_basis: "BASE_GROUP", runner_thresholds: thresholds}});
+  assert.doesNotMatch(summary, /Horizon/);
+  assert.match(summary, /5 demand days\/week; production version: Fixed source PV; coverage basis: Batch-based group coverage/);
   assert.match(summary, /High runner: one full batch lasts 10 days or less, or it lasts at most 3 times/);
   assert.match(summary, /Low runner: one batch lasts 80 days or more and at least 10 times/);
   assert.match(summary, /Medium runner: everything in between/);
@@ -31,6 +34,10 @@ test("cycle stock sentence explains each mode with the profile numbers", () => {
   assert.match(cycleStockDefinition({...policy, mode: "optimizer_choice"}), /Optimizer chooses\. For subgroups that mix runner classes/);
   assert.match(cycleStockDefinition({...policy, mode: "optimizer_choice", mixed_groups_only: false}), /For every subgroup/);
   assert.match(cycleStockDefinition({}), /Single RoC.*capped at \? days/);
+  assert.match(
+    cycleStockDefinition({...policy, max_days_enforcement: "filling_roc_with_exceptions"}),
+    /Maximum filling RoC is enforced at <= 200 days across all SEFIs/,
+  );
   assert.match(profileSummary({name: "P", plant: "1", revision: 1, settings: {cycle_stock_policy: policy}}), /Cycle stock: Single RoC/);
 });
 
@@ -87,8 +94,10 @@ test("compatibility modes show readable labels while keeping stored values", asy
   assert.equal(matrixModeLabel("UNKNOWN"), "UNKNOWN");
   // Select values stay API identifiers, so saved drafts and profiles are unaffected.
   assert.match(matrixModeOptions(), /<option value="DIAGNOSTIC">Prefer compatible<\/option>/);
-  const card = describeProposal({ profile_name: "P", profile_revision: 1, change: { action: "update_settings", settings: { matrix_mode: "DIAGNOSTIC" } } });
+  const card = describeProposal({ profile_name: "P", profile_revision: 1, change: { action: "update_settings", settings: { matrix_mode: "DIAGNOSTIC", pv_mode: "FIXED", coverage_basis: "BASE_GROUP" } } });
   assert.ok(card.lines.includes("Compatibility mode: Prefer compatible"));
+  assert.ok(card.lines.includes("Production version: Fixed source PV"));
+  assert.ok(card.lines.includes("Coverage basis: Batch-based group coverage (BASE_GROUP)"));
 });
 
 test("volume matching labels, class label order and reclassification lines on the card", async () => {
