@@ -42,7 +42,7 @@ def test_convex_curve_knee_and_three_neighbours_per_side() -> None:
     result = classify_frontier(_curve(range(1, 10)))
     assert result["knee_point_index"] == 3
     assert result["chord_slope"] == pytest.approx(-1 / 9)
-    assert _labels(result) == {"CO2": 1, "CO1": 2, "B": 3, "INV1": 4, "INV2": 5, "INV3": 6}
+    assert _labels(result) == {"CO2": 1, "CO1": 2, "Balanced": 3, "INV1": 4, "INV2": 5, "INV3": 6}
     classes = {p["point_index"]: p["decision_class"] for p in result["points"]}
     assert classes[3] == BALANCED
     assert classes[1] == CHANGEOVER_ORIENTED
@@ -79,7 +79,7 @@ def test_side_with_fewer_points_takes_what_exists() -> None:
         {"point_index": 4, "j_ch": 20, "demand_weighted_mean_coverage_days": 12},
         {"point_index": 5, "j_ch": 40, "demand_weighted_mean_coverage_days": 11},
     ]
-    assert _labels(classify_frontier(rows)) == {"CO1": 1, "B": 2, "INV1": 3, "INV2": 4, "INV3": 5}
+    assert _labels(classify_frontier(rows)) == {"CO1": 1, "Balanced": 2, "INV1": 3, "INV2": 4, "INV3": 5}
 
 
 def test_single_point_is_balanced_and_invalid_points_are_excluded() -> None:
@@ -92,7 +92,7 @@ def test_single_point_is_balanced_and_invalid_points_are_excluded() -> None:
         {"point_index": 4, "j_ch": "nan", "demand_weighted_mean_coverage_days": 25},
     ]
     result = classify_frontier(rows)
-    assert _labels(result) == {"B": 1}
+    assert _labels(result) == {"Balanced": 1}
     assert result["chord_slope"] is None
     assert {item["point_index"]: item["reason"] for item in result["excluded"]} == {
         2: "failed_validation",

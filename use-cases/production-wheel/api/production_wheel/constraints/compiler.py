@@ -37,7 +37,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from production_wheel.candidates import Candidate, CandidateMember, CandidatePool, rebuild_pool
-from production_wheel.rule_models import GroupRule, SelectionBound
+from production_wheel.rule_models import GroupRule, SelectionBound, UtilizationBalance
 from production_wheel.schemas import (
     AllowedPVsConstraint,
     CannotLinkConstraint,
@@ -102,6 +102,7 @@ class CompiledRequest:
     config: RunConfig
     applied: tuple[dict[str, object], ...]
     _predicates: tuple[CandidatePredicate, ...]
+    warnings: tuple[dict[str, object], ...] = ()
 
     def filter_pools(
         self, pools: Iterable[CandidatePool]
@@ -150,51 +151,80 @@ def compile_request(request: SolveRequest, inputs: "CanonicalInputs") -> Compile
         raise ConstraintCompileError(f"constraint kinds not yet supported by the compiler: {detail}")
 
     applied: list[dict[str, object]] = []
+    warnings_list: list[dict[str, object]] = []
+    warn_missing = request.config.missing_id_policy == "warn_and_skip"
 
     # Scope the active PV population, including optimized-only eligible FINIs.
     active_members = inputs.members_for(request.config)
     if active_members is not inputs.members:
         inputs = replace(inputs, members=active_members)
-    kept_ids = _resolve_member_scope(request, inputs, applied)
+    kept_ids = _resolve_member_scope(request, inputs, applied, warnings_list, warn_missing=warn_missing)
     filtered_inputs = _filter_inputs(inputs, kept_ids)
     if not filtered_inputs.members:
         raise ConstraintCompileError("solve scope and dispositions removed every modeled FINI")
 
-    config = _merge_group_size_caps(request, filtered_inputs, applied)
-    _check_link_components(request, filtered_inputs, config)
-    rules = (*config.business_rules, *(c for c in request.constraints if isinstance(c, (GroupRule, SelectionBound))))
-    if len({r.constraint_id for r in rules}) != len(rules):
+    config = _merge_group_size_caps(request, filtered_inputs, applied, warnings_list, warn_missing=warn_missing)
+    skipped_link_ids = _check_link_components(request, filtered_inputs, config, warnings_list, warn_missing=warn_missing)
+    all_rules = (*config.business_rules, *(c for c in request.constraints if isinstance(c, (GroupRule, SelectionBound, UtilizationBalance))))
+    if len({r.constraint_id for r in all_rules}) != len(all_rules):
         raise ConstraintCompileError("business rule identifiers must be unique across profile and scenario")
-    for rule in rules:
+    kept_rules = []
+    for rule in all_rules:
         if rule.approval_status != "approved":
             raise ConstraintCompileError(f"business rule {rule.constraint_id} requires approval")
         if not any(_scope_matches(m.block_key, rule.scope) for m in filtered_inputs.members):
+            if warn_missing and rule.scope.sefi is not None:
+                warnings_list.append({
+                    "code": "MISSING_SEFI_RULE_SKIPPED",
+                    "constraint_id": rule.constraint_id,
+                    "sefi": rule.scope.sefi,
+                    "plant": rule.scope.plant,
+                    "message": f"Business rule {rule.constraint_id} targets SEFI {rule.scope.sefi} which is absent from this dataset; skipped.",
+                })
+                continue
             raise ConstraintCompileError(f"business rule {rule.constraint_id} matches no modeled block")
+        kept_rules.append(rule)
         applied.append({"effect": rule.kind, "constraint_id": rule.constraint_id,
             "rule": rule.model_dump(mode="json")})
-    config = RunConfig.model_validate({**config.model_dump(), "business_rules": rules})
-    predicates = _candidate_predicates(request, applied)
+    config = RunConfig.model_validate({**config.model_dump(), "business_rules": tuple(kept_rules)})
+    predicates = _candidate_predicates(
+        request, filtered_inputs, applied, warnings_list,
+        warn_missing=warn_missing, skipped_ids=skipped_link_ids,
+    )
 
     return CompiledRequest(
         inputs=filtered_inputs,
         config=config,
         applied=tuple(applied),
         _predicates=tuple(predicates),
+        warnings=tuple(warnings_list),
     )
 
 
-def _check_link_components(request, inputs, config):
+def _check_link_components(request, inputs, config, warnings_list, *, warn_missing: bool = False) -> set[str]:
     """Reject linked components crossing scope or exceeding their actual block cap."""
+    by_id = {m.fini_id: m for m in inputs.members}
+    skipped_ids: set[str] = set()
     groups = []
     for rule in request.constraints:
         if isinstance(rule, MustLinkConstraint):
+            missing = sorted(set(rule.materials) - by_id.keys())
+            if missing and warn_missing:
+                skipped_ids.add(rule.constraint_id)
+                warnings_list.append({
+                    "code": "MISSING_FINI_CONSTRAINT_SKIPPED",
+                    "constraint_id": rule.constraint_id,
+                    "kind": rule.kind,
+                    "missing_materials": missing,
+                    "message": f"Must-link constraint {rule.constraint_id} references absent FINI(s) {missing}; skipped.",
+                })
+                continue
             component = set(rule.materials)
             for group in groups[:]:
                 if component & group:
                     component |= group
                     groups.remove(group)
             groups.append(component)
-    by_id = {m.fini_id: m for m in inputs.members}
     for component in groups:
         if not component <= by_id.keys():
             raise ConstraintCompileError('must-link component contains FINIs outside the active scope')
@@ -204,10 +234,16 @@ def _check_link_components(request, inputs, config):
         block = next(iter(blocks))
         if len(component) > config.cap_for_block(*block):
             raise ConstraintCompileError(f'must-link component exceeds group cap for {block}')
+    return skipped_ids
 
 
 def _resolve_member_scope(
-    request: SolveRequest, inputs: "CanonicalInputs", applied: list[dict[str, object]]
+    request: SolveRequest,
+    inputs: "CanonicalInputs",
+    applied: list[dict[str, object]],
+    warnings_list: list[dict[str, object]],
+    *,
+    warn_missing: bool = False,
 ) -> frozenset[str]:
     """Return the FINI identifiers that survive scope and disposition filtering."""
 
@@ -241,8 +277,26 @@ def _resolve_member_scope(
     for constraint in request.constraints:
         if isinstance(constraint, FiniDispositionConstraint):
             if constraint.action == "exclude":
+                if warn_missing and constraint.material not in modeled_ids:
+                    warnings_list.append({
+                        "code": "MISSING_FINI_CONSTRAINT_SKIPPED",
+                        "constraint_id": constraint.constraint_id,
+                        "kind": constraint.kind,
+                        "missing_materials": [constraint.material],
+                        "message": f"Exclude disposition for absent FINI {constraint.material}; skipped.",
+                    })
+                    continue
                 excluded.add(constraint.material)
             else:
+                if warn_missing and constraint.material not in modeled_ids:
+                    warnings_list.append({
+                        "code": "MISSING_FINI_CONSTRAINT_SKIPPED",
+                        "constraint_id": constraint.constraint_id,
+                        "kind": constraint.kind,
+                        "missing_materials": [constraint.material],
+                        "message": f"Include disposition for absent FINI {constraint.material}; skipped.",
+                    })
+                    continue
                 included.add(constraint.material)
 
     kept = scoped_ids - excluded
@@ -285,15 +339,28 @@ def _filter_inputs(inputs: "CanonicalInputs", kept_ids: frozenset[str]) -> "Cano
 
 
 def _merge_group_size_caps(
-    request: SolveRequest, inputs: "CanonicalInputs", applied: list[dict[str, object]]
+    request: SolveRequest,
+    inputs: "CanonicalInputs",
+    applied: list[dict[str, object]],
+    warnings_list: list[dict[str, object]],
+    *,
+    warn_missing: bool = False,
 ) -> RunConfig:
     """Merge scoped max-size / relaxation constraints into per-block cap overrides."""
 
     active_blocks = {member.block_key for member in inputs.members}
-    overrides: dict[BlockKey, int] = {
-        (override.plant, override.sefi): override.maximum
-        for override in request.config.group_size_overrides
-    }
+    overrides: dict[BlockKey, int] = {}
+    for override in request.config.group_size_overrides:
+        key = (override.plant, override.sefi)
+        if warn_missing and key not in active_blocks:
+            warnings_list.append({
+                "code": "MISSING_SEFI_OVERRIDE_SKIPPED",
+                "plant": override.plant,
+                "sefi": override.sefi,
+                "message": f"Group-size override for absent block {override.plant}/{override.sefi}; skipped.",
+            })
+            continue
+        overrides[key] = override.maximum
 
     for constraint in request.constraints:
         if isinstance(constraint, MaxGroupSizeConstraint):
@@ -304,6 +371,16 @@ def _merge_group_size_caps(
             continue
         targets = sorted(block for block in active_blocks if _scope_matches(block, constraint.scope))
         if not targets:
+            if warn_missing and constraint.scope.sefi is not None:
+                warnings_list.append({
+                    "code": "MISSING_SEFI_CONSTRAINT_SKIPPED",
+                    "constraint_id": constraint.constraint_id,
+                    "kind": constraint.kind,
+                    "sefi": constraint.scope.sefi,
+                    "plant": constraint.scope.plant,
+                    "message": f"Group-size constraint {constraint.constraint_id} targets absent SEFI {constraint.scope.sefi}; skipped.",
+                })
+                continue
             raise ConstraintCompileError(
                 f"group-size constraint {constraint.constraint_id} matches no modeled block in scope"
             )
@@ -318,7 +395,7 @@ def _merge_group_size_caps(
             }
         )
 
-    if not overrides:
+    if not overrides and not request.config.group_size_overrides:
         return request.config
     override_models = tuple(
         GroupSizeOverride(plant=plant, sefi=sefi, maximum=maximum)
@@ -328,12 +405,23 @@ def _merge_group_size_caps(
 
 
 def _candidate_predicates(
-    request: SolveRequest, applied: list[dict[str, object]]
+    request: SolveRequest,
+    inputs: "CanonicalInputs",
+    applied: list[dict[str, object]],
+    warnings_list: list[dict[str, object]],
+    *,
+    warn_missing: bool = False,
+    skipped_ids: set[str] | None = None,
 ) -> list[CandidatePredicate]:
     """Build per-candidate admissibility predicates for structural constraints."""
 
+    active_ids = {m.fini_id for m in inputs.members}
+    active_blocks = {m.block_key for m in inputs.members}
+    skipped = skipped_ids or set()
     predicates: list[CandidatePredicate] = []
     for constraint in request.constraints:
+        if getattr(constraint, "constraint_id", None) in skipped:
+            continue
         if isinstance(constraint, MustLinkConstraint):
             linked = frozenset(constraint.materials)
 
@@ -349,6 +437,16 @@ def _candidate_predicates(
             )
         elif isinstance(constraint, CannotLinkConstraint):
             first, second = constraint.materials
+            if warn_missing and (first not in active_ids or second not in active_ids):
+                missing = [m for m in (first, second) if m not in active_ids]
+                warnings_list.append({
+                    "code": "MISSING_FINI_CONSTRAINT_SKIPPED",
+                    "constraint_id": constraint.constraint_id,
+                    "kind": constraint.kind,
+                    "missing_materials": missing,
+                    "message": f"Cannot-link constraint {constraint.constraint_id} references absent FINI(s) {missing}; skipped.",
+                })
+                continue
 
             def cannot_link(candidate: Candidate, first: str = first, second: str = second) -> bool:
                 members = set(candidate.member_ids)
@@ -361,6 +459,16 @@ def _candidate_predicates(
         elif isinstance(constraint, FixedPVConstraint):
             pv = constraint.production_version
             scope = constraint.scope
+            if warn_missing and scope.sefi is not None and not any(_scope_matches(b, scope) for b in active_blocks):
+                warnings_list.append({
+                    "code": "MISSING_SEFI_CONSTRAINT_SKIPPED",
+                    "constraint_id": constraint.constraint_id,
+                    "kind": constraint.kind,
+                    "sefi": scope.sefi,
+                    "plant": scope.plant,
+                    "message": f"Fixed-PV constraint {constraint.constraint_id} targets absent SEFI {scope.sefi}; skipped.",
+                })
+                continue
 
             def fixed_pv(candidate: Candidate, pv: str = pv, scope: ConstraintScope = scope) -> bool:
                 return not _scope_matches(candidate.block_key, scope) or candidate.pv_id == pv
@@ -372,6 +480,16 @@ def _candidate_predicates(
         elif isinstance(constraint, AllowedPVsConstraint):
             allowed = frozenset(constraint.production_versions)
             scope = constraint.scope
+            if warn_missing and scope.sefi is not None and not any(_scope_matches(b, scope) for b in active_blocks):
+                warnings_list.append({
+                    "code": "MISSING_SEFI_CONSTRAINT_SKIPPED",
+                    "constraint_id": constraint.constraint_id,
+                    "kind": constraint.kind,
+                    "sefi": scope.sefi,
+                    "plant": scope.plant,
+                    "message": f"Allowed-PVs constraint {constraint.constraint_id} targets absent SEFI {scope.sefi}; skipped.",
+                })
+                continue
 
             def allowed_pvs(candidate: Candidate, allowed: frozenset[str] = allowed, scope: ConstraintScope = scope) -> bool:
                 return not _scope_matches(candidate.block_key, scope) or candidate.pv_id in allowed
@@ -383,6 +501,16 @@ def _candidate_predicates(
         elif isinstance(constraint, RequiredLinesConstraint):
             lines = frozenset(str(line) for line in constraint.filling_lines)
             scope = constraint.scope
+            if warn_missing and scope.sefi is not None and not any(_scope_matches(b, scope) for b in active_blocks):
+                warnings_list.append({
+                    "code": "MISSING_SEFI_CONSTRAINT_SKIPPED",
+                    "constraint_id": constraint.constraint_id,
+                    "kind": constraint.kind,
+                    "sefi": scope.sefi,
+                    "plant": scope.plant,
+                    "message": f"Required-lines constraint {constraint.constraint_id} targets absent SEFI {scope.sefi}; skipped.",
+                })
+                continue
 
             def required_lines(candidate: Candidate, lines: frozenset[str] = lines, scope: ConstraintScope = scope) -> bool:
                 # The group must be producible on at least one permitted line.

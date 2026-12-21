@@ -76,6 +76,13 @@ class RunnerThresholds(BaseModel):
 CYCLE_STOCK_MODES = ("single", "runner_multiple", "optimizer_choice")
 # Strategy a single subgroup uses (optimizer_choice picks one of these per subgroup).
 CYCLE_STOCK_STRATEGIES = ("single", "runner_multiple")
+# How max_days is enforced during optimization:
+# - multiples_only: legacy behaviour (caps runner multiples and SAP DC lot sizes only).
+# - filling_roc_with_exceptions: lexicographic Tier-0 cap on every group's maximum
+#   FINI filling RoC (wheel_roc_days * max_runner_multiple <= max_days), automatically
+#   minimizing the count of exceeding groups whenever <= max_days is physically
+#   impossible (e.g. low-demand 1-FINI SEFIs, incompatible lines, >7 FINIs, zones).
+MAX_DAYS_ENFORCEMENT_MODES = ("multiples_only", "filling_roc_with_exceptions")
 
 
 class CycleStockPolicy(BaseModel):
@@ -98,6 +105,10 @@ class CycleStockPolicy(BaseModel):
         max_days: Cap of cycle-stock days (also the SAP DC lot-size cap).
         mixed_groups_only: In ``optimizer_choice``, offer the multiple version
             only to subgroups whose FINIs span two or more runner classes.
+        max_days_enforcement: Whether ``max_days`` only bounds runner multiples
+            (``multiples_only``, legacy default) or is actively enforced on every
+            group's FINI filling RoC with automatic minimal-group exceptions
+            (``filling_roc_with_exceptions``).
 
     Defaults are the customer template values; ``single`` keeps today's numbers.
     """
@@ -112,6 +123,12 @@ class CycleStockPolicy(BaseModel):
     medium_batch_factor: float = Field(default=0.5, gt=0, le=1)
     max_days: float = Field(default=200, gt=0)
     mixed_groups_only: bool = True
+    max_days_enforcement: Literal["multiples_only", "filling_roc_with_exceptions"] = "multiples_only"
+
+    @property
+    def enforce_group_filling_roc(self) -> bool:
+        """Whether the optimizer actively enforces max_days on every group's filling RoC."""
+        return self.max_days_enforcement == "filling_roc_with_exceptions"
 
 
 def _band(value: float, high_max: float, low_min: float) -> str:

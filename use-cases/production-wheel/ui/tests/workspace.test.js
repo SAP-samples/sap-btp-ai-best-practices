@@ -159,6 +159,19 @@ test("invalid global cap and malformed JSON fail before HTTP mutation", () => {
     () => mergeDraft({ revision: 1 }, { ...fields, cap: 7, scope: "{" }),
     SyntaxError,
   );
+  const profileDraft = {
+    revision: 2,
+    plant_profile_id: "prof-1",
+    request: { config: { pv_mode: "OPTIMIZED", coverage_basis: "ADJUSTED_GROUP", matrix_mode: "DIAGNOSTIC" } },
+  };
+  const patched = mergeDraft(profileDraft, {
+    title: "With profile",
+    scope: '[{"plant":"P1"}]',
+    constraints: "[]",
+    budget: '{"frontier_points":15}',
+  });
+  assert.deepEqual(patched.request.config, profileDraft.request.config);
+  assert.deepEqual(patched.budget, { frontier_points: 15 });
 });
 
 test("stream parser retains split UTF-8, ordered events and final non-newline event", async () => {

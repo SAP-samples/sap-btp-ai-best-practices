@@ -59,6 +59,8 @@ const fields = {
   point_index: ["Solution point", "Identifier of a solution on the trade-off frontier."],
   group_count: ["Number of groups", "Total groups in the solution."],
   singleton_group_count: ["Single-product groups", "Groups containing exactly one finished product."],
+  same_volume_multi_group_pct: ["Same-volume groups (%)", "Percentage of multi-product groups whose members share one exact package volume."],
+  same_pck_multi_group_pct: ["Same-PCK groups (%)", "Percentage of multi-product groups whose members share one packaging code (PCK)."],
   group_size: ["Finished products in group", "Number of finished products belonging to the group."],
   member_count: ["Number of group members", "Count of finished products in the group."],
   members: ["Group member identifiers", "Finished-product identifiers belonging to this group."],
@@ -96,6 +98,49 @@ const views = {
   sap_pv_conflicts: "SAP production-version check",
   sap_runner_adjustments: "SAP runner-adjusted coverage audit",
 };
+
+/**
+ * Readable names for production-version selection modes.
+ * API and solver values stay OPTIMIZED / FIXED.
+ */
+export const PV_MODE_LABELS = {
+  OPTIMIZED: "Optimized PV",
+  FIXED: "Fixed source PV",
+};
+
+/** Return the readable PV-mode name, or the raw value when unknown. */
+export function pvModeLabel(mode) {
+  return PV_MODE_LABELS[mode || "OPTIMIZED"] || String(mode);
+}
+
+/** Return <option> markup for the production-version select. */
+export function pvModeOptions() {
+  return Object.entries(PV_MODE_LABELS)
+    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+    .join("");
+}
+
+/**
+ * Readable names for coverage basis calculation modes.
+ * API and solver values stay ADJUSTED_GROUP / BASE_GROUP / WORST_FINI.
+ */
+export const COVERAGE_BASIS_LABELS = {
+  ADJUSTED_GROUP: "Pallet-adjusted group coverage (ADJUSTED_GROUP)",
+  BASE_GROUP: "Batch-based group coverage (BASE_GROUP)",
+  WORST_FINI: "Worst-product coverage (WORST_FINI)",
+};
+
+/** Return the readable coverage-basis name, or the raw value when unknown. */
+export function coverageBasisLabel(basis) {
+  return COVERAGE_BASIS_LABELS[basis || "ADJUSTED_GROUP"] || String(basis);
+}
+
+/** Return <option> markup for the coverage-basis select. */
+export function coverageBasisOptions() {
+  return Object.entries(COVERAGE_BASIS_LABELS)
+    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+    .join("");
+}
 
 /**
  * Readable names for compatibility modes. The API, solver and stored records keep the

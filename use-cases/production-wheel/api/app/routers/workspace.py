@@ -461,9 +461,9 @@ def profile_matrix_preview(file: UploadFile = File(...)):
 
 
 @router.get("/plant-profiles")
-def plant_profiles(service=Depends(get_service)):
-    """List active HANA profiles including their current matrix rows."""
-    return {"profiles": call(service.list_plant_profiles)}
+def plant_profiles(include_matrix: bool = True, service=Depends(get_service)):
+    """List active HANA profiles (optionally omitting matrix rows for fast dropdown loads)."""
+    return {"profiles": call(service.list_plant_profiles, include_matrix=include_matrix)}
 
 
 @router.post("/plant-profiles")
@@ -476,6 +476,17 @@ def create_plant_profile(body: dict, service=Depends(get_service)):
 def inspect_plant_profile(profile_id: str, service=Depends(get_service)):
     """Inspect one active profile and its revision."""
     return call(service.get_plant_profile, profile_id)
+
+
+@router.get("/plant-profiles/{profile_id}/feasibility")
+def plant_profile_feasibility(
+    profile_id: str,
+    pv_mode: str | None = None,
+    service=Depends(get_service),
+):
+    """Evaluate a plant profile's rules across all published datasets of its plant."""
+    profile = call(service.get_plant_profile, profile_id)
+    return call(service.precheck_plant_datasets, profile, pv_mode=pv_mode)
 
 
 @router.patch("/plant-profiles/{profile_id}")

@@ -26,7 +26,7 @@ from pyomo.contrib.appsi.solvers.highs import Highs
 from production_wheel.candidates import Candidate, CandidateMember, CandidatePool
 from production_wheel.matrix import normalize_volume
 from production_wheel.schemas import CoverageMode, MatrixMode, RunConfig
-from production_wheel.business_rules import linear_rows, runner_ratios
+from production_wheel.business_rules import build_sefi_stats, linear_rows, runner_ratios
 from .solver_integrity import verify_solver_result
 from production_wheel.cycle_stock import (
     RUNNER_MULTIPLE,
@@ -115,6 +115,12 @@ class CandidateCoefficients:
     size_excess: int
     stable_rank: int
     max_runner_multiple: int = 1
+    wheel_roc_days: int = 1
+    batches_per_week: float = 0.0
+    batches_per_day: float = 0.0
+    batch_count: float = 0.0
+    max_fini_filling_roc_days: float = 0.0
+    exceeds_filling_roc_cap: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,6 +387,12 @@ def precompute_coefficients(
             coverage - config.target_band.upper_days,
             0.0,
         )
+        roc = figures.wheel.roc_days
+        max_fini_filling_roc = float(max(figures.wheel.fini_wheel_roc_days))
+        exceeds_filling_roc = int(
+            config.cycle_stock_policy.enforce_group_filling_roc
+            and max_fini_filling_roc > float(config.cycle_stock_policy.max_days)
+        )
         result.append(
             CandidateCoefficients(
                 coverage_days=coverage,
@@ -393,6 +405,12 @@ def precompute_coefficients(
                 size_excess=max(len(candidate.member_ids) - 7, 0),
                 stable_rank=rank,
                 max_runner_multiple=max_multiple,
+                wheel_roc_days=int(roc),
+                batches_per_week=float(figures.frequency_per_week),
+                batches_per_day=(1.0 / float(roc)) if roc else 0.0,
+                batch_count=float(group_demand) / float(candidate.effective_batch_litres),
+                max_fini_filling_roc_days=max_fini_filling_roc,
+                exceeds_filling_roc_cap=exceeds_filling_roc,
             )
         )
     return tuple(result)
@@ -402,6 +420,9 @@ def strategy_candidates(
     candidates: Sequence[Candidate],
     members: Sequence[CandidateMember],
     config: RunConfig,
+    *,
+    pools: Sequence[CandidatePool] | None = None,
+    sefi_stats=None,
 ) -> tuple[tuple[Candidate, ...], tuple[CandidateCoefficients, ...]]:
     """Return the solver's candidates with cycle stock versions, and their coefficients.
 
@@ -433,7 +454,8 @@ def strategy_candidates(
         )
     by_key = {_member_key(member): member for member in members}
     ratios = runner_ratios(by_key.values(), config)
-    expanded = expand_strategy_variants(candidates, by_key, config, ratios)
+    stats = sefi_stats if sefi_stats is not None else build_sefi_stats(by_key.values(), config, ratios, pools=pools)
+    expanded = expand_strategy_variants(candidates, by_key, config, ratios, sefi_stats=stats)
     coefficients = precompute_coefficients(expanded, members, config)
     originals = {variant_hash(candidate): candidate for candidate in candidates}
     kept: list[tuple[Candidate, CandidateCoefficients]] = []
@@ -856,8 +878,10 @@ def solve_candidate_pools(
     completeness = (
         "complete" if all(pool.completeness == "complete" for pool in pools) else "restricted"
     )
+    sefi_stats = build_sefi_stats(ordered_members, config, pools=pools)
     candidates, coefficients = strategy_candidates(
-        _eligible_candidates(pools, config), ordered_members, config
+        _eligible_candidates(pools, config), ordered_members, config,
+        pools=pools, sefi_stats=sefi_stats,
     )
     constrained = config.coverage_mode in _BASELINE_CONSTRAINED_MODES
     baseline_start = (
@@ -927,7 +951,7 @@ def solve_candidate_pools(
     # Every row sees the same joint exact-cover model, including plant totals
     # that couple otherwise independent SEFI blocks.
     model.business_rules = pyo.ConstraintList()
-    for row in linear_rows(candidates, ordered_members, config):
+    for row in linear_rows(candidates, ordered_members, config, sefi_stats=sefi_stats):
         values = [row["coefficients"].get(c.candidate_hash, 0.0) for c in candidates]
         expression = _linear(values, model)
         for bound, lower in ((row["lower"], True), (row["upper"], False)):
@@ -1099,7 +1123,14 @@ def solve_candidate_pools(
         _lock(model, expression, optimum)
         return True
 
-    if config.preferred_line:
+    if config.cycle_stock_policy.enforce_group_filling_roc:
+        exceeds_values = [item.exceeds_filling_roc_cap for item in coefficients]
+        if any(exceeds_values):
+            solve_and_lock(
+                "exceeds_filling_roc_groups",
+                _linear(exceeds_values, model),
+            )
+    if (last is None or last.optimal) and config.preferred_line:
         solve_and_lock("preferred_line_demand_litres", _linear([-v for v in preferred_values], model), -1.0)
     if (last is None or last.optimal) and (
         config.coverage_mode not in _BASELINE_CONSTRAINED_MODES

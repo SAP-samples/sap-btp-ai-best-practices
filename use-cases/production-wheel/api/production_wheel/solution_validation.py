@@ -148,6 +148,8 @@ class GroupEvidence:
     wheel_roc_days: int | None = None
     wheel_coverage_days: float | None = None
     fini_pallets_per_batch: tuple[tuple[str, float | None], ...] = ()
+    max_fini_filling_roc_days: float | None = None
+    exceeds_filling_roc_cap: bool = False
 
     @property
     def group_size(self) -> int:
@@ -772,22 +774,84 @@ def validate_solution(
                 fini_pallets_per_batch=tuple(
                     sorted(wheel.by_fini(wheel.fini_pallets_per_batch).items())
                 ),
+                max_fini_filling_roc_days=float(max(wheel.fini_wheel_roc_days)),
+                exceeds_filling_roc_cap=bool(
+                    config.cycle_stock_policy.enforce_group_filling_roc
+                    and float(max(wheel.fini_wheel_roc_days))
+                    > float(config.cycle_stock_policy.max_days)
+                ),
             )
         )
 
-    if config.business_rules or config.assign_filling_lines:
-        from production_wheel.business_rules import selected_rule_failures
-
-        try:
-            failures = selected_rule_failures(
-                tuple(item.candidate for item in result.selected), ordered_members, config
+    if config.cycle_stock_policy.enforce_group_filling_roc:
+        exceeding = [g for g in groups if g.exceeds_filling_roc_cap]
+        if exceeding:
+            block_sizes: dict[tuple[str, str], int] = {}
+            for m in ordered_members:
+                block_sizes[m.block_key] = block_sizes.get(m.block_key, 0) + 1
+            singleton_sefis = sorted({g.block_key[1] for g in exceeding if block_sizes.get(g.block_key, 0) == 1})
+            multi_sefis = sorted({g.block_key[1] for g in exceeding if block_sizes.get(g.block_key, 0) > 1})
+            _issue(
+                issues,
+                "FILLING_ROC_CAP_EXCEPTIONS",
+                "solution",
+                {
+                    "exceeding_group_count": len(exceeding),
+                    "singleton_sefi_count": len(singleton_sefis),
+                    "multi_fini_sefi_count": len(multi_sefis),
+                },
+                f"<= {config.cycle_stock_policy.max_days:g} days where physically feasible",
+                (
+                    f"{len(exceeding)} group(s) across {len(singleton_sefis)} single-FINI SEFI(s) and "
+                    f"{len(multi_sefis)} multi-FINI SEFI(s) exceed the {config.cycle_stock_policy.max_days:g}-day "
+                    "filling-RoC cap under minimal-group exceptions."
+                ),
+                severity="warning",
+                entity="solution",
             )
+
+    if config.business_rules or config.assign_filling_lines:
+        from production_wheel.business_rules import build_sefi_stats, selected_balance_diagnostics, selected_rule_failures
+
+        selected_candidates = tuple(item.candidate for item in result.selected)
+        sefi_stats = build_sefi_stats(ordered_members, config, versions=production_versions)
+        try:
+            failures = selected_rule_failures(selected_candidates, ordered_members, config, sefi_stats=sefi_stats)
         except (ValueError, KeyError, TypeError, ZeroDivisionError) as error:
             failures = [("BUSINESS_RULE_INPUTS", str(error), "valid canonical rule inputs")]
         for rule_id, observed, expected in failures:
             _issue(issues, rule_id, "solution", observed, expected,
                    "Independent reconstruction failed a configured business rule or selection bound.",
                    entity="solution")
+        try:
+            balance_diags = selected_balance_diagnostics(
+                selected_candidates, ordered_members, config, sefi_stats=sefi_stats
+            )
+        except (ValueError, KeyError, TypeError, ZeroDivisionError):
+            balance_diags = []
+        for diag in balance_diags:
+            if diag["enforcement"] == "soft" and diag["total_slack"] > 1e-6:
+                _issue(
+                    issues,
+                    "UTILIZATION_BALANCE_SOFT_SLACK",
+                    diag["constraint_id"],
+                    {
+                        "achieved_spread_pct": round(diag["achieved_spread"] * 100.0, 2),
+                        "achieved_peak_pct": round(diag["achieved_peak"] * 100.0, 2),
+                        "buckets": diag["buckets"],
+                    },
+                    {
+                        "max_spread_pct": round(diag["max_spread"] * 100.0, 2) if diag["max_spread"] is not None else None,
+                        "max_utilization_pct": round(diag["max_utilization"] * 100.0, 2) if diag["max_utilization"] is not None else None,
+                    },
+                    (
+                        f"Soft utilization balance {diag['constraint_id']} used elastic slack "
+                        f"(achieved spread {diag['achieved_spread'] * 100:.1f} pp, "
+                        f"peak {diag['achieved_peak'] * 100:.1f}%)."
+                    ),
+                    severity="warning",
+                    entity="solution",
+                )
 
     expected_keys = set(by_key)
     covered_counts = {key: covered.count(key) for key in set(covered)}

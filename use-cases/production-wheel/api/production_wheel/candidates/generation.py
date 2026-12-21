@@ -25,7 +25,7 @@ from production_wheel.schemas import (
     RunConfig,
     TargetBand,
 )
-from production_wheel.business_rules import group_allowed, runner_ratios
+from production_wheel.business_rules import block_pv_lots_from_versions, build_sefi_stats, group_allowed, runner_ratios
 from production_wheel.wheel_roc import WheelFigures, wheel_figures
 
 from .models import (
@@ -51,7 +51,9 @@ _SOURCE_ORDER = {
     "neighborhood_drop": 4,
     "neighborhood_swap": 5,
     "triple": 6,
-    "exact": 7,
+    "homogeneity_pck_seed": 7,
+    "homogeneity_volume_seed": 8,
+    "exact": 9,
 }
 _BEAM_TARGET_BAND = TargetBand()
 
@@ -609,6 +611,19 @@ def _scorer_keys(
         scores["matrix_exceptions"].append(
             (len(candidate.matrix_exception_pairs), identity)
         )
+        if config.cycle_stock_policy.enforce_group_filling_roc:
+            max_days = float(config.cycle_stock_policy.max_days)
+            scores["filling_roc_cap"].append(
+                (int(wheel.roc_days > max_days), wheel.roc_days, wheel.j_ch, identity)
+            )
+        if config.homogeneity_policy.enabled:
+            from production_wheel.homogeneity import candidate_homogeneity_penalty
+
+            group_members = [by_id[fid] for fid in candidate.member_ids]
+            pen = candidate_homogeneity_penalty(group_members, config.homogeneity_policy)
+            scores["homogeneity"].append(
+                (pen, wheel.coverage(CoverageBasis.ADJUSTED_GROUP), wheel.j_ch, identity)
+            )
         if include_baseline:
             scores["baseline_stability"].append(
                 (_baseline_changes(candidate, by_id), identity)
@@ -706,6 +721,32 @@ def _restricted_pool(
         raise PoolBudgetExceeded(projection.block_key, len(mandatory), limit)
 
     selected = list(mandatory)
+    # When micro-homogeneity is enabled, deterministically seed pure-(volume, PCK)
+    # and pure-volume subsets of sizes 4..cap (within remaining pool capacity) so
+    # beam pruning on large SEFIs can never evict pure subgroups.
+    if config.homogeneity_policy.enabled and len(selected) < limit:
+        from production_wheel.homogeneity import homogeneous_seed_memberships
+
+        hom_seeds = homogeneous_seed_memberships(members, cap)
+        for member_ids in sorted(hom_seeds, key=lambda item: (len(item), item)):
+            if member_ids in feasible_sources:
+                continue
+            candidates = _candidate_configurations(
+                member_ids,
+                by_id,
+                versions,
+                config,
+                hom_seeds[member_ids],
+                structural_fingerprint,
+                matrix_lookup,
+            )
+            if not candidates:
+                continue
+            if len(selected) + len(candidates) > limit:
+                break
+            selected.extend(candidates)
+            feasible_sources[member_ids] = set(hom_seeds[member_ids])
+
     traces: list[PoolSizeTrace] = []
     previous = tuple(key for key in feasible_sources if len(key) == 3)
     all_ids = tuple(sorted(by_id))
@@ -874,6 +915,7 @@ def rebuild_pool(
         size_traces=pool.size_traces,
         pool_hash=stable_hash(payload),
         config_fingerprint=pool.config_fingerprint,
+        sefi_pv_lots=pool.sefi_pv_lots,
     )
 
 
@@ -925,10 +967,12 @@ def generate_block_pool(
     by_id = {m.fini_id: m for m in ordered}
     # The relative runner view compares each FINI with its whole block, not its group.
     ratios = runner_ratios(ordered, config)
+    sefi_pv_lots = block_pv_lots_from_versions(versions).get(projection.block_key, ())
+    sefi_stats = build_sefi_stats(ordered, config, ratios, versions=versions)
     retained = tuple(c for c in pool.candidates if group_allowed(c,
-        [by_id[fid] for fid in c.member_ids], config, ratios))
+        [by_id[fid] for fid in c.member_ids], config, ratios, sefi_stats=sefi_stats))
     from dataclasses import replace
-    return replace(rebuild_pool(pool, retained), completeness=pool.completeness)
+    return replace(rebuild_pool(pool, retained), completeness=pool.completeness, sefi_pv_lots=sefi_pv_lots)
 
 
 def generate_candidate_pools(

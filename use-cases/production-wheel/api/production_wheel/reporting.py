@@ -302,6 +302,18 @@ def build_solution_groups_rows(
 ) -> tuple[dict[str, Any], ...]:
     """Build one audit row per independently recomputed selected subgroup."""
 
+    ordered_groups = sorted(groups, key=lambda item: (item.block_key, item.member_ids))
+    block_member_totals: dict[tuple[str, str], int] = {}
+    for g in ordered_groups:
+        block_member_totals[g.block_key] = block_member_totals.get(g.block_key, 0) + g.group_size
+
+    def _filling_roc_status(group: GroupEvidence) -> str:
+        if not group.exceeds_filling_roc_cap:
+            return "compliant"
+        if block_member_totals.get(group.block_key, 0) == 1:
+            return "unavoidable_singleton_pv"
+        return "excepted_unavoidable_min_groups"
+
     return tuple(
         {
             "scenario_id": config.scenario_id,
@@ -329,6 +341,9 @@ def build_solution_groups_rows(
             "frequency_per_week": group.frequency_per_week,
             "wheel_roc_days": group.wheel_roc_days,
             "wheel_coverage_days": group.wheel_coverage_days,
+            "max_fini_filling_roc_days": group.max_fini_filling_roc_days,
+            "exceeds_filling_roc_cap": int(group.exceeds_filling_roc_cap),
+            "filling_roc_exception_status": _filling_roc_status(group),
             "fini_pallets_per_batch": _json(group.fini_pallets_per_batch),
             "j_ch_contribution": group.j_ch_contribution,
             "cycle_stock_strategy": group.cycle_stock_strategy,
@@ -358,7 +373,7 @@ def build_solution_groups_rows(
             "primary_relative_gap": result.primary_relative_gap,
             "candidate_pool_completeness": result.pool_completeness,
         }
-        for group in sorted(groups, key=lambda item: (item.block_key, item.member_ids))
+        for group in ordered_groups
     )
 
 
@@ -670,6 +685,9 @@ def build_scenario_summary_row(
         if result.baseline_constraint_limits is not None
         else {}
     )
+    from production_wheel.homogeneity import homogeneity_kpis
+
+    hom_kpis = homogeneity_kpis(selected)
     row: dict[str, Any] = {
         "scenario_id": config.scenario_id,
         "configuration_id": config.configuration_id(),
@@ -697,6 +715,12 @@ def build_scenario_summary_row(
         "validation_warning_count": sum(issue.severity == "warning" for issue in validation.issues),
         "group_count": len(selected),
         "singleton_group_count": sum(group.group_size == 1 for group in selected),
+        "same_volume_multi_group_pct": (
+            "" if hom_kpis["same_volume_multi_group_pct"] is None else hom_kpis["same_volume_multi_group_pct"]
+        ),
+        "same_pck_multi_group_pct": (
+            "" if hom_kpis["same_pck_multi_group_pct"] is None else hom_kpis["same_pck_multi_group_pct"]
+        ),
         # Cycle stock strategy per selected group (see production_wheel.cycle_stock).
         "cycle_stock_mode": config.cycle_stock_policy.mode,
         "single_roc_group_count": sum(group.cycle_stock_strategy == "single" for group in selected),

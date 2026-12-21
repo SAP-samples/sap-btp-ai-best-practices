@@ -70,7 +70,7 @@ def test_scenarios_carry_labels_and_three_metrics() -> None:
     by_index = {point["point_index"]: point for point in body["points"]}
     assert body["knee_point_index"] == 3
     assert len(body["points"]) == 9
-    assert by_index[3]["decision_label"] == "B"
+    assert by_index[3]["decision_label"] == "Balanced"
     assert by_index[3]["sefi_batches_per_week"] == 3.5
     assert by_index[3]["group_count"] == 13
     assert by_index[9]["decision_label"] is None
@@ -90,7 +90,7 @@ def test_selection_is_stored_on_the_run() -> None:
     assert response.status_code == 200
     stored = service.get_run("r")
     assert stored["revision"] == revision + 1
-    assert stored["decision_selection"]["decision_label"] == "B"
+    assert stored["decision_selection"]["decision_label"] == "Balanced"
     assert "runner_adjusted_sefis" not in stored["decision_selection"]
     assert client.get("/api/runs/r/decision-scenarios").json()["selection"]["point_index"] == 3
 
@@ -118,3 +118,26 @@ def test_invalid_selections_are_rejected() -> None:
     unpublished, _ = _client(results_ready=False)
     assert unpublished.get("/api/runs/r/decision-scenarios").status_code == 409
     assert unpublished.put("/api/runs/r/decision-selection", json={"point_index": 3}).status_code == 409
+
+
+def test_decision_scenarios_uses_sum_by_point_not_full_group_read(monkeypatch) -> None:
+    """Avoid pulling NCLOB columns from groups when summing SEFI batches per week."""
+    client, service = _client()
+    original_rows = service.repo.rows
+    sum_calls = []
+    original_sum = service.repo.sum_by_point
+
+    def guard_rows(owner_id, view, filters=None):
+        if view == "groups":
+            raise AssertionError("decision_scenarios must not scan full groups rows")
+        return original_rows(owner_id, view, filters)
+
+    def spy_sum(owner_id, view, value_column):
+        sum_calls.append((owner_id, view, value_column))
+        return original_sum(owner_id, view, value_column)
+
+    monkeypatch.setattr(service.repo, "rows", guard_rows)
+    monkeypatch.setattr(service.repo, "sum_by_point", spy_sum)
+    response = client.get("/api/runs/r/decision-scenarios")
+    assert response.status_code == 200
+    assert sum_calls == [("r", "groups", "frequency_per_week")]

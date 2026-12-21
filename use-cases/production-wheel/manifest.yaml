@@ -14,7 +14,8 @@
 # AI Core instance (service "aicore"); its name is the variable aicore_instance,
 # set by deploy.sh (AICORE_INSTANCE). No AI Core secret is stored in this file.
 # Deploy with ./deploy.sh private, which builds the UI, creates/updates the XSUAA
-# service, reads credentials from api/.env and runs cf push.
+# service, reads credentials from api/.env and runs cf push. See
+# docs/user-authentication.md and docs/ai-core-binding.md.
 #
 # This is the PRIVATE deployment, the one for customers and productive use.
 # manifest-public.yaml (./deploy.sh public) deploys an open showcase copy of the

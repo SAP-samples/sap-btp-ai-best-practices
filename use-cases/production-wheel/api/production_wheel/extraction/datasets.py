@@ -12,14 +12,16 @@ used. The historical primary-workbook command-line regression extractor remains 
 from __future__ import annotations
 
 import collections
+import math
 import warnings
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from openpyxl import load_workbook
 
 from production_wheel.extraction.admission_issues import exclusion_issues
-from production_wheel.extraction.common import as_text, find_table, sha256_file
+from production_wheel.extraction.common import as_number, as_text, find_table, sha256_file
 from production_wheel.extraction.dataset_tables import (
     apply_line_evidence,
     detect_profile,
@@ -174,6 +176,29 @@ def _line_bridges(
     return fini_bridge, package_bridge
 
 
+def _site_canonical_factor(workbook) -> float | None:
+    """Detect the SEFI batch-size factor on the Site sheet when present (e.g. 0.90 or 0.95)."""
+    if "Site" not in workbook.sheetnames:
+        return None
+    sheet = workbook["Site"]
+    max_r = min(sheet.max_row or 0, 25)
+    max_c = min(sheet.max_column or 0, 15)
+    for r in range(1, max_r + 1):
+        for c in range(1, max_c + 1):
+            val = sheet.cell(r, c).value
+            if not isinstance(val, str):
+                continue
+            low = val.strip().lower()
+            if "factor" in low and "batch size" in low:
+                for nr, nc in ((r + 1, c), (r, c + 1)):
+                    cand = sheet.cell(nr, nc).value
+                    if isinstance(cand, (int, float)) and not isinstance(cand, bool):
+                        f = float(cand)
+                        if 0 < f <= 1:
+                            return f
+    return None
+
+
 def extract_workbooks(
     primary_path: Path,
     enrichment_path: Path | None = None,
@@ -231,6 +256,11 @@ def extract_workbooks(
             if 'productive_weeks' not in (settings or {}):
                 parameters['productive_weeks'] = parameters['demand_days'] / 5
                 origins['productive_weeks'] = 'source_horizon_at_five_demand_days_per_week'
+        if "canonical_factor" not in (settings or {}):
+            detected_factor = _site_canonical_factor(workbook)
+            if detected_factor is not None:
+                parameters["canonical_factor"] = detected_factor
+                origins["canonical_factor"] = "workbook_site_sheet"
         for version in versions:
             version["canonical_factor"] = parameters["canonical_factor"]
         for record in legacy:
@@ -327,14 +357,44 @@ def extract_workbooks(
         workbook.close()
 
 
+def detect_source_horizon(main: Any) -> tuple[int | float | None, str]:
+    """Infer a consistent source demand horizon (in days) from a workbook's FINI table.
+
+    Uses the same ratio (``Total FINI forecast (litres) / Avg daily demand``) and
+    tolerance (``rel_tol=1e-6, abs_tol=1e-6``) as ``enrich_profile_inputs``.
+
+    Returns:
+        ``(horizon, status)`` where ``status`` is ``"detected"``,
+        ``"inconsistent"``, or ``"missing"``.
+    """
+    ratios: list[float] = []
+    for record in main.records:
+        total = as_number(record.get("Total FINI forecast (litres)"))
+        daily = as_number(record.get("Avg daily demand"))
+        if total is not None and total > 0 and daily is not None and daily > 0:
+            ratio = total / daily
+            if math.isfinite(ratio):
+                ratios.append(ratio)
+    if not ratios:
+        return None, "missing"
+    horizon = median(ratios)
+    if not all(math.isclose(ratio, horizon, rel_tol=1e-6, abs_tol=1e-6) for ratio in ratios):
+        return None, "inconsistent"
+    normalized: int | float = (
+        int(round(horizon)) if math.isclose(horizon, round(horizon), abs_tol=1e-6) else round(horizon, 4)
+    )
+    return normalized, "detected"
+
+
 def preview_workbook(primary_path: Path) -> dict:
     """Read the facts a planner needs to choose extraction settings; saves nothing.
 
     Args:
         primary_path: Uploaded production workbook.
     Returns:
-        Dict with ``plant``, ``defaults`` (``DEFAULT_SETTINGS``) and
-        ``frequency_inventory`` (see ``frequency_inventory``).
+        Dict with ``plant``, ``defaults`` (``DEFAULT_SETTINGS``),
+        ``frequency_inventory`` (see ``frequency_inventory``),
+        ``source_horizon_days`` and ``source_horizon_status``.
     Raises:
         ValueError: The FINI table is missing or the plant is ambiguous.
     """
@@ -351,10 +411,13 @@ def preview_workbook(primary_path: Path) -> dict:
             catalog["Site"] = find_table(workbook, "Site")
         except KeyError:
             pass
+        horizon, horizon_status = detect_source_horizon(main)
         return {
             "plant": _plant(catalog, main),
             "defaults": DEFAULT_SETTINGS,
             "frequency_inventory": frequency_inventory(main),
+            "source_horizon_days": horizon,
+            "source_horizon_status": horizon_status,
         }
     finally:
         workbook.close()

@@ -59,25 +59,43 @@ export function isTerminal(status = "") {
 /** Copy a server draft while updating explicit UI values and preserving other settings. */
 export function mergeDraft(draft, fields) {
   const request = structuredClone(draft.request || {});
-  request.config = {
-    ...request.config,
-    pv_mode: fields.pv,
-    coverage_mode: fields.coverage,
-    coverage_basis:
-      fields.basis || request.config?.coverage_basis || "ADJUSTED_GROUP",
-    // A plant profile only seeds the compatibility mode; each scenario may change it.
-    matrix_mode: fields.matrix,
-  };
-  const cap = Number(fields.cap);
-  if (!draft.plant_profile_id && (!Number.isInteger(cap) || cap < 7))
-    throw new Error(
-      "Global group cap must be an integer of at least 7. Use per-block overrides for other caps.",
-    );
-  if (!draft.plant_profile_id) request.config.group_size = {
-    base_limit: 7,
-    mode: cap === 7 ? "HARD" : "BOUNDED_RELAXATION",
-    max_excess: cap - 7,
-  };
+  if (!draft.plant_profile_id) {
+    const config = { ...request.config };
+    if (fields.pv !== undefined) config.pv_mode = fields.pv;
+    if (fields.coverage !== undefined) config.coverage_mode = fields.coverage;
+    if (fields.basis !== undefined || config.coverage_basis !== undefined)
+      config.coverage_basis = fields.basis || config.coverage_basis || "ADJUSTED_GROUP";
+    if (fields.matrix !== undefined) config.matrix_mode = fields.matrix;
+    if (fields.homogeneity !== undefined) {
+      let homogeneity_policy = config.homogeneity_policy || {
+        mode: "off",
+        volume_weight: 1.0,
+        pck_weight: 0.35,
+        max_macro_degradation_pct: 0.5,
+      };
+      if (fields.homogeneity === "off") {
+        homogeneity_policy = { ...homogeneity_policy, mode: "off" };
+      } else if (fields.homogeneity === "0.5") {
+        homogeneity_policy = { ...homogeneity_policy, mode: "bounded_secondary", max_macro_degradation_pct: 0.5 };
+      } else if (fields.homogeneity === "2.0") {
+        homogeneity_policy = { ...homogeneity_policy, mode: "bounded_secondary", max_macro_degradation_pct: 2.0 };
+      }
+      config.homogeneity_policy = homogeneity_policy;
+    }
+    if (fields.cap !== undefined) {
+      const cap = Number(fields.cap);
+      if (!Number.isInteger(cap) || cap < 7)
+        throw new Error(
+          "Global group cap must be an integer of at least 7. Use per-block overrides for other caps.",
+        );
+      config.group_size = {
+        base_limit: 7,
+        mode: cap === 7 ? "HARD" : "BOUNDED_RELAXATION",
+        max_excess: cap - 7,
+      };
+    }
+    request.config = config;
+  }
   request.scope = JSON.parse(fields.scope);
   request.constraints = JSON.parse(fields.constraints);
   return {

@@ -90,6 +90,7 @@ class CandidateMember:
     secondary_dc_count: int | None = None
     sales_scenario: str | None = None
     sales_network_scenario: str | None = None
+    production_frequency_code: str | None = None
 
     def __post_init__(self) -> None:
         """Reject ambiguous identifiers and invalid KPI primitives."""
@@ -150,6 +151,7 @@ class CandidateMember:
                             "xyz_z_dc_count", "primary_dc_count", "secondary_dc_count")},
             sales_scenario=_value(record, "sales_scenario"),
             sales_network_scenario=_value(record, "sales_network_scenario"),
+            production_frequency_code=_value(record, "production_frequency_code"),
         )
 
 
@@ -266,6 +268,7 @@ class CandidatePool:
     size_traces: tuple[PoolSizeTrace, ...]
     pool_hash: str
     config_fingerprint: str
+    sefi_pv_lots: tuple[tuple[str, float, float | None], ...] = ()
 
 
 class PoolBudgetExceeded(RuntimeError):

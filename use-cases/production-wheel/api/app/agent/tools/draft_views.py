@@ -29,6 +29,7 @@ silently replace the real list.
 from __future__ import annotations
 
 import copy
+import json
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
@@ -45,6 +46,70 @@ PROFILE_OWNED_NOTE = (
     "and stays unchanged in the draft. Do not copy this summary into a draft "
     "patch; change the plant profile instead."
 )
+
+
+def format_expression(expr: Any) -> Any:
+    """Render a verbose business-rule AST dict into a compact, lossless formula string.
+
+    Non-expression inputs are returned unchanged so simple test fixtures or already
+    formatted expressions stay untouched.
+    """
+    if not isinstance(expr, Mapping) or "op" not in expr:
+        return expr
+    op = str(expr["op"])
+    if op == "field":
+        return str(expr.get("field") or "")
+    if op == "literal":
+        return json.dumps(expr.get("value"), ensure_ascii=False)
+    args = [str(format_expression(arg)) for arg in (expr.get("args") or ())]
+    return f"{op}({', '.join(args)})"
+
+
+def compact_rule(rule: Any) -> Any:
+    """Compact verbose AST expressions inside one business-rule dict without losing semantics.
+
+    Preserves every rule identifier, kind, scope, enforcement, bounds, description,
+    source_text, and bucket label/capacity while turning nested AST dicts (~1 KB each)
+    into compact one-line formulas (~90 bytes each).
+    """
+    if not isinstance(rule, Mapping):
+        return copy.deepcopy(rule)
+    compacted: dict[str, Any] = {}
+    for key, value in rule.items():
+        if key in ("measure", "when", "assertion") and isinstance(value, Mapping) and "op" in value:
+            compacted[key] = format_expression(value)
+        elif key == "buckets" and isinstance(value, list):
+            compacted[key] = [
+                {
+                    **{bk: copy.deepcopy(bv) for bk, bv in bucket.items() if bk != "measure"},
+                    **(
+                        {"measure": format_expression(bucket["measure"])}
+                        if isinstance(bucket.get("measure"), Mapping) and "op" in bucket["measure"]
+                        else ({"measure": copy.deepcopy(bucket["measure"])} if "measure" in bucket else {})
+                    ),
+                }
+                if isinstance(bucket, Mapping)
+                else copy.deepcopy(bucket)
+                for bucket in value
+            ]
+        else:
+            compacted[key] = copy.deepcopy(value)
+    return compacted
+
+
+def compact_applied_constraints(items: Any) -> Any:
+    """Compact nested rule ASTs inside compiler ``applied_constraints`` entries."""
+    if not isinstance(items, list):
+        return copy.deepcopy(items)
+    result = []
+    for item in items:
+        if isinstance(item, Mapping) and isinstance(item.get("rule"), Mapping):
+            entry = {key: copy.deepcopy(val) for key, val in item.items() if key != "rule"}
+            entry["rule"] = compact_rule(item["rule"])
+            result.append(entry)
+        else:
+            result.append(copy.deepcopy(item))
+    return result
 
 
 def _volume_key(volume: str) -> tuple[int, Decimal | str]:
@@ -141,6 +206,8 @@ def compact_config(config: Mapping[str, Any] | None) -> dict[str, Any] | None:
             result[key] = summarize_matrix_pairs(value)
         elif key == "group_size_overrides" and isinstance(value, list) and len(value) > SAMPLE_ITEMS:
             result[key] = summarize_group_size_overrides(value)
+        elif key == "business_rules" and isinstance(value, list):
+            result[key] = [compact_rule(rule) for rule in value]
         elif isinstance(value, list) and len(value) > LARGE_LIST_ITEMS:
             result[key] = _summarize_list(value)
         else:
@@ -149,36 +216,26 @@ def compact_config(config: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _compact_request(request: Mapping[str, Any] | None) -> Any:
-    """Compact the ``config`` of a draft request and keep its other fields.
-
-    Args:
-        request: Draft ``request`` or ``source_request`` (scope, constraints, config).
-
-    Returns:
-        A copy with ``config`` compacted, or the input unchanged when it is not a dict.
-    """
+    """Compact the ``config`` and scenario ``constraints`` of a draft request."""
     if not isinstance(request, Mapping):
         return request
-    compacted = {key: copy.deepcopy(value) for key, value in request.items() if key != "config"}
+    compacted = {key: copy.deepcopy(value) for key, value in request.items() if key not in {"config", "constraints"}}
+    if "constraints" in request:
+        constraints = request["constraints"]
+        compacted["constraints"] = [compact_rule(item) for item in constraints] if isinstance(constraints, list) else copy.deepcopy(constraints)
     if "config" in request:
         compacted["config"] = compact_config(request["config"])
     return compacted
 
 
 def _compact_profile(profile: Mapping[str, Any] | None) -> Any:
-    """Replace a frozen profile's matrix rows with their count and volumes.
-
-    Args:
-        profile: The draft's frozen ``plant_profile`` snapshot.
-
-    Returns:
-        A copy without ``matrix_rows`` but with ``matrix_pair_count``,
-        ``matrix_pairs_by_status`` and ``matrix_volumes``; settings, rules and
-        revision are kept. Non-dict input is returned unchanged.
-    """
+    """Replace a frozen profile's matrix rows with counts/volumes and compact rule ASTs."""
     if not isinstance(profile, Mapping):
         return profile
-    compacted = {key: copy.deepcopy(value) for key, value in profile.items() if key != "matrix_rows"}
+    compacted = {key: copy.deepcopy(value) for key, value in profile.items() if key not in {"matrix_rows", "rules"}}
+    if "rules" in profile:
+        rules = profile["rules"]
+        compacted["rules"] = [compact_rule(rule) for rule in rules] if isinstance(rules, list) else copy.deepcopy(rules)
     if "matrix_rows" in profile:
         summary = summarize_matrix_pairs(profile.get("matrix_rows") or [])
         compacted["matrix_pair_count"] = summary["pair_count"]
@@ -211,7 +268,7 @@ def compact_draft(draft: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def compact_validation(validation: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a model-facing draft validation with the effective config compacted.
+    """Return a model-facing draft validation with effective config & rule ASTs compacted.
 
     Args:
         validation: ``WorkspaceService.validate_draft`` output.
@@ -219,10 +276,16 @@ def compact_validation(validation: Mapping[str, Any]) -> dict[str, Any]:
     Returns:
         The same fields (``valid``, ``errors``, ``warnings``, ``pv_mode_scope``,
         ``counts``, ``applied_constraints``, ``matrix_coverage``,
-        ``profile_status``, ``revision``) unchanged, with only
-        ``effective_request.config`` compacted.
+        ``feasibility_precheck``, ``profile_status``, ``revision``) preserved,
+        with ``effective_request`` and nested rule AST trees compacted.
     """
-    result = {key: copy.deepcopy(value) for key, value in validation.items() if key != "effective_request"}
+    result = {
+        key: copy.deepcopy(value)
+        for key, value in validation.items()
+        if key not in {"effective_request", "applied_constraints"}
+    }
+    if "applied_constraints" in validation:
+        result["applied_constraints"] = compact_applied_constraints(validation["applied_constraints"])
     if "effective_request" in validation:
         result["effective_request"] = _compact_request(validation["effective_request"])
     return result

@@ -397,3 +397,73 @@ def test_pv_lot_kg_rule_uses_production_version_masses_and_fails_explicitly_when
     pools = generate_candidate_pools(members, compiled_missing.inputs.production_versions, compiled_missing.config)
     with pytest.raises(ValueError, match="group.pv_lot_kg"):
         linear_rows([c for pool in pools for c in pool.candidates], members, compiled_missing.config)
+
+
+def test_sefi_pv_catalog_rule_applies_only_to_sefis_with_large_pv():
+    """Plant-wide sefi.max_pv_lot_litres > 11000 + high runner rule constrains only eligible SEFIs."""
+    from production_wheel.business_rules import build_sefi_stats, selected_rule_failures
+    from production_wheel.candidates import generate_candidate_pools
+
+    members = (
+        CandidateMember("H1", "PL01", "S_BIG", frozenset({"L1"}), 50000, 100, 5.0, "PV1", 7500,
+                        reference_coverage_source_days=10, production_frequency_code="01W"),
+        CandidateMember("L1", "PL01", "S_BIG", frozenset({"L1"}), 5000, 100, 5.0, "PV1", 7500,
+                        reference_coverage_source_days=120, production_frequency_code="01W"),
+        CandidateMember("H2", "PL01", "S_SMALL", frozenset({"L2"}), 50000, 100, 5.0, "PV1", 7500,
+                        reference_coverage_source_days=10, production_frequency_code="02W"),
+    )
+    versions = (
+        ProductionVersion("PL01", "S_BIG", "PV1", 7500, True, 9000),
+        ProductionVersion("PL01", "S_BIG", "PV2", 14000, True, 16800),
+        ProductionVersion("PL01", "S_SMALL", "PV1", 7500, True, 9000),
+    )
+    inputs = CanonicalInputs(Path("."), (), members, versions)
+    rule = {
+        "kind": "group_rule",
+        "constraint_id": "primary-large-pv-high-runner",
+        "approval_status": "approved",
+        "scope": {"plant": "PL01"},
+        "when": expression(
+            "and",
+            expression("gt", expression("field", field="sefi.max_pv_lot_litres"), expression("literal", value=11000)),
+            expression("any", expression("eq", expression("field", field="member.runner"), expression("literal", value="high"))),
+        ),
+        "assertion": expression("gt", expression("field", field="group.pv_lot_litres"), expression("literal", value=11000)),
+    }
+    request = SolveRequest.model_validate({
+        "config": {
+            "coverage_mode": "PARETO",
+            "matrix_mode": "OFF",
+            "pv_mode": "OPTIMIZED",
+            "cycle_stock_policy": {"mode": "optimizer_choice"},
+        },
+        "constraints": [rule],
+    })
+    compiled = compile_request(request, inputs)
+    result = run_greenfield_frontier(
+        compiled.inputs, compiled.config, point_count=3, block_option_count=3,
+        per_block_total_seconds=10, block_worker_count=1, pool_transform=compiled.filter_pools,
+    )
+    assert result.points and not result.block_failures
+    for point in result.points:
+        for sel in point.selected:
+            if sel.candidate.block_key == ("PL01", "S_BIG") and "H1" in sel.candidate.member_ids:
+                assert sel.candidate.nominal_lot_litres == 14000.0
+            if sel.candidate.block_key == ("PL01", "S_SMALL"):
+                assert sel.candidate.nominal_lot_litres == 7500.0
+
+    # Independent validation with production_versions must detect a spoofed small PV on S_BIG.
+    sefi_stats = build_sefi_stats(members, compiled.config, versions=versions)
+    assert sefi_stats[("PL01", "S_BIG")]["max_pv_lot_litres"] == 14000.0
+    assert sefi_stats[("PL01", "S_BIG")]["pv_count"] == 2
+    assert sefi_stats[("PL01", "S_BIG")]["fini_count"] == 2
+    assert sefi_stats[("PL01", "S_BIG")]["available_lines"] == ["L1"]
+    assert sefi_stats[("PL01", "S_BIG")]["frequency_code"] == "01W"
+    assert sefi_stats[("PL01", "S_BIG")]["has_high_runner"] is True
+    spoof = generate_candidate_pools(members, versions, compiled.config.model_copy(update={"business_rules": ()}))
+    bad_cand = next(
+        c for p in spoof if p.block_key == ("PL01", "S_BIG")
+        for c in p.candidates if "H1" in c.member_ids and c.nominal_lot_litres == 7500.0
+    )
+    failures = selected_rule_failures((bad_cand,), members, compiled.config, sefi_stats=sefi_stats)
+    assert any(rule_id == "primary-large-pv-high-runner" for rule_id, _, _ in failures)

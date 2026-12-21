@@ -16,6 +16,7 @@ forecast at that DC:
 
 from __future__ import annotations
 
+from decimal import Decimal
 import math
 from typing import Any
 
@@ -43,7 +44,9 @@ def _min_lot(rule: tuple[str, float | None], pallet, layer, litres_per_piece) ->
     if name == "one_piece":
         return 1
     if name == "litres":
-        return math.ceil(number / litres_per_piece) if litres_per_piece and litres_per_piece > 0 else None
+        if not litres_per_piece or litres_per_piece <= 0 or number is None:
+            return None
+        return math.ceil(Decimal(str(number)) / Decimal(str(litres_per_piece)))
     return None
 
 
@@ -63,6 +66,7 @@ def dc_lot_size_rows(
     pallets: list[dict[str, Any]],
     policy: dict[str, Any],
     max_days: float = 200,
+    sales_scenarios: dict[str, dict[str, str | None]] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Build cycle-stock rows for every material with forecast at a primary DC.
 
@@ -97,18 +101,19 @@ def dc_lot_size_rows(
         if fini is not None:
             days = pallet_adjusted_roc(fini["coverage_days"], fini["pallets_per_subgroup"])
             source = "wheel"
-        elif abc_class is not None:
-            days = class_value(policy, "abc_cycle_days", abc_class)
-            source = "abc"
         else:
-            dropped += 1
-            continue
+            days = class_value(policy, "abc_cycle_days", abc_class)
+            if days is None:
+                dropped += 1
+                continue
+            source = "abc"
         cycle_days = normalized_days(days, maximum)
         quantities = pieces.get(material, {})
         pallet = as_number(quantities.get("pallet_qty"))
         layer = as_number(quantities.get("layer_qty"))
         minimum = _min_lot(class_value(policy, "dc_min_lot", abc_class), pallet, layer,
                            as_number(quantities.get("package_volume")))
+        scenario = fini if fini is not None else ((sales_scenarios or {}).get(material) or {})
         rows.append({
             "plant": dc,
             "material": material,
@@ -117,8 +122,8 @@ def dc_lot_size_rows(
             "rounding_value": _rounding(class_value(policy, "dc_rounding", abc_class), pallet, layer,
                                         cycle_days, maximum) if minimum is not None else None,
             "defined_in_wheel": "YES" if fini is not None else "NO",
-            "sales_scenario": (fini or {}).get("sales_scenario"),
-            "sales_network_scenario": (fini or {}).get("sales_network_scenario"),
+            "sales_scenario": scenario.get("sales_scenario"),
+            "sales_network_scenario": scenario.get("sales_network_scenario"),
             "min_lot_identified": minimum is not None,
             "cycle_days": cycle_days,
             "cycle_source": source,

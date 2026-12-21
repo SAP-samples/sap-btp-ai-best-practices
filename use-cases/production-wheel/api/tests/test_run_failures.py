@@ -161,7 +161,7 @@ def test_infeasible_bundle_raises_infeasible_constraints_not_invalid_input():
                     "sefi": "*",
                     "candidate_count": 1000,
                     "error_type": "infeasible_plant_rules",
-                    "error_message": "Plant rules cannot be satisfied: E20P_ZONE_B (minimum achievable load 19.91 exceeds upper bound 10).",
+                    "error_message": "Plant rules cannot be satisfied: PL01_ZONE_B (minimum achievable load 19.91 exceeds upper bound 10).",
                 }
             ],
         },
@@ -171,5 +171,5 @@ def test_infeasible_bundle_raises_infeasible_constraints_not_invalid_input():
         service.publish_results("r", bundle)
     report = build_failure_report(exc_info.value, "persisting")
     assert report["failure_type"] == "infeasible_constraints"
-    assert "E20P_ZONE_B" in report["summary"]
+    assert "PL01_ZONE_B" in report["summary"]
     assert not report["summary"].startswith("ValueError:")

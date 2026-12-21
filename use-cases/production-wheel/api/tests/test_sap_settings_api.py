@@ -183,7 +183,8 @@ def test_runner_classes_use_the_run_profile_thresholds() -> None:
     # The run's frozen cycle stock policy feeds the SAP summary and the cycle-stock cap.
     run = service.get_run("r")
     cycle = {"mode": "single", "high_min_days": 0, "medium_min_days": 20, "low_min_days": 40,
-             "medium_batch_factor": 0.5, "max_days": 150, "mixed_groups_only": True}
+             "medium_batch_factor": 0.5, "max_days": 150, "mixed_groups_only": True,
+             "max_days_enforcement": "multiples_only"}
     repo.cas("runs", "r", run["revision"], {"metadata": {"config": {
         "demand_days": 250, "productive_weeks": 50, "runner_thresholds": thresholds, "cycle_stock_policy": cycle}}})
     summary = client.post("/api/runs/r/sap-settings", json={"period_label": "26Q4"}).json()
@@ -304,3 +305,39 @@ def test_calendar_codes_are_suggested_from_an_older_dataset_of_the_plant() -> No
     service.apply_plant_profile_change(profile_id, revision, {"action": "update_settings", "settings": suggestion["patch"]})
     readiness = client.get("/api/runs/r/sap-settings/readiness").json()
     assert readiness["suggestions"] == [] and readiness["tabs"]["planning_calendar"]["status"] == "unknown"
+
+
+def test_export_handles_hana_string_booleans_for_cycle_stock_and_runner_audit() -> None:
+    """HANA persists NVARCHAR booleans as '1'/'0'; export must still populate With pallet conversion."""
+
+    from app.workspace.repository import CATALOG, _sql_value
+
+    client, service, repo = _client()
+    client.put("/api/runs/r/decision-selection", json={"point_index": 1})
+    client.post("/api/runs/r/sap-settings", json={"period_label": "26Q4"})
+
+    # Simulate HANA string serialization ('1'/'0') via _sql_value on stored result rows.
+    dc_rows = [
+        {k: _sql_value(v, CATALOG["sap_dc_lot_sizes"].get(k, "NVARCHAR(5000)")) for k, v in row.items()}
+        for row in repo.rows("r", "sap_dc_lot_sizes")
+    ]
+    runner_rows = [
+        {k: _sql_value(v, CATALOG["sap_runner_adjustments"].get(k, "NVARCHAR(5000)")) for k, v in row.items()}
+        for row in repo.rows("r", "sap_runner_adjustments")
+    ]
+    assert all(row["min_lot_identified"] == "1" for row in dc_rows)
+    repo.replace_tables("r", {"sap_dc_lot_sizes": dc_rows, "sap_runner_adjustments": runner_rows})
+
+    response = client.get("/api/runs/r/sap-settings/export")
+    assert response.status_code == 200
+    book = load_workbook(io.BytesIO(response.content))
+    cycle = book["Cycle stock"]
+    # All 3 rows had pallet data -> must appear in DC_Lot_size_with_pallet (A7:E9), not Without pallet (J7)
+    with_rows = [(cycle[f"A{r}"].value, cycle[f"B{r}"].value, cycle[f"D{r}"].value, cycle[f"E{r}"].value)
+                 for r in range(7, 10)]
+    assert with_rows == [("D1", "100", 40, 40), ("D1", "200", 40, 40), ("D1", "900", 40, 40)]
+    assert cycle["J7"].value is None
+    audit_cycle = list(book["Audit - Cycle stock"].values)
+    assert all(row[8] is True for row in audit_cycle[1:])
+    runner_audit = list(book["Runner RoC audit"].values)
+    assert all(isinstance(row[10], bool) for row in runner_audit[1:])

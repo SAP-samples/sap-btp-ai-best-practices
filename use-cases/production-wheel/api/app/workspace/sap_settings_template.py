@@ -12,7 +12,7 @@ go to the audit sheets written by ``sap_settings_export``.
 
 Where the template names a site (its central-DC sheet), a generic name is used.
 The template's hidden planner-group sheet is not reproduced: the planner split
-of recipe characters is not supported.
+of recipe characters is not supported (see ``docs/sap-settings-generation.md``).
 """
 
 from __future__ import annotations
@@ -112,9 +112,13 @@ def from_view(view: str, order: tuple[str, ...], keep: Callable[[dict], bool] | 
 
 
 def flag(value: Any) -> bool:
-    """Read a boolean persisted as text in HANA."""
+    """Read a boolean persisted as text ('1'/'0' or 'true'/'false') in HANA."""
 
-    return value is True or str(value).lower() == "true"
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    return str(value or "").strip().lower() in {"1", "1.0", "true"}
 
 
 _LEVELS = {"site_total": "Site total", "filling_line": "Filling line"}

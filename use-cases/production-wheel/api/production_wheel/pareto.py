@@ -33,7 +33,7 @@ from production_wheel.optimization import (
     verify_solver_result,
 )
 from production_wheel.schemas import CoverageMode, RunConfig
-from production_wheel.rule_models import SelectionBound
+from production_wheel.rule_models import SelectionBound, UtilizationBalance
 
 PORTFOLIO_FRONTIER_LABEL = "frontier_over_disclosed_core_block_partitions"
 GREENFIELD_FRONTIER_LABEL = "greenfield_frontier_over_block_nondominated_partitions"
@@ -669,13 +669,64 @@ def _deadline_fallback_options(
     from production_wheel.optimization.solver import _eligible_candidates, strategy_candidates
 
     singles = tuple(c for c in _eligible_candidates((pool,), config) if len(c.member_ids) == 1)
-    candidates, coefficients = strategy_candidates(singles, tuple(block_members), config)
+    candidates, coefficients = strategy_candidates(singles, tuple(block_members), config, pools=(pool,))
     by_member: dict[str, list[SelectedCandidate]] = {}
     for candidate, coefficient in zip(candidates, coefficients):
         by_member.setdefault(candidate.member_ids[0], []).append(SelectedCandidate(candidate, coefficient))
     missing = sorted({m.fini_id for m in block_members} - set(by_member))
     if missing:
-        raise RuntimeError(f"no singleton candidate for {len(missing)} FINIs of block {pool.block_key}")
+        # Fallback when a group rule forbids some singletons: find one fast exact-cover partition.
+        import highspy
+        import numpy as np
+
+        all_cands, all_coeffs = strategy_candidates(_eligible_candidates((pool,), config), tuple(block_members), config, pools=(pool,))
+        ordered_ids = sorted(m.fini_id for m in block_members)
+        pos = {fid: i for i, fid in enumerate(ordered_ids)}
+        n_c = len(all_cands)
+        starts, rows = [0], []
+        for cand in all_cands:
+            rows.extend(sorted(pos[fid] for fid in cand.member_ids))
+            starts.append(len(rows))
+        h = highspy.Highs()
+        h.setOptionValue("output_flag", False)
+        h.setOptionValue("threads", 1)
+        h.setOptionValue("time_limit", 2.0)
+        lp = highspy.HighsLp()
+        lp.num_col_ = n_c
+        lp.num_row_ = len(ordered_ids)
+        lp.col_cost_ = np.array(
+            [float(c.exceeds_filling_roc_cap) * 1e6 + float(c.j_ch) for c in all_coeffs],
+            dtype=float,
+        )
+        lp.col_lower_ = np.zeros(n_c)
+        lp.col_upper_ = np.ones(n_c)
+        lp.row_lower_ = np.ones(len(ordered_ids))
+        lp.row_upper_ = np.ones(len(ordered_ids))
+        lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+        lp.a_matrix_.start_ = np.array(starts, dtype=np.int32)
+        lp.a_matrix_.index_ = np.array(rows, dtype=np.int32)
+        lp.a_matrix_.value_ = np.ones(len(rows))
+        lp.integrality_ = [highspy.HighsVarType.kInteger] * n_c
+        h.passModel(lp)
+        h.run()
+        if h.getInfo().primal_solution_status != 2:
+            raise RuntimeError(f"no fallback cover for {len(missing)} FINIs of block {pool.block_key}")
+        vals = np.asarray(h.getSolution().col_value)
+        selected = tuple(SelectedCandidate(all_cands[i], all_coeffs[i]) for i in np.flatnonzero(vals > 0.5))
+        result = SolveResult(
+            status="feasible_limit", termination_condition=DEADLINE_REASON, has_incumbent=True,
+            result_class="greenfield-runtime-limited", selected=selected, objective_levels=(),
+            primary_objective=None, primary_best_bound=None, primary_relative_gap=None,
+            incumbent_objective=None, best_bound=None, relative_gap=None,
+            candidate_count=len(pool.candidates), pool_completeness=pool.completeness)
+        option = _block_option(pool, result, DEADLINE_FALLBACK_SOURCE)
+        audit = GreenfieldBlockSolveAudit(
+            block_key=pool.block_key, request_kind="deadline_fallback", requested_epsilon_j_ch=None,
+            actual_j_ch=None, coverage_numerator=None, partition_hash=None, status="not_solved",
+            termination_condition=DEADLINE_REASON, relative_gap=None, refinement_reason=DEADLINE_REASON,
+            warm_start_kind="none", solver_call_count=1, solver_optimize_seconds=0.0)
+        metrics = BlockSessionMetrics(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 1, 0)
+        return ((option,), (audit,), GreenfieldBlockSessionAudit(pool.block_key, len(pool.candidates), metrics))
 
     def coverage_key(item: SelectedCandidate):
         """Lowest coverage numerator, then J_CH, then a stable tie-break."""
@@ -714,6 +765,7 @@ def _build_one_greenfield_block_options(
     option_count: int,
     stage_seconds: float,
     deadline: float | None = None,
+    per_block_total_seconds: float | None = None,
 ) -> tuple[
     tuple[GreenfieldBlockOption, ...],
     tuple[GreenfieldBlockSolveAudit, ...],
@@ -727,10 +779,27 @@ def _build_one_greenfield_block_options(
     operations anchor keeps that anchor as its only option; and a block that
     reaches it during refinement stops refining and keeps its options so far.
     Each of these stops is audited with reason ``deadline_reached``.
+
+    When ``per_block_total_seconds`` is supplied, a cumulative per-block wall-clock
+    budget (``now + per_block_total_seconds``) also caps every solver tier and
+    stops refinement with reason ``block_budget_reached`` (distinct from the
+    run-level ``deadline_reached`` so it does not falsely mark the run ``time_limited``).
     """
 
     if passed(deadline):
         return _deadline_fallback_options(pool, block_members, config)
+    own_deadline = (
+        time.monotonic() + float(per_block_total_seconds)
+        if per_block_total_seconds is not None
+        else None
+    )
+    effective_deadline = (
+        own_deadline
+        if deadline is None
+        else deadline
+        if own_deadline is None
+        else min(deadline, own_deadline)
+    )
     local_config = config.model_copy(
         update={
             "coverage_mode": CoverageMode.PARETO,
@@ -740,8 +809,8 @@ def _build_one_greenfield_block_options(
         }
     )
     session = BlockSolverSession(pool, block_members, local_config)
-    # Cap every tier of this block's solves by the time left before the deadline.
-    session.deadline = deadline
+    # Cap every tier of this block's solves by the cumulative block/run deadline.
+    session.deadline = effective_deadline
     audits: list[GreenfieldBlockSolveAudit] = []
 
     def request(
@@ -775,9 +844,10 @@ def _build_one_greenfield_block_options(
         return option
 
     operations = request(CoverageMode.GREENFIELD_OPERATIONS, "operations_anchor")
-    if operations is not None and passed(deadline):
-        # Deadline reached after the first anchor: keep it as the block's only option.
-        audits[-1] = replace(audits[-1], refinement_reason=DEADLINE_REASON)
+    if operations is not None and passed(effective_deadline):
+        # Deadline or per-block budget reached after the first anchor.
+        reason = DEADLINE_REASON if passed(deadline) else "block_budget_reached"
+        audits[-1] = replace(audits[-1], refinement_reason=reason)
         return (
             (operations,),
             tuple(audits),
@@ -811,7 +881,7 @@ def _build_one_greenfield_block_options(
         intervals.append((operations, coverage))
     solve_requests = 2
     epsilon_index = 0
-    while intervals and solve_requests < option_count and not passed(deadline):
+    while intervals and solve_requests < option_count and not passed(effective_deadline):
         intervals.sort(
             key=lambda item: (
                 -(item[1].j_ch - item[0].j_ch),
@@ -883,11 +953,13 @@ def _build_one_greenfield_block_options(
         )
         options.append(option)
         intervals.extend(((left, option), (option, right)))
-    # Open intervals left by the request budget, or by the run deadline when it
-    # passed while requests were still allowed.
+    # Open intervals left by the request budget, the per-block total budget, or
+    # the run deadline when it passed while requests were still allowed.
     stop_reason = (
         DEADLINE_REASON
         if solve_requests < option_count and passed(deadline)
+        else "block_budget_reached"
+        if solve_requests < option_count and passed(effective_deadline)
         else "solve_budget_reached"
     )
     for left, right in intervals:
@@ -970,6 +1042,7 @@ def build_greenfield_block_options(
         large_block_candidate_threshold,
         progress,
         deadline,
+        per_block_total_seconds=per_block_total_seconds,
     )
     options_by_block: dict[BlockKey, tuple[GreenfieldBlockOption, ...]] = {}
     solve_audits: list[GreenfieldBlockSolveAudit] = []
@@ -1467,19 +1540,69 @@ def build_greenfield_frontier(
         raise ValueError("global epsilon exponent must be finite and at least one")
     started = time.monotonic()
     population = tuple(members)
-    singleton_keys = {(*c.block_key, c.member_ids[0]) for p in pools for c in p.candidates if len(c.member_ids) == 1}
-    # Group predicates already filter candidate pools and do not couple blocks.
-    # Preserve the scalable block search and its coverage-improving starts.
-    # A preferred line or a missing singleton cover needs the joint master.
-    if config.preferred_line or any((*m.block_key, m.fini_id) not in singleton_keys for m in population):
+    # Fail fast per block when any modeled FINI has zero eligible candidates in its pool,
+    # rather than building a monolithic joint master over hundreds of thousands of candidates.
+    pool_by_block = {p.block_key: p for p in pools}
+    covered_by_block: dict[BlockKey, set[str]] = {}
+    for p in pools:
+        covered_by_block[p.block_key] = {fid for c in p.candidates for fid in c.member_ids}
+    members_by_block: dict[BlockKey, list[str]] = {}
+    for m in population:
+        members_by_block.setdefault(m.block_key, []).append(m.fini_id)
+    uncovered_failures: list[GreenfieldBlockFailure] = []
+    for bk in sorted(members_by_block):
+        missing = sorted(set(members_by_block[bk]) - covered_by_block.get(bk, set()))
+        if missing:
+            sample = ", ".join(missing[:5]) + ("..." if len(missing) > 5 else "")
+            uncovered_failures.append(
+                GreenfieldBlockFailure(
+                    block_key=bk,
+                    candidate_count=len(pool_by_block[bk].candidates) if bk in pool_by_block else 0,
+                    error_type="uncovered_precheck",
+                    error_message=(
+                        f"No eligible candidate covers {len(missing)} FINI(s) in SEFI {bk[1]} "
+                        f"under the active rules ({sample})."
+                    ),
+                )
+            )
+    if uncovered_failures:
+        target = min(minimum_point_count, point_count)
+        return GreenfieldFrontierResult(
+            config=config,
+            pools=tuple(pools),
+            members=population,
+            block_options=(),
+            points=(),
+            coverage_anchor_hash="",
+            operations_anchor_hash="",
+            elapsed_seconds=time.monotonic() - started,
+            per_block_stage_seconds=per_block_stage_seconds,
+            per_block_total_seconds=per_block_total_seconds,
+            block_solve_audits=(),
+            block_session_audits=(),
+            block_failures=tuple(uncovered_failures),
+            block_execution_mode="greenfield_block_options",
+            block_worker_count=block_worker_count,
+            large_block_candidate_threshold=large_block_candidate_threshold,
+            global_epsilon_exponent=global_epsilon_exponent,
+            global_solve_audits=(),
+            minimum_point_count=target,
+            frontier_shortfall=True,
+            time_limited=False,
+            time_limit_detail="",
+        )
+    # Only a plant-wide preferred_line objective requires the joint master.
+    # Group predicates (including rules that eliminate singletons) keep the scalable
+    # per-block and rule-coupled paths.
+    if config.preferred_line:
         from production_wheel.joint_frontier import build_joint_frontier
         return build_joint_frontier(pools, population, config, point_count=point_count,
             total_seconds=per_block_total_seconds, stage_seconds=per_block_stage_seconds,
             exponent=global_epsilon_exponent, progress=progress,
             minimum_point_count=minimum_point_count, deadline=deadline)
-    # Plant-wide totals (for example tank capacities) couple the blocks: keep the
+    # Plant-wide totals or utilization balance rules couple the blocks: keep the
     # block search and coordinate its options under the rule rows.
-    if any(isinstance(rule, SelectionBound) for rule in config.business_rules):
+    if any(isinstance(rule, (SelectionBound, UtilizationBalance)) for rule in config.business_rules):
         from production_wheel.coupled import build_coupled_frontier
         return build_coupled_frontier(
             pools, population, config, point_count=point_count,
@@ -1641,8 +1764,23 @@ def build_greenfield_frontier(
         points = _nondominated_points(raw_points)
         if len(points) <= retained_before:
             cleared_positions.append(position)
+    pre_polish_points = points
+    from production_wheel.homogeneity import polish_frontier_points
+
+    points, extra_polish_options = polish_frontier_points(
+        pre_polish_points, pools, population, config
+    )
+    hash_remap = {
+        str(old.portfolio_hash): new
+        for old, new in zip(pre_polish_points, points)
+        if old.portfolio_hash and new.portfolio_hash
+    }
+    seen_opt_keys = {(o.block_key, o.partition_hash) for o in flat_options}
+    all_block_options = tuple(flat_options) + tuple(
+        o for o in extra_polish_options if (o.block_key, o.partition_hash) not in seen_opt_keys
+    )
     retained_hashes = {
-        point.portfolio_hash for point in points if point.portfolio_hash
+        point.portfolio_hash for point in pre_polish_points if point.portfolio_hash
     }
     marked_hashes: set[str] = set()
     marked_audits = []
@@ -1653,14 +1791,26 @@ def build_greenfield_frontier(
         )
         if retained:
             marked_hashes.add(audit.portfolio_hash)
+            mapped = hash_remap.get(audit.portfolio_hash)
+            if mapped is not None and mapped.portfolio_hash != audit.portfolio_hash:
+                audit = replace(
+                    audit,
+                    portfolio_hash=str(mapped.portfolio_hash),
+                    actual_j_ch=float(mapped.j_ch),
+                    demand_weighted_mean_coverage_days=float(mapped.demand_weighted_mean_coverage_days),
+                )
         marked_audits.append(
             replace(audit, retained_nondominated=retained)
         )
+    if coverage_anchor_hash in hash_remap:
+        coverage_anchor_hash = str(hash_remap[coverage_anchor_hash].portfolio_hash or coverage_anchor_hash)
+    if operations_anchor_hash in hash_remap:
+        operations_anchor_hash = str(hash_remap[operations_anchor_hash].portfolio_hash or operations_anchor_hash)
     return GreenfieldFrontierResult(
         config=config,
         pools=tuple(pools),
         members=population,
-        block_options=flat_options,
+        block_options=all_block_options,
         points=points,
         coverage_anchor_hash=coverage_anchor_hash,
         operations_anchor_hash=operations_anchor_hash,

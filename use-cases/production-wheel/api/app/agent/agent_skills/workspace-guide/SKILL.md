@@ -16,12 +16,12 @@ Only published, non-removed snapshots can start new runs.
 
 ## Production version
 
-Sets how each group's production version is chosen, and which finished products the run includes.
+Fixed by the selected plant profile.
 
-FIXED (default): each FINI keeps its source production version ("Selected PV" in the production workbook). Group members must share a feasible fixed version. FINIs without a usable "Selected PV" are left out.
-OPTIMIZED: the optimizer chooses a feasible version from the source catalog for each group. FINIs without a "Selected PV" are included when their SEFI has a production version with one positive lot size; batch sizes can differ from the current ones.
+OPTIMIZED (default): the optimizer chooses a feasible version from the source catalog for each group. FINIs without a "Selected PV" are included when their SEFI has a production version with one positive lot size; batch sizes can differ from the current ones.
+FIXED: each FINI keeps its source production version ("Selected PV" in the production workbook). Group members must share a feasible fixed version. FINIs without a usable "Selected PV" are left out.
 
-Validate lists the FINIs the chosen setting leaves out but the other one would include. The dataset review shows them as "only usable with the OPTIMIZED production version".
+Validate lists the FINIs the profile's setting leaves out but the other one would include. The dataset review shows them as "only usable with the OPTIMIZED production version".
 
 A production version determines nominal lot litres.
 Effective batch also applies the canonical factor.
@@ -59,7 +59,7 @@ When explaining a product's RoC, give the wheel RoC (fini_wheel_roc_days, always
 
 ## Compatibility matrix
 
-The UI shows readable mode names; stored values are unchanged. Sets how discouraged (AVOID) volume pairs are treated.
+Fixed by the selected plant profile. Sets how discouraged (AVOID) volume pairs are treated.
 
 Avoid allowed (FLEXIBLE): AVOID pairs are allowed and reported, without trying to minimize them.
 Prefer compatible (DIAGNOSTIC): AVOID pairs are allowed, but their number is minimized before coverage.
@@ -68,8 +68,6 @@ Ignore table (OFF): no volume preference. Without a plant profile, matrix assess
 
 With a plant profile, forbidden (N) pairs stay blocked in every mode.
 Common-line eligibility and group caps always apply.
-With a plant profile, the profile's mode is the default for a new scenario.
-The scenario may change the mode; the volume pairs stay fixed by the profile.
 
 Volume matching (profile setting) decides which matrix row a product uses.
 exact: the matrix lists every package volume; a product whose volume is missing stops the run.
@@ -288,6 +286,14 @@ Delete permanently removes a terminal run and its evidence. Deleting a snapshot 
 
 Export production wheel XLSX uses the selected point and uploaded column order. Original Filling line text is retained verbatim. Effective eligible lines includes source corrections; Common eligible lines shows shared alternatives in the same notation. Examples: `- 2  3   -   -   -` means strings 2 and 3, `11 / 12 / 18 / 23` means those four IDs, `L1 / L2` means those named IDs. Never convert L1 into 1 or infer a scheduled assignment. Inspect Export notes for source versus proposal fields. Export current view CSV is the technical evidence view.
 
+RoC columns in the exported `Production wheel` XLSX:
+- **Final product wheel RoC**: use **`Product wheel RoC (days)`** (placed immediately after the original source columns). It holds each modeled product's final wheel RoC in days (`RoC selected PV` x `Runner multiple`) for both `Single RoC` and `Runner multiple` subgroups, and is blank for unassigned products.
+- **`RoC selected PV`**: the subgroup's base wheel RoC (`R`) in whole days; identical for every product in the subgroup.
+- **`Manual adjusted RoC`**: filled only for `Runner multiple` subgroups (`RoC selected PV` x `Runner multiple`) and blank for `Single RoC` subgroups, kept for compatibility with the customer's SAP settings template.
+- **`Inventory RoC with pallets (days)`**: the product's wheel RoC raised to cover at least one full pallet (`fxAdjustedRoC`: `floor(RoC / pallets)` below 0.9 pallets per batch), used only for inventory and DC lot sizes.
+- **`Cycle stock strategy` / `Runner multiple`**: the subgroup strategy (`single` or `runner_multiple`) and each product's multiple `k` (`1` = every batch).
+- **`Groups` sheet**: one row per unique production group with **`Wheel RoC (days)`** (`R`), where `Batches per week`, `Batches per day`, `Number of batches` and `Changeover contribution` should be summed (never on the FINI-level `Production wheel` sheet).
+
 ## Reports after a run
 
 When the user requests a completion report, call wait_for_run once. Waiting streams job progress without repeated model calls. If wait_for_run returns wait_status=queued_not_started, explain that no worker has claimed the existing run and end the turn without waiting again or resubmitting. Read get_run_results after completion, then report actual representative points and the closest singleton count requested. Do not fabricate a full frontier or assume 33 requested samples means 33 distinct solutions. Historical numbers supplied by a user are comparison markers until matching population/formula evidence is established. Both coverage and Changeover are minimized. Business acceptance and global proof remain separate from structural validation.
@@ -303,16 +309,20 @@ Discover `list_plant_profiles`, then `select_plant_profile` before creating a ne
 draft. `update_run_draft` creation accepts `patch.plant_profile_id` and optional
 `patch.title`. Supply a concise scenario title describing the requested strategy;
 when the user has not supplied one, generate it from the requested settings.
-An existing draft permits title updates; its complete profile is
-frozen. Fixed settings and approved profile rules cannot be replaced by scenario
-constraints or advanced JSON. Additional scenario constraints are additive.
-Profile horizon is demand days; source horizon mismatch requires a changed
-profile or source upload. Existing runs retain their profile revision even after
-profile editing or removal. Name, plant and numeric settings are edited in
-Settings; the Excel matrix is uploaded there, or proposed from this chat (see
-"Matrix coverage and generating a matrix"). Plant constraints are added,
+An existing draft permits title, scope, scenario constraints and budget updates; its
+complete profile is frozen. Fixed settings (`pv_mode`, `coverage_basis`,
+`matrix_mode`, `homogeneity_policy`, `demand_days_per_week`, `runner_thresholds`,
+`runner_basis`, `cycle_stock_policy`, `volume_matching`, `maximum_group_size`) and
+approved profile rules cannot be replaced by scenario constraints or advanced JSON.
+Additional scenario constraints are additive. Demand days come from the published
+dataset (auto-detected from the workbook's source horizon or overridden at import),
+so the same plant profile works across datasets of different horizons; productive
+weeks are computed as `dataset demand_days / profile demand_days_per_week` unless
+explicitly overridden on the dataset. Existing runs retain their profile revision
+even after profile editing or removal. Name, plant and numeric/enum settings are
+edited in Settings; the Excel matrix is uploaded there, or proposed from this chat
+(see "Matrix coverage and generating a matrix"). Plant constraints are added,
 changed or removed in this chat: propose them with `propose_profile_constraint`
 (one rule), `propose_profile_constraints` (several rules, one card) or
-`propose_profile_settings` and the user approves the card. Approved
-constraints appear in the Settings "Plant constraints" list, where they can also
-be removed.
+`propose_profile_settings` and the user approves the card. Approved constraints
+appear in the Settings "Plant constraints" list, where they can also be removed.

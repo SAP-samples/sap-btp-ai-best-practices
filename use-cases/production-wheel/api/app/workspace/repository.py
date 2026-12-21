@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import os
+import queue
 import re
 import threading
 from contextlib import contextmanager
@@ -185,6 +186,26 @@ class MemoryRepository:
                 ]
             )
 
+    def sum_by_point(self, owner_id, view, value_column):
+        """Sum a catalogued numeric column grouped by point_index without loading blobs."""
+        _read_filters(view, None)
+        columns = CATALOG.get(view, {})
+        if "point_index" not in columns or value_column not in columns:
+            raise ValueError("view does not support point aggregation for that column")
+        from production_wheel.extraction.common import as_number
+
+        totals: dict[int, float] = {}
+        with self.lock:
+            for row in self.tables.get((owner_id, view), []):
+                key = int(as_number(row.get("point_index")) or 0)
+                totals[key] = totals.get(key, 0.0) + (as_number(row.get(value_column)) or 0.0)
+        return totals
+
+    def rows_by_owners(self, owner_ids, view):
+        """Read rows for multiple owners in one call, grouped by owner_id."""
+        _read_filters(view, None)
+        return {oid: self.rows(oid, view) for oid in owner_ids}
+
     def put_artifact(self, owner_id, name, data):
         """Persist an opaque upload, report, or restart checkpoint."""
         self.artifacts[owner_id, name] = bytes(data)
@@ -197,13 +218,57 @@ class MemoryRepository:
 class HanaRepository:
     """HANA storage with per-thread transactions and additive catalog migrations."""
 
-    def __init__(self, connection_factory=connect_hana):
-        """Initialize connection factory, schema cache, and thread-local transactions."""
+    def __init__(self, connection_factory=connect_hana, *, pool_size: int = 8):
+        """Initialize connection factory, optional LIFO connection pool, and thread-local transactions."""
         self.factory = connection_factory
         self.local = threading.local()
         self.lock = threading.RLock()
         self.ready = False
         self.specs = {}
+        self._existing_tables: set[str] = set()
+        # Pool real HANA connections to avoid a fresh TCP+TLS handshake per query.
+        # Keep custom/mock test factories unpooled so unit test assertions stay exact.
+        self._pool: queue.LifoQueue | None = (
+            queue.LifoQueue(maxsize=max(1, int(pool_size)))
+            if connection_factory is connect_hana
+            else None
+        )
+
+    def _acquire_connection(self):
+        """Borrow a live pooled HANA connection or open a fresh one."""
+        if self._pool is not None:
+            while True:
+                try:
+                    conn = self._pool.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    if hasattr(conn, "isconnected") and not conn.isconnected():
+                        conn.close()
+                        continue
+                    return conn
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        return self.factory()
+
+    def _release_connection(self, conn, *, healthy: bool) -> None:
+        """Return a healthy connection to the pool, or close it if unhealthy/pool full."""
+        if healthy and self._pool is not None:
+            try:
+                if not hasattr(conn, "isconnected") or conn.isconnected():
+                    self._pool.put_nowait(conn)
+                    return
+            except queue.Full:
+                pass
+            except Exception:
+                pass
+        try:
+            conn.close()
+        except Exception:
+            pass
 
     @contextmanager
     def transaction(self):
@@ -211,18 +276,23 @@ class HanaRepository:
         if getattr(self.local, "connection", None) is not None:
             yield self
             return
-        conn = self.factory()
+        conn = self._acquire_connection()
         conn.setautocommit(False)
         self.local.connection = conn
+        healthy = False
         try:
             yield self
             conn.commit()
+            healthy = True
         except BaseException:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             raise
         finally:
             self.local.connection = None
-            conn.close()
+            self._release_connection(conn, healthy=healthy)
 
     @contextmanager
     def cursor(self):
@@ -332,9 +402,11 @@ class HanaRepository:
             migrate_option_metrics,
             migrate_runner_thresholds,
             migrate_sap_settings,
+            migrate_subgroup_columns,
         )
 
         migrate_option_metrics(self.factory)
+        migrate_subgroup_columns(self.factory)
         self.ready = True
         # Needs the ready repository (list/cas/rows), so it runs after the flag.
         migrate_runner_thresholds(self)
@@ -384,11 +456,24 @@ class HanaRepository:
         return json.loads(row[0])
 
     def list(self, kind, filters=None):
-        """List metadata entities; analytical data is always queried separately."""
+        """List metadata entities; pushes indexed column filters into SQL."""
         self.ensure()
+        filters = dict(filters or {})
+        sql_clauses: list[str] = []
+        params: list[Any] = []
+        remaining_filters: dict[str, Any] = {}
+        column_map = {"status": "STATUS", "dataset_id": "DATASET_ID"}
+        for k, val in filters.items():
+            if k in column_map and val is not None:
+                sql_clauses.append(f'"{column_map[k]}"=?')
+                params.append(val)
+            else:
+                remaining_filters[k] = val
+        where_sql = f" WHERE {' AND '.join(sql_clauses)}" if sql_clauses else ""
         with self.cursor() as c:
             c.execute(
-                f'SELECT "PAYLOAD" FROM {identifier(PREFIX + KINDS[kind])} ORDER BY "CREATED_AT" DESC'
+                f'SELECT "PAYLOAD" FROM {identifier(PREFIX + KINDS[kind])}{where_sql} ORDER BY "CREATED_AT" DESC',
+                tuple(params),
             )
             rows = c.fetchall()
         return (
@@ -397,10 +482,10 @@ class HanaRepository:
                 for row in rows
                 if all(
                     (v := json.loads(row[0])).get(k) == val
-                    for k, val in (filters or {}).items()
+                    for k, val in remaining_filters.items()
                 )
             ]
-            if filters
+            if remaining_filters
             else [json.loads(row[0]) for row in rows]
         )
 
@@ -531,6 +616,69 @@ class HanaRepository:
             }
             for row in rows
         ]
+
+    def sum_by_point(self, owner_id, view, value_column):
+        """Aggregate a catalogued numeric column per point_index in SQL to avoid NCLOB transfers."""
+        _read_filters(view, None)
+        columns = CATALOG.get(view, {})
+        if "point_index" not in columns or value_column not in columns:
+            raise ValueError("view does not support point aggregation for that column")
+        from production_wheel.extraction.common import as_number
+
+        table = PREFIX + "DATA_" + view.upper()
+        with self.cursor() as c:
+            if table not in self._existing_tables:
+                c.execute(
+                    "SELECT 1 FROM SYS.TABLES WHERE SCHEMA_NAME=CURRENT_SCHEMA AND TABLE_NAME=?",
+                    (table,),
+                )
+                if c.fetchone() is None:
+                    return {}
+                self._existing_tables.add(table)
+            c.execute(
+                f'SELECT "POINT_INDEX", SUM({identifier(value_column)}) FROM {identifier(table)} WHERE "OWNER_ID"=? GROUP BY "POINT_INDEX"',
+                (owner_id,),
+            )
+            aggregated = c.fetchall()
+        totals: dict[int, float] = {}
+        for raw_point, raw_total in aggregated:
+            key = int(as_number(raw_point) or 0)
+            totals[key] = totals.get(key, 0.0) + (as_number(raw_total) or 0.0)
+        return totals
+
+    def rows_by_owners(self, owner_ids, view):
+        """Read rows for multiple owners in one SQL query, grouped by owner_id."""
+        _read_filters(view, None)
+        ids = list(dict.fromkeys(owner_ids))
+        grouped = {oid: [] for oid in ids}
+        if not ids:
+            return grouped
+        table = PREFIX + "DATA_" + view.upper()
+        with self.cursor() as c:
+            c.execute(
+                "SELECT COLUMN_NAME FROM SYS.TABLE_COLUMNS WHERE SCHEMA_NAME=CURRENT_SCHEMA AND TABLE_NAME=? ORDER BY POSITION",
+                (table,),
+            )
+            columns = [r[0].lower() for r in c.fetchall()]
+            if not columns:
+                return grouped
+            owner_pos = columns.index("owner_id")
+            placeholders = ", ".join("?" for _ in ids)
+            c.execute(
+                f'SELECT * FROM {identifier(table)} WHERE "OWNER_ID" IN ({placeholders}) ORDER BY "OWNER_ID", "ROW_ID"',
+                tuple(ids),
+            )
+            for row in c.fetchall():
+                oid = _read_value(row[owner_pos])
+                if oid in grouped:
+                    grouped[oid].append(
+                        {
+                            k: _read_value(v)
+                            for k, v in zip(columns, row)
+                            if k not in ("owner_id", "row_id")
+                        }
+                    )
+        return grouped
 
     def put_artifact(self, owner_id, name, data):
         """Save source bytes, report text, or a durable publication checkpoint."""

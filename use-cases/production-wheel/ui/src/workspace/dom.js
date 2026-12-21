@@ -96,5 +96,17 @@ export function options(select, entries, selected) {
     select.value = selected;
 }
 
+/** Build an accessible inline spinner + message notice for in-flight section loads. */
+export function loadingNotice(text) {
+  const notice = el("div", null, "inline-loading");
+  notice.setAttribute("role", "status");
+  notice.setAttribute("aria-live", "polite");
+  const spinner = document.createElement("ui5-busy-indicator");
+  spinner.setAttribute("active", "");
+  spinner.setAttribute("size", "S");
+  notice.append(spinner, el("span", text));
+  return notice;
+}
+
 /** Re-export shared business labels for existing table and comparison consumers. */
 export { fieldLabel } from "./vocabulary.js";

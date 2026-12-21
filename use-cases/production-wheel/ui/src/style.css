@@ -379,6 +379,31 @@ ui5-button[design="Emphasized"] {
   text-align: center;
   font-size: 13px;
 }
+.dataset-settings-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+.dataset-settings-summary:empty {
+  display: none;
+}
+.dataset-setting-chip {
+  padding: 10px 14px;
+  background: #f7fafb;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+}
+.dataset-setting-label {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
 .metric-grid {
   display: flex;
   flex-wrap: wrap;
@@ -846,7 +871,7 @@ progress {
 .configuration-help h3 { margin-bottom: .3rem; }
 .configuration-help p { white-space: pre-line; }
 
-.form-grid .form-section { grid-column: 1 / -1; margin: 6px 0 0; font-weight: 600; }
+.form-grid .form-section { grid-column: 1 / -1; margin: 22px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); font-weight: 600; }
 .setting-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 15px; }
 .ai-model-settings { margin-top: 1.5rem; }
 .ai-model-settings label { max-width: 35rem; }
@@ -909,12 +934,47 @@ label.toggle {
   color: #aa0808;
   font-weight: 700;
 }
+/* Inline loading banner reused across Settings feasibility checks and Optimizer workspace panels. */
+.inline-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  background: #f2f8f8;
+  border: 1px solid #cce3e5;
+  border-radius: 7px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.inline-loading ui5-busy-indicator {
+  flex: 0 0 auto;
+}
+.frontier-loading:not(:empty) {
+  margin: 12px 0;
+}
+#sap-settings .inline-loading {
+  margin: 8px 0;
+}
+
 /* Plant constraints approved through the assistant (Settings) and its approval cards (chat). */
+.plant-constraints {
+  margin-top: 2.75rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--line);
+}
 .plant-constraints .section-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 1rem;
+}
+#constraint-status:empty {
+  display: none;
+}
+.constraint-feasibility:not(:empty) {
+  margin-bottom: 1.25rem;
 }
 .constraint-list {
   display: grid;
@@ -924,13 +984,94 @@ label.toggle {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0.75rem 1rem;
+  gap: 1.25rem;
+  padding: 0.9rem 1.1rem;
   border: 1px solid var(--sapList_BorderColor, #d9d9d9);
   border-radius: 0.5rem;
 }
+.constraint-item.inactive {
+  background: #f6f8f9;
+  border-style: dashed;
+  border-color: #c2cfd4;
+}
+.constraint-item.inactive .constraint-item-body {
+  opacity: 0.72;
+}
+.constraint-item-body {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.constraint-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.constraint-status-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.constraint-status-badge.active {
+  background: #e6f4f1;
+  color: #0b6b5d;
+  border: 1px solid #b6dfd6;
+}
+.constraint-status-badge.inactive {
+  background: #eef1f3;
+  color: #546670;
+  border: 1px solid #cbd5da;
+}
+.constraint-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.55rem;
+  flex: 0 0 auto;
+}
+.constraint-item .constraint-toggle {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-width: 6.75rem;
+  min-height: 2.35rem;
+  font-weight: 600;
+  --sapButton_BorderCornerRadius: 6px;
+}
+.constraint-item .constraint-remove {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-width: 6.25rem;
+  min-height: 2.35rem;
+  font-weight: 600;
+  --sapButton_BorderCornerRadius: 6px;
+  --sapButton_Negative_Background: #fff0f0;
+  --sapButton_Negative_BorderColor: #d64545;
+  --sapButton_Negative_TextColor: #a11a1a;
+  --sapButton_Negative_Hover_Background: #ffe0e0;
+  --sapButton_Negative_Hover_BorderColor: #b42323;
+}
 .constraint-item p {
   margin: 0.25rem 0;
+}
+@media (max-width: 700px) {
+  .constraint-item {
+    flex-direction: column;
+  }
+  .constraint-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+.volume-compatibility {
+  margin-top: 2.5rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--line);
+}
+.volume-compatibility h2 {
+  margin-bottom: 0.5rem;
 }
 .proposal-card {
   border: 1px solid var(--sapList_BorderColor, #d9d9d9);
@@ -983,7 +1124,8 @@ label.toggle {
 }
 
 /* SAP settings section of the plant profile form (sap_settings_form.js). */
-.sap-settings-form { margin-top: 1.5rem; }
+.sap-settings-form { margin-top: 2.25rem; padding-top: 1.75rem; border-top: 1px solid var(--line); }
+#sap-dc-rules { margin: 24px 0 10px; font-weight: 600; }
 .sap-class-table select { min-width: 13rem; }
 .sap-class-table input { width: 7rem; }
 .sap-class-table th[scope="row"] { white-space: nowrap; text-align: left; }

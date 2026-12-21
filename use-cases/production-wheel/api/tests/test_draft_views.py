@@ -270,3 +270,85 @@ def test_dataset_list_entries_are_compact_and_keep_identity():
     assert entry["issue_rule_ids"] == ["FINI_DATA_QUALITY", "PRODUCTION_FREQUENCY_UNDETERMINED"]
     assert "source_tables" not in entry and "issues" not in entry
     assert _bytes(entry) < _bytes(record) / 10
+
+
+def test_compact_views_compress_verbose_rule_asts_far_below_tool_limit():
+    """Drafts and validations with multiple selection_bound + utilization_balance rules never overflow."""
+    def _tank_ast(lo, hi):
+        return {
+            "op": "if",
+            "field": None,
+            "value": None,
+            "args": [
+                {
+                    "op": "and",
+                    "field": None,
+                    "value": None,
+                    "args": [
+                        {"op": "gt", "field": None, "value": None, "args": [{"op": "field", "field": "group.pv_lot_litres", "value": None, "args": []}, {"op": "literal", "field": None, "value": lo, "args": []}]},
+                        {"op": "lte", "field": None, "value": None, "args": [{"op": "field", "field": "group.pv_lot_litres", "value": None, "args": []}, {"op": "literal", "field": None, "value": hi, "args": []}]},
+                    ],
+                },
+                {"op": "field", "field": "group.batches_per_day", "value": None, "args": []},
+                {"op": "literal", "field": None, "value": 0, "args": []},
+            ],
+        }
+
+    ranges = [(0, 1000, 12.0), (1000, 3500, 5.0), (3500, 5000, 4.0), (5000, 10000, 3.0), (10000, 15000, 2.0)]
+    rules = [
+        {
+            "kind": "selection_bound",
+            "constraint_id": f"TANK_{hi}",
+            "scope": {"plant": "PL02", "sefi": None},
+            "approval_status": "approved",
+            "enforcement": "hard",
+            "description": f"Tank <= {hi} L max {cap * 0.85} lots/day",
+            "source_text": f"Tank <= {hi} L max {cap * 0.85}",
+            "measure": _tank_ast(lo, hi),
+            "lower": None,
+            "upper": cap * 0.85,
+        }
+        for lo, hi, cap in ranges
+    ]
+    rules.append({
+        "kind": "utilization_balance",
+        "constraint_id": "PL02_BALANCE_SOFT",
+        "scope": {"plant": "PL02", "sefi": None},
+        "approval_status": "approved",
+        "enforcement": "soft",
+        "description": "Soft balance across 5 tanks",
+        "source_text": "Balance 5 tanks soft",
+        "max_spread": 0.10,
+        "max_utilization": 0.85,
+        "elastic_tolerance": 0.01,
+        "buckets": [
+            {"label": f"TANK_{hi}", "capacity": cap, "measure": _tank_ast(lo, hi)}
+            for lo, hi, cap in ranges
+        ],
+    })
+
+    draft = _draft()
+    draft["request"]["config"]["business_rules"] = rules
+    draft["source_request"] = {"scope": [{"plant": "PL02"}], "constraints": [], "config": {**_config(), "business_rules": rules}}
+    draft["plant_profile"]["rules"] = rules
+
+    validation = _validation()
+    validation["effective_request"]["config"]["business_rules"] = rules
+    validation["applied_constraints"] = [
+        {"effect": r["kind"], "constraint_id": r["constraint_id"], "rule": r}
+        for r in rules
+    ]
+
+    cd = compact_draft(draft)
+    cv = compact_validation(validation)
+    limit = _tool_limit()
+    # Even with default spaced JSON serialization, both stay far below the 32 KB per-tool limit.
+    assert len(json.dumps(cd, ensure_ascii=False, default=str).encode()) < limit * 0.5
+    assert len(json.dumps(cv, ensure_ascii=False, default=str).encode()) < limit * 0.5
+    # Formulas remain human- and model-readable, not lost.
+    first_rule = cv["effective_request"]["config"]["business_rules"][0]
+    assert first_rule["measure"] == "if(and(gt(group.pv_lot_litres, 0), lte(group.pv_lot_litres, 1000)), group.batches_per_day, 0)"
+    bal_rule = cv["applied_constraints"][-1]["rule"]
+    assert bal_rule["buckets"][0]["label"] == "TANK_1000"
+    assert bal_rule["buckets"][0]["capacity"] == 12.0
+    assert "group.pv_lot_litres" in bal_rule["buckets"][0]["measure"]
