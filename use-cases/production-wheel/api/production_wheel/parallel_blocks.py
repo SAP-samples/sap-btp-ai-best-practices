@@ -53,6 +53,7 @@ def _solve_registered_block(
     option_count: int,
     stage_seconds: float,
     deadline: float | None = None,
+    per_block_total_seconds: float | None = None,
 ) -> tuple[
     tuple[GreenfieldBlockOption, ...],
     tuple[GreenfieldBlockSolveAudit, ...],
@@ -66,6 +67,15 @@ def _solve_registered_block(
 
     if _CONFIG is None:
         raise RuntimeError("parallel block worker context is not initialized")
+    if per_block_total_seconds is None:
+        return _build_one_greenfield_block_options(
+            _POOLS[block_key],
+            _MEMBERS[block_key],
+            _CONFIG,
+            option_count,
+            stage_seconds,
+            deadline,
+        )
     return _build_one_greenfield_block_options(
         _POOLS[block_key],
         _MEMBERS[block_key],
@@ -73,6 +83,7 @@ def _solve_registered_block(
         option_count,
         stage_seconds,
         deadline,
+        per_block_total_seconds=per_block_total_seconds,
     )
 
 
@@ -94,6 +105,7 @@ def _run_batch(
     worker_count: int,
     on_complete: Callable[[], None] | None = None,
     deadline: float | None = None,
+    per_block_total_seconds: float | None = None,
 ) -> tuple[
     list[
         tuple[
@@ -127,6 +139,7 @@ def _run_batch(
                 option_count,
                 float(time_limits[pool.block_key]),
                 deadline,
+                per_block_total_seconds,
             ): pool
             for pool in pools
         }
@@ -182,6 +195,7 @@ def solve_block_frontiers_parallel(
     large_block_candidate_threshold: int,
     progress: Callable[[str, int, int], None] | None = None,
     deadline: float | None = None,
+    per_block_total_seconds: float | None = None,
 ) -> ParallelBlockExecution:
     """Solve small blocks concurrently and candidate-heavy blocks alone.
 
@@ -218,14 +232,25 @@ def solve_block_frontiers_parallel(
         failures = []
         for pool in ordered:
             try:
-                options, audits, session_audit = _build_one_greenfield_block_options(
-                    pool,
-                    by_block_members[pool.block_key],
-                    config,
-                    option_count,
-                    float(time_limits[pool.block_key]),
-                    deadline,
-                )
+                if per_block_total_seconds is None:
+                    options, audits, session_audit = _build_one_greenfield_block_options(
+                        pool,
+                        by_block_members[pool.block_key],
+                        config,
+                        option_count,
+                        float(time_limits[pool.block_key]),
+                        deadline,
+                    )
+                else:
+                    options, audits, session_audit = _build_one_greenfield_block_options(
+                        pool,
+                        by_block_members[pool.block_key],
+                        config,
+                        option_count,
+                        float(time_limits[pool.block_key]),
+                        deadline,
+                        per_block_total_seconds=per_block_total_seconds,
+                    )
                 completed.append((pool.block_key, options, audits, session_audit))
             except Exception as error:
                 failures.append(_failure(pool, error))
@@ -263,13 +288,25 @@ def solve_block_frontiers_parallel(
     try:
         if small:
             batch_completed, batch_failures = _run_batch(
-                small, option_count, time_limits, worker_count, completed_one, deadline
+                small,
+                option_count,
+                time_limits,
+                worker_count,
+                completed_one,
+                deadline,
+                per_block_total_seconds=per_block_total_seconds,
             )
             completed.extend(batch_completed)
             failures.extend(batch_failures)
         for pool in large:
             batch_completed, batch_failures = _run_batch(
-                (pool,), option_count, time_limits, 1, completed_one, deadline
+                (pool,),
+                option_count,
+                time_limits,
+                1,
+                completed_one,
+                deadline,
+                per_block_total_seconds=per_block_total_seconds,
             )
             completed.extend(batch_completed)
             failures.extend(batch_failures)

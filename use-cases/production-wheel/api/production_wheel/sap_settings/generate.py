@@ -131,26 +131,53 @@ def generate(
     blocked = [gap for gap in cycle_stock_gaps(lookups) if gap.status == "blocked"]
     if blocked:
         tables["sap_dc_lot_sizes"], dropped = [], 0
+        with_pallet_count, without_pallet_count = 0, 0
         tabs["cycle_stock"] = _tab([], "blocked", blocked[0].message)
     else:
         wheel = {
             as_text(member.get("material")): {
                 "coverage_days": by_material.get(as_text(member.get("material")), {}).get("coverage_days"),
-                "pallets_per_subgroup": excel_round(as_number(member.get("legacy_nominal_pallet_count")), 1),
+                "pallets_per_subgroup": (
+                    as_number(member.get("pallets_per_batch"))
+                    if as_number(member.get("pallets_per_batch")) is not None
+                    else excel_round(as_number(member.get("legacy_nominal_pallet_count")), 1)
+                ),
                 "sales_scenario": as_text(member.get("sales_scenario")),
                 "sales_network_scenario": as_text(member.get("sales_network_scenario")),
             }
             for member in wheel_members
         }
+        sales_scenarios: dict[str, dict[str, str | None]] = {
+            as_text(member.get("material")): {
+                "sales_scenario": as_text(member.get("sales_scenario")),
+                "sales_network_scenario": as_text(member.get("sales_network_scenario")),
+            }
+            for member in members
+            if as_text(member.get("material"))
+            and (as_text(member.get("sales_scenario")) or as_text(member.get("sales_network_scenario")))
+        }
+        for row in lookups.get("dc_sales_scenarios") or []:
+            material = as_text(row.get("material"))
+            if material:
+                sales_scenarios[material] = {
+                    "sales_scenario": as_text(row.get("sales_scenario")),
+                    "sales_network_scenario": as_text(row.get("sales_network_scenario")),
+                }
         abc = lookups.get("dc_abc_classes")
-        rows, dropped = dc_lot_size_rows(wheel, network, abc or [], pallets, policy, cycle_policy.max_days)
+        rows, dropped = dc_lot_size_rows(
+            wheel, network, abc or [], pallets, policy, cycle_policy.max_days, sales_scenarios=sales_scenarios
+        )
         tables["sap_dc_lot_sizes"] = rows
+        with_pallet_count = sum(bool(row["min_lot_identified"]) for row in rows)
+        without_pallet_count = len(rows) - with_pallet_count
         notes = [gap.message for gap in cycle_stock_gaps(lookups) if gap.status == "partial"]
         unmapped = sum(row["status"] != "ready" for row in rows)
         if unmapped:
             notes.append(f"{unmapped} rows without an SAP lot-size key")
         if dropped:
             notes.append(f"{dropped} DC links without wheel RoC or ABC class skipped")
+        if without_pallet_count:
+            notes.append(f"{without_pallet_count} DC rows without pallet conversion")
         tabs["cycle_stock"] = _tab(rows, "partial" if abc is None or unmapped else "ready", "; ".join(notes))
 
     calendar, status, message = planning_calendar_rows(members, policy, plant)
@@ -198,6 +225,9 @@ def generate(
         # runs made with that rule; False flags an older run or a data problem.
         "kpi_matches_point_j_ch": _same_changeovers(site_total.get("changeovers_per_week"), point_j_ch),
         "runner_adjusted_fini": sum(row["applied"] for row in runner),
+        "cycle_stock_with_pallet": with_pallet_count,
+        "cycle_stock_without_pallet": without_pallet_count,
+        "cycle_stock_dropped_no_abc": dropped,
         "runner_multiple_subgroups": sum(row.get("cycle_stock_strategy") == "runner_multiple"
                                          for row in kpis if row["level"] == "subgroup"),
         "kpi_single_changeovers_per_week": site_total.get("single_changeovers_per_week"),

@@ -51,7 +51,8 @@ def test_matrix_http_preview_and_explicit_profile_save():
     assert service.get_plant_profile(saved.json()['profile_id'])['matrix_rows'] == rows
     assert client.post('/api/plant-profiles/matrix-preview', files={'file': ('bad.xlsx', b'not an xlsx')}).status_code == 422
     help_text = client.get('/api/plant-profile-help').json()
-    assert 'horizon_days' in help_text and 'plant-constraints' in help_text
+    assert 'horizon_days' not in help_text
+    assert {'demand_days_per_week', 'pv_mode', 'coverage_basis', 'plant-constraints'} <= set(help_text)
 
 
 def test_class_matrix_roundtrips_through_the_excel_template():

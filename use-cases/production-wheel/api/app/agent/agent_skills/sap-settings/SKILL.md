@@ -12,7 +12,7 @@ Automatic upload to SAP is production-phase work; in the POC the output is the
 XLSX.
 
 Tools:
-- `get_decision_scenarios`: Balanced (B, knee of the curve), CO1..CO3
+- `get_decision_scenarios`: Balanced (knee of the curve), CO1..CO3
   (changeover-oriented: fewer changeovers, more stock), INV1..INV3
   (inventory-oriented: less stock, more changeovers), plus the stored selection.
 - `select_decision_scenario`: store the chosen point. Direct write.
@@ -32,7 +32,7 @@ Tools:
   `get_sap_settings_status` shows a `last_summary`, tell the user and confirm
   before `select_decision_scenario`.
 - After reporting a completed run (wait_for_run returns `sap_settings_offer`),
-  end the report with one offer: "Do you want me to select scenario B and
+  end the report with one offer: "Do you want me to select scenario Balanced and
   generate the SAP settings?" Name any blocked tab and its fix in the same
   sentence or the next one. Do not generate unprompted.
 - Default planning period: the current quarter (e.g. 26Q4). Ask only when the

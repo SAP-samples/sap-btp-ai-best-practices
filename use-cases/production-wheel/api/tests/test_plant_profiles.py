@@ -30,36 +30,78 @@ def test_profile_revision_snapshot_and_confirmed_removal():
         service.submit({'draft_id': draft['draft_id'], 'revision': 1, 'idempotency_key': 'launch'})
 
 
-def test_profile_settings_cannot_be_overridden_and_horizon_is_checked():
-    """Profile values remain fixed and observed source evidence blocks mismatches."""
+def test_profile_settings_cannot_be_overridden_and_one_profile_spans_horizons():
+    """Profile values remain fixed while a single profile works across dataset horizons."""
     service, source, profile = fixture()
     draft = service.create_draft(source['dataset_id'], profile['profile_id'])
-    with pytest.raises(ValueError, match='profile'):
-        service.update_draft(draft['draft_id'], 1, {'request': {'config': {'demand_days': 100}}})
+    for patch in (
+        {'demand_days': 100},
+        {'pv_mode': 'FIXED'},
+        {'coverage_basis': 'BASE_GROUP'},
+        {'matrix_mode': 'FLEXIBLE'},
+        {'homogeneity_policy': {'mode': 'off', 'volume_weight': 1.0, 'pck_weight': 0.35, 'max_macro_degradation_pct': 0.5}},
+    ):
+        with pytest.raises(ValueError, match='profile'):
+            service.update_draft(draft['draft_id'], 1, {'request': {'config': patch}})
+    # Register another dataset for plant P with a 130-day horizon and use the exact same profile.
     rows = service.repo.rows(source['dataset_id'], 'fini_master')
-    rows[0]['source_horizon_days'] = 100
-    service.repo.replace_tables(source['dataset_id'], {'fini_master': rows})
-    result = service.validate_draft(draft['draft_id'])
-    assert not result['valid'] and 'horizon' in result['errors'][0]
+    rows[0]['source_horizon_days'] = 130
+    pl01_like = service.register_dataset(
+        '130d',
+        {
+            'metadata': {
+                'plant': 'P',
+                'settings': {'demand_days': 130, 'productive_weeks': 26, 'canonical_factor': 0.9},
+                'parameter_sources': {'demand_days': 'source_total_divided_by_daily_demand'},
+            },
+            'issues': [],
+            'tables': {
+                'fini_master': rows,
+                'production_versions': service.repo.rows(source['dataset_id'], 'production_versions'),
+            },
+        },
+        [],
+    )
+    service.publish_dataset(pl01_like['dataset_id'])
+    draft_130 = service.create_draft(pl01_like['dataset_id'], profile['profile_id'])
+    assert draft_130['request']['config']['demand_days'] == 130
+    assert draft_130['request']['config']['productive_weeks'] == 26
+    assert draft_130['parameter_sources']['request.config.demand_days']['origin'] == 'dataset'
+    assert draft_130['parameter_sources']['request.config.productive_weeks']['origin'] == 'plant_profile'
+    assert service.validate_draft(draft_130['draft_id'])['valid']
+    # Switching dataset_id on an existing draft updates calendar settings cleanly.
+    switched = service.update_draft(draft['draft_id'], draft['revision'], {'dataset_id': pl01_like['dataset_id']})
+    assert switched['request']['config']['demand_days'] == 130
+    assert switched['request']['config']['productive_weeks'] == 26
 
 
-def test_scenario_may_change_compatibility_mode_but_not_matrix_pairs():
-    """The profile seeds the mode; a scenario override is explicit and reaches the solver."""
+def test_profile_owns_pv_mode_coverage_basis_and_compatibility_mode():
+    """The profile fixes PV mode, coverage basis, compatibility mode and homogeneity; scenarios cannot override them."""
     service, source, profile = fixture()
     draft = service.create_draft(source['dataset_id'], profile['profile_id'])
-    assert draft['request']['config']['pv_mode'] == 'OPTIMIZED'
-    assert draft['request']['config']['coverage_basis'] == 'ADJUSTED_GROUP'
+    assert draft['request']['config']['pv_mode'] == profile['settings']['pv_mode'] == 'OPTIMIZED'
+    assert draft['request']['config']['coverage_basis'] == profile['settings']['coverage_basis'] == 'ADJUSTED_GROUP'
     assert draft['request']['config']['coverage_mode'] == 'PARETO'
     assert draft['request']['config']['matrix_mode'] == profile['settings']['matrix_mode'] == 'DIAGNOSTIC'
+    assert draft['parameter_sources']['request.config.pv_mode']['origin'] == 'plant_profile'
+    assert draft['parameter_sources']['request.config.coverage_basis']['origin'] == 'plant_profile'
     assert draft['parameter_sources']['request.config.matrix_mode']['origin'] == 'plant_profile'
-    updated = service.update_draft(draft['draft_id'], 1, {'request': {'config': {'matrix_mode': 'FLEXIBLE'}}})
-    assert updated['request']['config']['matrix_mode'] == 'FLEXIBLE'
-    assert updated['parameter_sources']['request.config.matrix_mode'] == {'origin': 'explicit'}
-    assert service.compiled_draft(updated).config.matrix_mode.value == 'FLEXIBLE'
-    # The frozen profile snapshot keeps its own default; only the scenario changed.
-    assert updated['plant_profile']['settings']['matrix_mode'] == 'DIAGNOSTIC'
-    with pytest.raises(ValueError, match='profile'):
-        service.update_draft(draft['draft_id'], updated['revision'], {'request': {'config': {'matrix_pairs': []}}})
+    for bad_config in ({'matrix_mode': 'FLEXIBLE'}, {'pv_mode': 'FIXED'}, {'coverage_basis': 'BASE_GROUP'}, {'matrix_pairs': []}):
+        with pytest.raises(ValueError, match='profile'):
+            service.update_draft(draft['draft_id'], draft['revision'], {'request': {'config': bad_config}})
+    updated = service.apply_plant_profile_change(
+        profile['profile_id'],
+        profile['revision'],
+        {'action': 'update_settings', 'settings': {'pv_mode': 'FIXED', 'coverage_basis': 'BASE_GROUP', 'matrix_mode': 'FLEXIBLE'}},
+    )
+    assert updated['settings']['pv_mode'] == 'FIXED'
+    assert updated['settings']['coverage_basis'] == 'BASE_GROUP'
+    assert updated['settings']['matrix_mode'] == 'FLEXIBLE'
+    next_draft = service.create_draft(source['dataset_id'], profile['profile_id'])
+    compiled = service.compiled_draft(next_draft).config
+    assert compiled.pv_mode.value == 'FIXED'
+    assert compiled.coverage_basis.value == 'BASE_GROUP'
+    assert compiled.matrix_mode.value == 'FLEXIBLE'
 
 
 def test_profile_api_and_frozen_submission():
@@ -301,7 +343,8 @@ def test_cycle_stock_policy_migration_seeds_profiles_from_former_policy():
     assert report == {'profiles': [profile['profile_id']], 'policy_rows_removed': 2}
     stored = service.repo.get('profiles', profile['profile_id'])['settings']['cycle_stock_policy']
     assert stored == {'mode': 'single', 'high_min_days': 0, 'medium_min_days': 20, 'low_min_days': 45,
-                      'medium_batch_factor': 0.5, 'max_days': 150, 'mixed_groups_only': True}
+                      'medium_batch_factor': 0.5, 'max_days': 150, 'mixed_groups_only': True,
+                      'max_days_enforcement': 'multiples_only'}
     assert [r['setting'] for r in service.repo.rows('sap-policy', 'sap_policy_rules')] == ['calendar_lot_size']
     assert migrate_cycle_stock_policy(service.repo) == {'profiles': [], 'policy_rows_removed': 0}
 
@@ -359,9 +402,14 @@ def test_outdated_draft_is_flagged_and_recreated_with_current_profile():
     # Save draft in the UI marks profile-owned values explicit as well; they must not be copied.
     config = draft['request']['config']
     draft = service.update_draft(draft['draft_id'], draft['revision'], {
-        'request': {'config': {'matrix_mode': 'FLEXIBLE', 'runner_thresholds': config['runner_thresholds']}},
+        'request': {'config': {'runner_thresholds': config['runner_thresholds']}, 'scope': [{'plant': 'P', 'sefi': 'S'}]},
         'budget': {'frontier_points': 9}})
-    settings = {**profile['settings'], 'runner_thresholds': {**profile['settings']['runner_thresholds'], 'high_max_days': 5}}
+    settings = {
+        **profile['settings'],
+        'matrix_mode': 'FLEXIBLE',
+        'pv_mode': 'FIXED',
+        'runner_thresholds': {**profile['settings']['runner_thresholds'], 'high_max_days': 5},
+    }
     service.update_plant_profile(profile['profile_id'], {'revision': 1, 'settings': settings})
     status = service.draft_profile_status(draft['draft_id'])
     assert status['outdated'] and status['draft_profile_revision'] == 1 and status['current_profile_revision'] == 2
@@ -371,9 +419,11 @@ def test_outdated_draft_is_flagged_and_recreated_with_current_profile():
     new = result['draft']
     assert new['draft_id'] != draft['draft_id'] and new['title'] == 'Scenario A'
     assert new['plant_profile']['revision'] == 2 and not result['profile_status']['outdated']
-    assert new['request']['config']['matrix_mode'] == 'FLEXIBLE' and new['budget']['frontier_points'] == 9
+    assert new['request']['config']['matrix_mode'] == 'FLEXIBLE' and new['request']['config']['pv_mode'] == 'FIXED'
+    assert new['budget']['frontier_points'] == 9
+    assert new['request']['scope'] == [{'plant': 'P', 'sefi': 'S'}]
     assert new['request']['config']['runner_thresholds']['high_max_days'] == 5
-    assert result['carried_over'] == ['budget.frontier_points', 'request.config.matrix_mode'] and result['skipped'] == []
+    assert result['carried_over'] == ['budget.frontier_points', 'request.scope'] and result['skipped'] == []
     assert service.get_draft(draft['draft_id'])['plant_profile']['revision'] == 1
     assert service.validate_draft(new['draft_id'])['valid']
 
@@ -418,13 +468,21 @@ def test_partial_runner_threshold_patch_keeps_the_other_cut_offs():
 
 
 def test_full_settings_save_without_sap_section_keeps_stored_sap_rules():
-    """Older clients that send settings without sap_settings do not wipe them."""
+    """Older clients that send settings without sap_settings do not wipe them, and legacy horizon_days upgrades cleanly."""
     service, _, profile = fixture()
     saved = service.apply_plant_profile_change(profile['profile_id'], 1, {'action': 'update_settings', 'settings': {
         'sap_settings': {'calendar_odd_profile': 'ODD-W1', 'calendar_even_profile': 'EVEN-W2'}}})
     settings = {k: v for k, v in saved['settings'].items() if k != 'sap_settings'}
-    updated = service.update_plant_profile(profile['profile_id'], {'revision': saved['revision'], 'settings': {**settings, 'horizon_days': 250}})
+    updated = service.update_plant_profile(profile['profile_id'], {'revision': saved['revision'], 'settings': settings})
     assert updated['settings']['sap_settings']['calendar_odd_profile'] == 'ODD-W1'
+    # Legacy HANA rows that still hold horizon_days load without horizon_days and gain pv_mode / coverage_basis.
+    service.repo.cas('profiles', profile['profile_id'], updated['revision'], {
+        'settings': {k: v for k, v in updated['settings'].items() if k not in ('pv_mode', 'coverage_basis')} | {'horizon_days': 80},
+    })
+    reloaded = service.get_plant_profile(profile['profile_id'])
+    assert 'horizon_days' not in reloaded['settings']
+    assert reloaded['settings']['pv_mode'] == 'OPTIMIZED'
+    assert reloaded['settings']['coverage_basis'] == 'ADJUSTED_GROUP'
 
 
 def test_sap_only_profile_edit_does_not_outdate_drafts():
@@ -512,3 +570,116 @@ def test_sap_settings_migration_reaches_removed_profiles_and_keeps_rows_on_confl
     assert report['profiles'] == [profile['profile_id']] and report['policy_rows_removed'] == 2
     stored = service.repo.get('profiles', profile['profile_id'])
     assert stored['status'] == 'removed' and stored['settings']['sap_settings']['calendar_odd_profile'] == 'ODD-W1'
+
+
+def test_constraint_deactivate_activate_preserves_rule_and_excludes_from_execution():
+    """Toggling a constraint pauses/resumes it in place without losing wording or ID reservation."""
+    from app.workspace.plant_profiles import (
+        ProfileChange,
+        change_label,
+        optimizer_view,
+        profile_config,
+    )
+    from app.workspace.run_views import configuration_summary
+
+    service, source, profile = fixture()
+    rule_line = {
+        'kind': 'group_rule',
+        'constraint_id': 'LINE_CAP',
+        'scope': {'plant': 'P'},
+        'description': 'Prefer line L1',
+        'source_text': 'only line L1',
+        'assertion': {
+            'op': 'eq',
+            'args': [
+                {'op': 'field', 'field': 'group.selected_line'},
+                {'op': 'literal', 'value': 'L1'},
+            ],
+        },
+    }
+    rule_size = {
+        'kind': 'group_rule',
+        'constraint_id': 'SIZE_CAP',
+        'scope': {'plant': 'P'},
+        'description': 'At most 2 FINIs',
+        'source_text': 'max 2 FINIs',
+        'assertion': {
+            'op': 'lte',
+            'args': [
+                {'op': 'field', 'field': 'group.size'},
+                {'op': 'literal', 'value': 2},
+            ],
+        },
+    }
+    with_rules = service.apply_plant_profile_changes(
+        profile['profile_id'],
+        profile['revision'],
+        [
+            {'action': 'add_constraint', 'constraint': rule_line},
+            {'action': 'add_constraint', 'constraint': rule_size},
+        ],
+    )
+    assert [r['enabled'] for r in with_rules['rules']] == [True, True]
+
+    # Invalid payload combinations fail validation cleanly.
+    for bad in (
+        {'action': 'set_constraint_enabled', 'constraint_id': 'LINE_CAP'},
+        {'action': 'set_constraint_enabled', 'enabled': False},
+        {'action': 'remove_constraint', 'constraint_id': 'LINE_CAP', 'enabled': False},
+    ):
+        with pytest.raises(ValueError):
+            ProfileChange.model_validate(bad)
+
+    assert change_label({'action': 'set_constraint_enabled', 'constraint_id': 'LINE_CAP', 'enabled': False}) == 'set_constraint_enabled LINE_CAP (off)'
+    assert change_label({'action': 'set_constraint_enabled', 'constraint_id': 'LINE_CAP', 'enabled': True}) == 'set_constraint_enabled LINE_CAP (on)'
+
+    # Deactivate LINE_CAP: stays in position 0, excluded from profile_config & run summary, marks drafts outdated.
+    paused = service.apply_plant_profile_change(
+        profile['profile_id'],
+        with_rules['revision'],
+        {'action': 'set_constraint_enabled', 'constraint_id': 'LINE_CAP', 'enabled': False},
+    )
+    assert [r['constraint_id'] for r in paused['rules']] == ['LINE_CAP', 'SIZE_CAP']
+    assert paused['rules'][0]['enabled'] is False
+    assert paused['rules'][0]['source_text'] == 'only line L1'
+    assert optimizer_view(paused) != optimizer_view(with_rules)
+
+    rows = service.repo.rows(source['dataset_id'], 'fini_master')
+    cfg = profile_config(paused, rows)
+    assert [r['constraint_id'] for r in cfg['business_rules']] == ['SIZE_CAP']
+    assert cfg['assign_filling_lines'] is False
+
+    summary = configuration_summary({'plant_profile': paused, 'request': {'config': cfg}})
+    assert summary['fixed_rule_ids'] == ['SIZE_CAP']
+    assert 'Prefer line L1' not in (summary['fixed_rules_text'] or '')
+
+    # Scenario drafts still cannot shadow a paused fixed profile rule ID.
+    draft = service.create_draft(source['dataset_id'], profile['profile_id'])
+    with pytest.raises(ValueError, match='cannot replace a fixed profile rule'):
+        service.update_draft(draft['draft_id'], draft['revision'], {'request': {'constraints': [rule_line]}})
+
+    # Replacing wording without specifying enabled keeps the rule paused.
+    edited = service.apply_plant_profile_change(
+        profile['profile_id'],
+        paused['revision'],
+        {'action': 'replace_constraint', 'constraint': {**rule_line, 'description': 'Updated wording'}},
+    )
+    assert edited['rules'][0]['description'] == 'Updated wording'
+    assert edited['rules'][0]['enabled'] is False
+
+    # Pre-check skips paused rules too.
+    precheck_res = service.precheck_profile_rules(source['dataset_id'], edited)
+    assert precheck_res['applicable'] is False or all(
+        d.get('rule_id') != 'LINE_CAP' for d in precheck_res.get('rule_diagnostics', [])
+    )
+
+    # Reactivating restores execution and line assignment detection.
+    resumed = service.apply_plant_profile_change(
+        profile['profile_id'],
+        edited['revision'],
+        {'action': 'set_constraint_enabled', 'constraint_id': 'LINE_CAP', 'enabled': True},
+    )
+    cfg_resumed = profile_config(resumed, rows)
+    assert [r['constraint_id'] for r in cfg_resumed['business_rules']] == ['LINE_CAP', 'SIZE_CAP']
+    assert cfg_resumed['assign_filling_lines'] is True
+

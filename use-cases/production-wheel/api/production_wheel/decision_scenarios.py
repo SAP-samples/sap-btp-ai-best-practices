@@ -112,7 +112,7 @@ def classify_frontier(
     for position, (row, x, y) in enumerate(zip(usable, xs, ys, strict=True)):
         offset = position - knee
         if offset == 0:
-            decision_class, label = BALANCED, "B"
+            decision_class, label = BALANCED, "Balanced"
         elif -neighbours <= offset < 0:
             decision_class, label = CHANGEOVER_ORIENTED, f"CO{-offset}"
         elif 0 < offset <= neighbours:

@@ -28,12 +28,14 @@ def test_scenarios_and_selection_by_label():
     """The balanced point is found by its label; the selection reaches the page and the context."""
     service, _, tools, events = _tools()
     scenarios = tools["get_decision_scenarios"].invoke({})
-    assert scenarios["key_points"][0]["decision_label"] == "B" and scenarios["selection"] is None
-    result = tools["select_decision_scenario"].invoke({"decision_label": "b"})
+    assert scenarios["key_points"][0]["decision_label"] == "Balanced" and scenarios["selection"] is None
+    result = tools["select_decision_scenario"].invoke({"decision_label": "balanced"})
     assert result["selection"]["point_index"] == 1 and result["cleared_previous_sap_settings"] is False
+    # Legacy "B" alias still resolves to Balanced.
+    assert tools["select_decision_scenario"].invoke({"decision_label": "b"})["selection"]["point_index"] == 1
     assert events[-1]["type"] == "decision_selected" and events[-1]["run_id"] == "r"
     assert service.context("ctx")["point_index"] == 1
-    with pytest.raises(ValueError, match="available: B"):
+    with pytest.raises(ValueError, match="available: Balanced"):
         tools["select_decision_scenario"].invoke({"decision_label": "CO9"})
     with pytest.raises(ValueError, match="point_index or decision_label"):
         tools["select_decision_scenario"].invoke({})

@@ -4,11 +4,17 @@ import { viewLabel } from "./vocabulary.js";
 import { QueryTable } from "./table.js";
 import { datasetPlants } from "./state.js";
 import { findingGroups, renderFindings, scopeNotes } from "./findings.js";
-import { modeledCodes, modeledRowCount, settingLines } from "./import_settings.js";
+import {
+  datasetMetaSubtitle,
+  datasetReviewSummaryItems,
+  modeledCodes,
+  modeledRowCount,
+  settingLines,
+} from "./import_settings.js";
 
 /** Render dataset ingestion, quality review and explicit publish workflow. */
 export function mountDatasets(target, app) {
-  target.innerHTML = `<section class="page-heading"><div><span class="eyebrow">01 / DATA FOUNDATION</span><h1>Datasets</h1><p>Turn source workbooks into a traceable optimizer snapshot.</p></div><span class="badge">HANA-backed</span></section><div class="dataset-grid"><section class="card"><div class="section-heading"><h2>Import a snapshot</h2><span class="step">1</span></div><p class="muted">Upload a production workbook and an optional enrichment workbook. Review extraction evidence before publishing.</p><form id="upload-form"><label>Snapshot name<input name="name" placeholder="September production snapshot" required></label><label>Production workbook<input name="primary" type="file" accept=".xlsx,.xlsm" required></label><label>Enrichment workbook <span class="optional">Optional</span><input name="enrichment" type="file" accept=".xlsx,.xlsm"></label><details id="extraction-settings"><summary>Extraction settings</summary><p class="muted">The production frequencies are read from the chosen workbook. To change a setting, ask the Workspace Assistant: it proposes values for this workbook and you apply them on its card. Defaults keep default provenance; applied values are recorded as user input.</p><input type="hidden" name="settings" value="{}"><div id="frequency-inventory"><p class="muted">Choose a production workbook to see its production frequencies.</p></div><ul id="applied-settings"></ul><div class="actions"><ui5-button id="settings-assistant">Ask the Assistant</ui5-button><ui5-button id="revert-overrides">Revert to default</ui5-button></div><p id="settings-status" role="status" class="muted"></p></details><ui5-button id="upload" design="Emphasized">Upload and extract</ui5-button><progress id="upload-progress" hidden aria-label="Extracting workbook"></progress><p id="upload-status" role="status" class="muted"></p></form></section><section class="card"><div class="section-heading"><h2>Available snapshots</h2><ui5-button id="refresh-datasets" design="Transparent">Refresh</ui5-button></div><p class="muted">Load a snapshot to review it. Click it again or use Deselect to clear the review.</p><ui5-button id="deselect-dataset" disabled>Deselect snapshot</ui5-button><div id="dataset-list" class="dataset-list"></div></section></div><section class="card" id="dataset-review"><div class="section-heading"><div><span class="eyebrow">REVIEW & PUBLISH</span><h2 id="review-title">Select a snapshot</h2></div><div class="actions"><ui5-button id="publish" disabled design="Emphasized">Publish dataset</ui5-button><ui5-button id="use-dataset" disabled>Open workspace</ui5-button></div></div><p class="muted">Model eligibility, structural validity, business acceptance and proof are separate assessments. Common eligible lines are compatibility evidence; they are not a scheduled line assignment.</p><div id="dataset-summary"></div><div id="dataset-findings" class="findings"></div><details><summary>Technical metadata (JSON)</summary><div id="dataset-evidence"></div></details><div id="dataset-table"></div></section>`;
+  target.innerHTML = `<section class="page-heading"><div><span class="eyebrow">01 / DATA FOUNDATION</span><h1>Datasets</h1><p>Turn source workbooks into a traceable optimizer snapshot.</p></div><span class="badge">HANA-backed</span></section><div class="dataset-grid"><section class="card"><div class="section-heading"><h2>Import a snapshot</h2><span class="step">1</span></div><p class="muted">Upload a production workbook and an optional enrichment workbook. Review extraction evidence before publishing.</p><form id="upload-form"><label>Snapshot name<input name="name" placeholder="September production snapshot" required></label><label>Production workbook<input name="primary" type="file" accept=".xlsx,.xlsm" required></label><label>Enrichment workbook <span class="optional">Optional</span><input name="enrichment" type="file" accept=".xlsx,.xlsm"></label><details id="extraction-settings"><summary>Extraction settings</summary><p class="muted">The production frequencies are read from the chosen workbook. To change a setting, ask the Workspace Assistant: it proposes values for this workbook and you apply them on its card. Defaults keep default provenance; applied values are recorded as user input.</p><input type="hidden" name="settings" value="{}"><div id="frequency-inventory"><p class="muted">Choose a production workbook to see its production frequencies.</p></div><ul id="applied-settings"></ul><div class="actions"><ui5-button id="settings-assistant">Ask the Assistant</ui5-button><ui5-button id="revert-overrides">Revert to default</ui5-button></div><p id="settings-status" role="status" class="muted"></p></details><ui5-button id="upload" design="Emphasized">Upload and extract</ui5-button><progress id="upload-progress" hidden aria-label="Extracting workbook"></progress><p id="upload-status" role="status" class="muted"></p></form></section><section class="card"><div class="section-heading"><h2>Available snapshots</h2><ui5-button id="refresh-datasets" design="Transparent">Refresh</ui5-button></div><p class="muted">Load a snapshot to review it. Click it again or use Deselect to clear the review.</p><ui5-button id="deselect-dataset" disabled>Deselect snapshot</ui5-button><div id="dataset-list" class="dataset-list"></div></section></div><section class="card" id="dataset-review"><div class="section-heading"><div><span class="eyebrow">REVIEW & PUBLISH</span><h2 id="review-title">Select a snapshot</h2></div><div class="actions"><ui5-button id="publish" disabled design="Emphasized">Publish dataset</ui5-button><ui5-button id="use-dataset" disabled>Open workspace</ui5-button></div></div><p class="muted">Model eligibility, structural validity, business acceptance and proof are separate assessments. Common eligible lines are compatibility evidence; they are not a scheduled line assignment.</p><div id="dataset-settings-summary" class="dataset-settings-summary"></div><div id="dataset-summary"></div><div id="dataset-findings" class="findings"></div><details><summary>Technical metadata (JSON)</summary><div id="dataset-evidence"></div></details><div id="dataset-table"></div></section>`;
   const table = new QueryTable(target.querySelector("#dataset-table"), {
     context: () => ({ dataset_id: app.state.dataset_id }),
     views: [
@@ -43,6 +49,7 @@ export function mountDatasets(target, app) {
     loaded = null;
     table.clear();
     target.querySelector("#review-title").textContent = "Select a snapshot";
+    target.querySelector("#dataset-settings-summary").replaceChildren();
     target.querySelector("#dataset-summary").replaceChildren();
     target.querySelector("#dataset-evidence").replaceChildren();
     target.querySelector("#dataset-findings").replaceChildren();
@@ -77,6 +84,7 @@ export function mountDatasets(target, app) {
       });
     table.clear();
     target.querySelector("#review-title").textContent = "Loading snapshot…";
+    target.querySelector("#dataset-settings-summary").replaceChildren();
     target.querySelector("#dataset-summary").replaceChildren();
     target.querySelector("#dataset-evidence").replaceChildren();
     target.querySelector("#dataset-findings").replaceChildren();
@@ -101,6 +109,15 @@ export function mountDatasets(target, app) {
       metadata: dataset.metadata,
       summary: dataset.summary,
     });
+    const settingsSummary = target.querySelector("#dataset-settings-summary");
+    settingsSummary.replaceChildren(
+      ...datasetReviewSummaryItems(dataset).map((item) => {
+        const card = el("div", null, "dataset-setting-chip");
+        card.append(el("span", item.label, "dataset-setting-label"), el("strong", item.value));
+        if (item.note) card.append(el("small", item.note, "muted"));
+        return card;
+      }),
+    );
     const counts = dataset.metadata?.counts || dataset.summary || {};
     const metrics = target.querySelector("#dataset-summary");
     metrics.replaceChildren();
@@ -156,7 +173,7 @@ export function mountDatasets(target, app) {
       );
       button.append(
         el("strong", dataset.name || dataset.dataset_id),
-        el("span", `${dataset.removed_at ? "Removed · " : ""}${dataset.status} · ${dataset.dataset_id}`, "muted"),
+        el("span", datasetMetaSubtitle(dataset), "muted"),
       );
       button.dataset.id = dataset.dataset_id;
       button.setAttribute("aria-pressed", String(dataset.dataset_id === app.state.dataset_id));
@@ -210,8 +227,9 @@ export function mountDatasets(target, app) {
   function renderSettings() {
     settingsField.value = JSON.stringify(overrides);
     const inventory = app.pendingImport?.frequency_inventory || null;
+    const sourceHorizonDays = app.pendingImport?.source_horizon_days ?? null;
     target.querySelector("#applied-settings").replaceChildren(
-      ...settingLines(overrides, inventory).map((line) => el("li", line)),
+      ...settingLines(overrides, inventory, "applied", sourceHorizonDays).map((line) => el("li", line)),
     );
     const box = target.querySelector("#frequency-inventory");
     if (!inventory) return;
@@ -233,8 +251,14 @@ export function mountDatasets(target, app) {
       grid.append(row);
     }
     const count = modeledRowCount(overrides, inventory);
+    const plantLabel = app.pendingImport.plant ? `Plant ${app.pendingImport.plant} · ` : "";
+    const horizonLabel = sourceHorizonDays != null
+      ? `Source horizon: ${sourceHorizonDays} demand days`
+      : app.pendingImport.source_horizon_status === "inconsistent"
+        ? "Source horizon: inconsistent in workbook (default 250 unless overridden)"
+        : "Source horizon: not detected (default 250)";
     box.replaceChildren(
-      el("p", `Production frequencies in ${app.pendingImport.primary_filename}: ${count.modeled.toLocaleString()} of ${count.total.toLocaleString()} FINI rows are in scope by frequency with the settings below. Data checks during extraction can still exclude some of them.`),
+      el("p", `${plantLabel}${horizonLabel} · ${count.modeled.toLocaleString()} of ${count.total.toLocaleString()} FINI rows in scope by frequency. Data checks during extraction can still exclude some of them.`),
       grid,
     );
   }
@@ -267,6 +291,8 @@ export function mountDatasets(target, app) {
       enrichment_filename: form.elements.enrichment.files[0]?.name || null,
       plant: preview.plant ?? null,
       frequency_inventory: preview.frequency_inventory,
+      source_horizon_days: preview.source_horizon_days ?? null,
+      source_horizon_status: preview.source_horizon_status ?? null,
       overrides,
     });
   }
@@ -351,7 +377,7 @@ export function mountDatasets(target, app) {
     target.querySelector("#use-dataset"),
     async () => {
       const plants = datasetPlants(loaded);
-      const result = await request("/api/plant-profiles");
+      const result = await request("/api/plant-profiles?include_matrix=false");
       if (!live) return;
       const matching = (result.profiles || []).filter((profile) => plants.includes(String(profile.plant)));
       if (!matching.length) {

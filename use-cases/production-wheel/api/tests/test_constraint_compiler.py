@@ -411,3 +411,34 @@ def test_optimized_population_obeys_scope(tmp_path):
     request=SolveRequest.model_validate({'config':{'coverage_mode':'PARETO','pv_mode':'OPTIMIZED'},'scope':[{'plant':'P','sefi':'S'}]})
     result=compile_request(request,inputs)
     assert {m.fini_id for m in result.inputs.members_for(result.config)}=={'F1'}
+
+
+def test_missing_id_policy_warn_and_skip_ignores_absent_nominal_ids_with_warnings() -> None:
+    """Under missing_id_policy='warn_and_skip', absent FINIs/SEFIs produce warnings instead of aborting."""
+
+    inputs = _inputs([_member("1"), _member("2")])
+    request = SolveRequest(
+        config=RunConfig(missing_id_policy="warn_and_skip"),
+        constraints=(
+            FiniDispositionConstraint(
+                kind="fini_disposition", constraint_id="inc-gone", material="999",
+                action="include", reason="discontinued",
+            ),
+            MustLinkConstraint(kind="must_link", constraint_id="ml-gone", materials=("1", "999")),
+            CannotLinkConstraint(kind="cannot_link", constraint_id="cl-gone", materials=("1", "999")),
+            MaxGroupSizeConstraint(
+                kind="max_group_size", constraint_id="cap-gone",
+                scope=ConstraintScope(plant="P1", sefi="S_GONE"), maximum=2,
+            ),
+            FixedPVConstraint(
+                kind="fixed_pv", constraint_id="pv-gone",
+                scope=ConstraintScope(plant="P1", sefi="S_GONE"), production_version="PV1",
+            ),
+        ),
+    )
+    compiled = compile_request(request, inputs)
+    assert {m.fini_id for m in compiled.inputs.members} == {"1", "2"}
+    assert len(compiled.warnings) == 5
+    assert {w["constraint_id"] for w in compiled.warnings} == {
+        "inc-gone", "ml-gone", "cl-gone", "cap-gone", "pv-gone"
+    }

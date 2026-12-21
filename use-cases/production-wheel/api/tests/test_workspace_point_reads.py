@@ -63,3 +63,55 @@ def test_hana_point_read_is_parameterized_and_owner_scoped(monkeypatch):
     assert '"OWNER_ID"=? AND "POINT_INDEX"=?' in sql
     assert parameters == ("run", 7)
     assert "7" not in sql
+
+
+def test_sum_by_point_aggregates_in_memory_and_sql_without_select_star(monkeypatch):
+    """Decision-scenario batch totals aggregate only the numeric column per point_index."""
+    repo = MemoryRepository()
+    assert repo.sum_by_point("missing", "groups", "frequency_per_week") == {}
+    repo.replace_tables(
+        "run",
+        {
+            "groups": [
+                {"point_index": 3, "frequency_per_week": 1.5},
+                {"point_index": 3, "frequency_per_week": 2.0},
+                {"point_index": 4, "frequency_per_week": None},
+                {"point_index": None, "frequency_per_week": 0.5},
+            ]
+        },
+    )
+    assert repo.sum_by_point("run", "groups", "frequency_per_week") == {3: 3.5, 4: 0.0, 0: 0.5}
+    with pytest.raises(ValueError):
+        repo.sum_by_point("run", "groups", "nonexistent_column")
+    with pytest.raises(ValueError):
+        repo.sum_by_point("run", "fini_master", "avg_daily_demand")
+
+    statements = []
+
+    class Cursor:
+        def execute(self, sql, parameters):
+            statements.append((sql, parameters))
+
+        def fetchone(self):
+            return (1,)
+
+        def fetchall(self):
+            return [(3, 3.5), (None, 0.5)]
+
+    @contextmanager
+    def cursor():
+        yield Cursor()
+
+    hana = HanaRepository()
+    monkeypatch.setattr(hana, "cursor", cursor)
+    assert hana.sum_by_point("run", "groups", "frequency_per_week") == {3: 3.5, 0: 0.5}
+    # Second call skips SYS.TABLES once the table is confirmed present.
+    assert hana.sum_by_point("run", "groups", "frequency_per_week") == {3: 3.5, 0: 0.5}
+    table_checks = [sql for sql, _ in statements if "SYS.TABLES" in sql]
+    agg_queries = [(sql, params) for sql, params in statements if "SUM(" in sql]
+    assert len(table_checks) == 1
+    assert len(agg_queries) == 2
+    assert 'SELECT "POINT_INDEX", SUM("FREQUENCY_PER_WEEK")' in agg_queries[0][0]
+    assert 'GROUP BY "POINT_INDEX"' in agg_queries[0][0]
+    assert "SELECT *" not in agg_queries[0][0]
+    assert agg_queries[0][1] == ("run",)

@@ -72,21 +72,25 @@ def configuration_summary(record: Mapping[str, Any]) -> dict[str, Any]:
     settings = profile.get("settings") or {}
     request_config = (record.get("request") or {}).get("config") or {}
     matrix_rows = profile.get("matrix_rows") or []
-    rules = profile.get("rules") or request_config.get("business_rules") or []
+    from .plant_profiles import active_rules
+
+    rules = active_rules(profile.get("rules") or request_config.get("business_rules") or [])
     rule_ids = [str(rule["constraint_id"]) for rule in rules if rule.get("constraint_id")]
     return {
         "profile_id": profile.get("profile_id") or record.get("plant_profile_id"),
         "profile_name": profile.get("name"),
         "plant": profile.get("plant"),
         "profile_revision": profile.get("revision") or record.get("plant_profile_revision"),
-        "horizon_days": settings.get("horizon_days", request_config.get("demand_days")),
+        "horizon_days": request_config.get("demand_days", settings.get("horizon_days")),
         "demand_days_per_week": settings.get("demand_days_per_week"),
+        "pv_mode": request_config.get("pv_mode", settings.get("pv_mode")),
         "runner_thresholds": settings.get("runner_thresholds", request_config.get("runner_thresholds")),
         # Runs frozen before the three-tier classes used one two-tier cut-off.
         **({"high_runner_threshold_days": settings["high_runner_threshold_days"]}
            if "high_runner_threshold_days" in settings else {}),
         "runner_basis": settings.get("runner_basis", request_config.get("runner_basis")),
         "cycle_stock_policy": settings.get("cycle_stock_policy", request_config.get("cycle_stock_policy")),
+        "homogeneity_policy": request_config.get("homogeneity_policy", settings.get("homogeneity_policy")),
         "coverage_mode": request_config.get("coverage_mode"),
         "coverage_basis": request_config.get("coverage_basis"),
         # A scenario may override the profile mode; the run request holds the value used.

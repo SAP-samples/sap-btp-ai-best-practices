@@ -142,3 +142,25 @@ def test_backfill_requires_a_stored_inputs_workbook() -> None:
         assert "inputs workbook" in str(error)
     else:
         raise AssertionError("backfill without an inputs workbook must fail")
+
+
+def test_sales_scenario_lookup_extracted_and_filtered_by_plant(tmp_path: Path) -> None:
+    """Sales_scenario is extracted per plant when present and stays optional when absent."""
+
+    book = Workbook()
+    book.remove(book.active)
+    _add_table(
+        book,
+        "Sales_scenario",
+        ["P-site", "Material", "Sales scenario", "Sales network scenario"],
+        [["P1", 1001, "Unique DC", "Sold only in primary DCs"],
+         ["P2", 2001, "Several DCs", "Sold in primary and secondary DCs"]],
+    )
+    path = tmp_path / "inputs_sales.xlsx"
+    book.save(path)
+    tables, _ = extract_sap_lookups(path, "P1")
+    assert tables["dc_sales_scenarios"] == [{
+        "plant": "P1", "material": "1001", "sales_scenario": "Unique DC",
+        "sales_network_scenario": "Sold only in primary DCs",
+        "source_sheet": "Sales_scenario", "source_row": 2,
+    }]

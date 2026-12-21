@@ -101,11 +101,13 @@ def test_wheel_export_uses_source_columns_and_selected_solution():
     sheet = output["Production wheel"]
     values = list(sheet.values)
     assert list(values[0][:6]) == headers
+    assert values[0][6:8] == ("Product wheel RoC (days)", "Manual adjusted RoC")
     row = dict(zip(values[0], values[1]))
     assert row["Filling line"] == "- 2  3   -   -   -"
     assert row["Subgroup"] == "G001"
     assert row["Selected PV"] == "new-pv"
     assert row["RoC selected PV"] == 12
+    assert row["Product wheel RoC (days)"] == 12
     assert row["Common eligible lines"] == "- -  3   -   -   -"
     assert row["Point"] == 1
     assert row["Selected filling line"] == "3"
@@ -113,13 +115,16 @@ def test_wheel_export_uses_source_columns_and_selected_solution():
     with pytest.raises(ValueError, match="point"):
         export_wheel(service, "r", 2)
 
-    # A subgroup using runner multiples fills the template's override column.
+    # A subgroup using runner multiples fills both the unified column and the template's override column.
     member = repo.rows("r", "members")[0]
     repo.replace_tables("r", {"solutions": [{"point_index": 1}], "members": [{
         **member, "cycle_stock_strategy": "runner_multiple", "runner_multiple": 2, "strategy_coverage_days": 24}]})
-    row = dict(zip(*list(load_workbook(io.BytesIO(export_wheel(service, "r", 1)), data_only=True)["Production wheel"].values)[:2]))
-    assert (row["Manual adjusted RoC"], row["Runner multiple"], row["Cycle stock strategy"]) == (24, 2, "runner_multiple")
+    book = load_workbook(io.BytesIO(export_wheel(service, "r", 1)), data_only=True)
+    row = dict(zip(*list(book["Production wheel"].values)[:2]))
+    assert (row["Product wheel RoC (days)"], row["Manual adjusted RoC"], row["Runner multiple"], row["Cycle stock strategy"]) == (24, 24, 2, "runner_multiple")
     assert row["RoC selected PV"] == 12
+    notes = " ".join(str(v) for line in book["Export notes"].values for v in line if v)
+    assert "Product wheel RoC (days)" in notes
 
 
 def test_export_values_keep_unassigned_rows_blank_and_source_strings_literal():
@@ -141,6 +146,8 @@ def test_export_values_keep_unassigned_rows_blank_and_source_strings_literal():
     )
     assert rows[0]["Subgroup"] is None
     assert rows[0]["Selected PV"] is None
+    assert rows[0]["Product wheel RoC (days)"] is None
+    assert rows[0]["Manual adjusted RoC"] is None
     assert rows[0]["Proposal status"] == "No proposed assignment"
     book = Workbook()
     write_sheet(book, "Safe", list(rows[0]), rows)
@@ -184,17 +191,17 @@ def test_wheel_export_includes_unique_groups_and_plant_constraints_sheets():
         "d",
         {
             "production_version_masses": [
-                {"plant": "BNAP", "sefi": "S1", "sefi_plant_key": "S1/BNAP", "production_version": "PV1", "lot_size_kg": 1500.0, "lot_size_litres": 1000.0}
+                {"plant": "PL02", "sefi": "S1", "sefi_plant_key": "S1/PL02", "production_version": "PV1", "lot_size_kg": 1500.0, "lot_size_litres": 1000.0}
             ]
         },
     )
     tank_rule = {
         "kind": "selection_bound",
-        "constraint_id": "BNAP_TANK_1000_MAX_LOTS_DAY",
+        "constraint_id": "PL02_TANK_1000_MAX_LOTS_DAY",
         "description": "Max 1 lot/day on <=1000 L tank",
         "approval_status": "approved",
         "enforcement": "hard",
-        "scope": {"plant": "BNAP", "sefi": None},
+        "scope": {"plant": "PL02", "sefi": None},
         "lower": None,
         "upper": 1.0,
         "measure": {
@@ -230,7 +237,7 @@ def test_wheel_export_includes_unique_groups_and_plant_constraints_sheets():
             "groups": [
                 {
                     "point_index": 1,
-                    "plant": "BNAP",
+                    "plant": "PL02",
                     "sefi": "S1",
                     "proposed_subgroup": "G1",
                     "group_id": "gid-1",
@@ -252,7 +259,7 @@ def test_wheel_export_includes_unique_groups_and_plant_constraints_sheets():
             "members": [
                 {
                     "point_index": 1,
-                    "plant": "BNAP",
+                    "plant": "PL02",
                     "sefi": "S1",
                     "material": "M1",
                     "source_row": 2,
@@ -268,7 +275,7 @@ def test_wheel_export_includes_unique_groups_and_plant_constraints_sheets():
                 },
                 {
                     "point_index": 1,
-                    "plant": "BNAP",
+                    "plant": "PL02",
                     "sefi": "S1",
                     "material": "M2",
                     "source_row": 3,
@@ -301,7 +308,7 @@ def test_wheel_export_includes_unique_groups_and_plant_constraints_sheets():
     cons_values = list(book["Plant constraints"].values)
     assert len(cons_values) == 2
     c = dict(zip(cons_values[0], cons_values[1]))
-    assert c["Constraint ID"] == "BNAP_TANK_1000_MAX_LOTS_DAY"
+    assert c["Constraint ID"] == "PL02_TANK_1000_MAX_LOTS_DAY"
     assert c["Upper bound"] == pytest.approx(1.0)
     assert c["Achieved value (unique groups)"] == pytest.approx(0.5)
     assert c["Status"] == "Within bounds"

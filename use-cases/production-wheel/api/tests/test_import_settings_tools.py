@@ -12,7 +12,7 @@ from app.workspace.repository import MemoryRepository
 from app.workspace.service import WorkspaceService
 
 
-def _pending(overrides=None):
+def _pending(overrides=None, **extra):
     """Return a previewed workbook with three weekly codes and one undetermined value."""
     return {
         "preview_id": "preview-1",
@@ -27,6 +27,7 @@ def _pending(overrides=None):
             "total_rows": 14,
         },
         "overrides": overrides or {},
+        **extra,
     }
 
 
@@ -96,11 +97,46 @@ def test_proposal_requires_a_previewed_workbook():
 
 def test_chat_contract_accepts_pending_import_and_forwards_cards():
     """The chat body validates the preview and the NDJSON whitelist forwards the card."""
-    body = ChatMessage(message="use all", context_id="ctx", pending_import=_pending())
+    body = ChatMessage(
+        message="use all",
+        context_id="ctx",
+        pending_import=_pending(source_horizon_days=130, source_horizon_status="detected"),
+    )
     assert body.pending_import.frequency_inventory.codes[0].code == "01W"
+    assert body.pending_import.source_horizon_days == 130
     with pytest.raises(ValueError):
         ChatMessage(message="x", context_id="ctx", pending_import={**_pending(), "secret": 1})
     event = _public_event({"type": "extraction_settings_proposal", "proposal_id": "p", "preview_id": "v",
-        "primary_filename": "f", "summary": "s", "overrides": {}, "modeled_codes": [], "modeled_rows": 0,
-        "total_rows": 0, "all_available": False, "warnings": [], "secret": "no"})
-    assert event["proposal_id"] == "p" and "secret" not in event
+        "primary_filename": "f", "summary": "s", "overrides": {}, "source_horizon_days": 130,
+        "modeled_codes": [], "modeled_rows": 0, "total_rows": 0, "all_available": False,
+        "warnings": [], "secret": "no"})
+    assert event["proposal_id"] == "p" and event["source_horizon_days"] == 130 and "secret" not in event
+
+
+def test_demand_days_override_warns_when_differing_from_detected_source_horizon():
+    """Overriding demand_days away from the workbook's source_horizon_days emits a clear warning."""
+    tools, events = _tools(_pending(source_horizon_days=130, source_horizon_status="detected"))
+    result = tools["propose_extraction_settings"].invoke(
+        {"summary": "Use 125 demand days.", "demand_days": 125}
+    )
+    assert any("125" in w and "130" in w for w in result["warnings"])
+    assert events[-1]["source_horizon_days"] == 130
+
+
+def test_preview_workbook_detects_source_horizon():
+    """preview_workbook exposes source_horizon_days for workbooks with a consistent demand/daily ratio."""
+    from pathlib import Path
+    from production_wheel.extraction.datasets import preview_workbook
+
+    import os
+
+    # Path to a private quarterly product-groups workbook (130 demand days); the test
+    # is skipped when the variable is unset or the file is missing.
+    workbook_path = os.environ.get("QUARTERLY_GROUPS_WORKBOOK", "")
+    workbook = Path(workbook_path) if workbook_path else None
+    if workbook is None or not workbook.is_file():
+        pytest.skip("QUARTERLY_GROUPS_WORKBOOK not set or file not present")
+    preview = preview_workbook(workbook)
+    assert preview["plant"]
+    assert preview["source_horizon_days"] == 130
+    assert preview["source_horizon_status"] == "detected"

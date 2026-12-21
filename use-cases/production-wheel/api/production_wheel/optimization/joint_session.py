@@ -23,7 +23,7 @@ from typing import Iterable, Sequence
 import pyomo.environ as pyo
 from pyomo.contrib.appsi.base import TerminationCondition
 
-from production_wheel.business_rules import linear_rows
+from production_wheel.business_rules import build_sefi_stats, linear_rows
 from production_wheel.candidates import CandidateMember, CandidatePool
 from production_wheel.schemas import CoverageMode, MatrixMode, RunConfig
 
@@ -105,13 +105,16 @@ class JointSolverSession:
         self._candidate_order_seconds = time.perf_counter() - tick
         tick = time.perf_counter()
         # Adds runner-multiple versions of the groups when the cycle stock policy asks.
-        self.candidates, self.coefficients = strategy_candidates(eligible, self.members, config)
+        sefi_stats = build_sefi_stats(self.members, config, pools=pools)
+        self.candidates, self.coefficients = strategy_candidates(
+            eligible, self.members, config, pools=pools, sefi_stats=sefi_stats
+        )
         self._candidate_index = {
             candidate.candidate_hash: index for index, candidate in enumerate(self.candidates)
         }
         # Plant-rule coefficients as dense vectors, one per bound row.
         self._rule_rows = []
-        for row in linear_rows(self.candidates, self.members, config):
+        for row in linear_rows(self.candidates, self.members, config, sefi_stats=sefi_stats):
             values = [row["coefficients"].get(c.candidate_hash, 0.0) for c in self.candidates]
             for bound, lower in ((row["lower"], True), (row["upper"], False)):
                 if bound is not None:
@@ -167,6 +170,8 @@ class JointSolverSession:
         model.coverage_expression = pyo.Expression(
             expr=_linear([item.coverage_days * item.group_demand_litres for item in items], model))
         model.j_ch_expression = pyo.Expression(expr=_linear([item.j_ch for item in items], model))
+        model.exceeds_filling_roc_expression = pyo.Expression(
+            expr=_linear([item.exceeds_filling_roc_cap for item in items], model))
         model.matrix_exception_expression = pyo.Expression(
             expr=_linear([item.matrix_exceptions for item in items], model))
         model.relaxed_group_expression = pyo.Expression(
@@ -331,7 +336,12 @@ class JointSolverSession:
 
         try:
             # Tier order mirrors solve_candidate_pools for the greenfield modes.
-            if self.config.preferred_line:
+            if (
+                self.config.cycle_stock_policy.enforce_group_filling_roc
+                and any(item.exceeds_filling_roc_cap for item in self.coefficients)
+            ):
+                solve_and_lock("exceeds_filling_roc_groups", self.model.exceeds_filling_roc_expression)
+            if (last is None or last.optimal) and self.config.preferred_line:
                 solve_and_lock("preferred_line_demand_litres", -self.model.preferred_expression, -1.0)
             matrix_tier_not_required = False
             if (last is None or last.optimal) and self.config.matrix_mode is MatrixMode.DIAGNOSTIC:

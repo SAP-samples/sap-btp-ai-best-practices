@@ -22,13 +22,14 @@ Example::
     if warning:
         warnings.append(warning)
 
+See ``docs/run-budget.md``.
 """
 
 from __future__ import annotations
 
 from typing import Any, Mapping
 
-from production_wheel.rule_models import SelectionBound
+from production_wheel.rule_models import SelectionBound, UtilizationBalance
 from production_wheel.schemas import RunConfig
 
 from .models import ExecutionBudget
@@ -58,6 +59,12 @@ def plant_wide_rule_labels(config: RunConfig) -> list[str]:
         more = len(bound_ids) - LISTED_RULE_IDS
         suffix = f" and {more} more" if more > 0 else ""
         labels.append(f"{len(bound_ids)} selection bound(s): {shown}{suffix}")
+    balance_ids = [rule.constraint_id for rule in config.business_rules if isinstance(rule, UtilizationBalance)]
+    if balance_ids:
+        shown = ", ".join(balance_ids[:LISTED_RULE_IDS])
+        more = len(balance_ids) - LISTED_RULE_IDS
+        suffix = f" and {more} more" if more > 0 else ""
+        labels.append(f"{len(balance_ids)} utilization balance rule(s): {shown}{suffix}")
     if config.preferred_line:
         labels.append(f"preferred line {config.preferred_line}")
     return labels

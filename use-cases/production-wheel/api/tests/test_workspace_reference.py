@@ -55,3 +55,30 @@ def test_execution_budget_rejects_exponent_unsupported_by_solver():
 
     with pytest.raises(ValueError):
         ExecutionBudget(global_epsilon_exponent=0.5)
+
+
+def test_export_reference_and_skill_document_product_wheel_roc_column():
+    """Assistant reference and workspace-guide skill must identify Product wheel RoC (days) for XLSX exports."""
+    from pathlib import Path
+
+    result = reference("export roc")
+    assert "export" in result["sections"]
+    export_text = result["sections"]["export"]
+    for label in (
+        "Product wheel RoC (days)",
+        "RoC selected PV",
+        "Manual adjusted RoC",
+        "Inventory RoC with pallets (days)",
+    ):
+        assert label in export_text
+
+    skill = (
+        Path(__file__).parents[1] / "app/agent/agent_skills/workspace-guide/SKILL.md"
+    ).read_text()
+    for label in (
+        "Product wheel RoC (days)",
+        "RoC selected PV",
+        "Manual adjusted RoC",
+        "Inventory RoC with pallets (days)",
+    ):
+        assert label in skill

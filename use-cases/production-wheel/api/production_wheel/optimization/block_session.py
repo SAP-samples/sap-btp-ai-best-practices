@@ -14,7 +14,7 @@ import pyomo.environ as pyo
 from pyomo.contrib.appsi.base import TerminationCondition
 
 from production_wheel.candidates import Candidate, CandidateMember, CandidatePool
-from production_wheel.deadline import clamp_seconds
+from production_wheel.deadline import clamp_seconds, passed
 from production_wheel.schemas import CoverageMode, MatrixMode, RunConfig
 
 from .solver import (
@@ -253,7 +253,7 @@ class BlockSolverSession:
         tick = time.perf_counter()
         # Adds runner-multiple versions of the groups when the cycle stock policy asks.
         self.candidates, self.coefficients = strategy_candidates(
-            eligible, ordered_members, config
+            eligible, ordered_members, config, pools=(pool,)
         )
         self._coefficient_preparation_seconds = time.perf_counter() - tick
         member_keys = tuple(_member_key(member) for member in ordered_members)
@@ -272,10 +272,10 @@ class BlockSolverSession:
         singleton_start = _singleton_warm_start_indexes(
             self.candidates, ordered_members
         )
-        if not singleton_start:
-            raise ValueError("persistent block session requires singleton candidates")
-        for index in model.C:
-            model.x[index].value = float(index in singleton_start)
+        self._has_singleton_cover = bool(singleton_start)
+        if singleton_start:
+            for index in model.C:
+                model.x[index].value = float(index in singleton_start)
         model.cover = pyo.ConstraintList()
         for key in member_keys:
             model.cover.add(
@@ -290,6 +290,12 @@ class BlockSolverSession:
         )
         model.j_ch_expression = pyo.Expression(
             expr=_linear([item.j_ch for item in self.coefficients], model)
+        )
+        model.exceeds_filling_roc_expression = pyo.Expression(
+            expr=_linear(
+                [item.exceeds_filling_roc_cap for item in self.coefficients],
+                model,
+            )
         )
         model.matrix_exception_expression = pyo.Expression(
             expr=_linear(
@@ -463,36 +469,51 @@ class BlockSolverSession:
             if mode is CoverageMode.GREENFIELD_OPERATIONS
             else CoverageMode.GREENFIELD_COVERAGE
         )
-        heuristic = _greenfield_heuristic_start(
-            self.candidates,
-            self.coefficients,
-            self.members,
-            heuristic_mode,
-            j_ch_epsilon,
+        heuristic = (
+            _greenfield_heuristic_start(
+                self.candidates,
+                self.coefficients,
+                self.members,
+                heuristic_mode,
+                j_ch_epsilon,
+            )
+            if self._has_singleton_cover
+            else None
         )
         previous = self._previous_start(
             warm_start_candidate_hashes, j_ch_epsilon
         )
-        start = heuristic.indexes
-        warm_start_kind = heuristic.evidence.kind
-        if previous:
-            previous_axes = _selected_index_axes(previous, self.coefficients)
-            heuristic_axes = _selected_index_axes(start, self.coefficients)
-            previous_key = (
-                (previous_axes[2], previous_axes[0])
-                if mode is CoverageMode.GREENFIELD_OPERATIONS
-                else (previous_axes[0], previous_axes[2])
-            )
-            heuristic_key = (
-                (heuristic_axes[2], heuristic_axes[0])
-                if mode is CoverageMode.GREENFIELD_OPERATIONS
-                else (heuristic_axes[0], heuristic_axes[2])
-            )
-            if previous_key <= heuristic_key:
-                start = previous
-                warm_start_kind = "previous_incumbent"
-        for index in self.model.C:
-            self.model.x[index].value = float(index in start)
+        if heuristic is not None:
+            start = heuristic.indexes
+            warm_start_kind = heuristic.evidence.kind
+            if previous:
+                previous_axes = _selected_index_axes(previous, self.coefficients)
+                heuristic_axes = _selected_index_axes(start, self.coefficients)
+                previous_key = (
+                    (previous_axes[2], previous_axes[0])
+                    if mode is CoverageMode.GREENFIELD_OPERATIONS
+                    else (previous_axes[0], previous_axes[2])
+                )
+                heuristic_key = (
+                    (heuristic_axes[2], heuristic_axes[0])
+                    if mode is CoverageMode.GREENFIELD_OPERATIONS
+                    else (heuristic_axes[0], heuristic_axes[2])
+                )
+                if previous_key <= heuristic_key:
+                    start = previous
+                    warm_start_kind = "previous_incumbent"
+        elif previous:
+            start = previous
+            warm_start_kind = "previous_incumbent"
+        else:
+            start = frozenset()
+            warm_start_kind = "none"
+        if start:
+            for index in self.model.C:
+                self.model.x[index].value = float(index in start)
+        else:
+            for index in self.model.C:
+                self.model.x[index].value = None
         levels: list[ObjectiveLevel] = []
         last: _SolveSnapshot | None = None
         stopped = False
@@ -522,11 +543,22 @@ class BlockSolverSession:
             if not last.optimal:
                 return False
             self._add_lock(expression, optimum)
+            if passed(self.deadline):
+                return False
             return True
 
         try:
             if (
-                self.config.matrix_mode is MatrixMode.DIAGNOSTIC
+                self.config.cycle_stock_policy.enforce_group_filling_roc
+                and any(item.exceeds_filling_roc_cap for item in self.coefficients)
+            ):
+                stopped = not solve_and_lock(
+                    "exceeds_filling_roc_groups",
+                    self.model.exceeds_filling_roc_expression,
+                )
+            if (
+                not stopped
+                and self.config.matrix_mode is MatrixMode.DIAGNOSTIC
                 and any(item.matrix_exceptions for item in self.coefficients)
             ):
                 stopped = not solve_and_lock(
@@ -609,7 +641,7 @@ class BlockSolverSession:
                 )
                 return replace(
                     result,
-                    heuristic_evidence=heuristic.evidence,
+                    heuristic_evidence=heuristic.evidence if heuristic is not None else None,
                     session_metrics=self.metrics,
                 )
             selected_indexes = tuple(
@@ -636,18 +668,21 @@ class BlockSolverSession:
             final_coverage, _, final_j_ch = _selected_index_axes(
                 selected_indexes, self.coefficients
             )
-            solver_improved = (
-                final_j_ch < heuristic.evidence.j_ch - _LOCK_TOLERANCE
-                if mode is CoverageMode.GREENFIELD_OPERATIONS
-                else final_coverage
-                < heuristic.evidence.coverage_numerator - _LOCK_TOLERANCE
-            )
-            heuristic_evidence = HeuristicEvidence(
-                **{
-                    **asdict(heuristic.evidence),
-                    "solver_improved": solver_improved,
-                }
-            )
+            if heuristic is not None:
+                solver_improved = (
+                    final_j_ch < heuristic.evidence.j_ch - _LOCK_TOLERANCE
+                    if mode is CoverageMode.GREENFIELD_OPERATIONS
+                    else final_coverage
+                    < heuristic.evidence.coverage_numerator - _LOCK_TOLERANCE
+                )
+                heuristic_evidence = HeuristicEvidence(
+                    **{
+                        **asdict(heuristic.evidence),
+                        "solver_improved": solver_improved,
+                    }
+                )
+            else:
+                heuristic_evidence = None
             optimal = last.optimal and not stopped
             primary = levels[0] if levels else None
             return SolveResult(

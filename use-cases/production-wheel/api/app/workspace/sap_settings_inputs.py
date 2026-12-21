@@ -119,11 +119,12 @@ class SapInputsMixin:
             return (SapSettingsPolicy.model_validate(stored) if stored else SapSettingsPolicy()), ref
         return SapSettingsPolicy(), ref
 
-    def sap_inputs(self, run_id: str) -> SapInputs:
+    def sap_inputs(self, run_id: str, *, run: dict[str, Any] | None = None) -> SapInputs:
         """Collect every input SAP settings generation reads for a run.
 
         Args:
             run_id: Run with published results.
+            run: Optional already-loaded run record to avoid re-reading its payload.
 
         Returns:
             ``SapInputs``.
@@ -135,8 +136,14 @@ class SapInputsMixin:
         from production_wheel.runners import CycleStockPolicy, RunnerThresholds
         from production_wheel.sap_settings.recipes import character_pool
 
-        result = self.results(run_id)
-        run = result["run"]
+        if run is None:
+            result = self.results(run_id)
+            run = result["run"]
+            points = result["points"]
+        else:
+            if not run.get("results_ready"):
+                raise ValueError("results are not available; inspect run status")
+            points = self.repo.rows(run_id, "solutions")
         dataset = self.repo.get("datasets", run["dataset_id"])
         plant = dataset["metadata"]["plant"]
         counts = dataset["metadata"].get("counts", {})
@@ -167,7 +174,7 @@ class SapInputsMixin:
             notes.append("The run has no plant profile; SAP settings use the defaults and the "
                          "plant-specific codes cannot be set for it.")
         return SapInputs(
-            run=run, points=result["points"], dataset=dataset, plant=plant, lookups=lookups,
+            run=run, points=points, dataset=dataset, plant=plant, lookups=lookups,
             policy_model=policy_model, policy=policy, policy_sources=sources, profile=profile,
             pool=pool, thresholds=thresholds, thresholds_source=thresholds_source,
             cycle_policy=cycle_policy, cycle_source=cycle_source, days_per_week=days_per_week,

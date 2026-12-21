@@ -195,7 +195,7 @@ def test_sap_kpi_uses_the_one_day_minimum() -> None:
 
 
 def test_wheel_export_writes_wheel_roc_and_keeps_older_runs_unchanged() -> None:
-    """RoC selected PV is R for new runs; runs without R keep their stored coverage."""
+    """RoC selected PV is R for new runs; Product wheel RoC (days) carries R x k; old runs keep stored coverage."""
 
     headers = ["Material", "RoC selected PV", "Pallets as per subgroup"]
     base = {"source_sheet": "S", "source_row": 1, "material": "A", "proposed_subgroup": "G",
@@ -204,11 +204,18 @@ def test_wheel_export_writes_wheel_roc_and_keeps_older_runs_unchanged() -> None:
                                     "fini_adjusted_coverage_days": 13.0, "selected_pallet_count": 1.0,
                                     "fini_inventory_roc_days": 13.0}], {})[0]
     assert new["RoC selected PV"] == 4
+    assert new["Product wheel RoC (days)"] == 4
+    assert new["Manual adjusted RoC"] is None
     assert new["Pallets as per subgroup"] == 0.3
     assert new["Inventory RoC with pallets (days)"] == 13.0
+    multi = wheel_rows(headers, {}, [{**base, "cycle_stock_strategy": "runner_multiple", "runner_multiple": 5,
+                                      "wheel_roc_days": 4, "fini_wheel_roc_days": 20.0,
+                                      "strategy_coverage_days": 20.0, "fini_inventory_roc_days": 20.0}], {})[0]
+    assert (multi["RoC selected PV"], multi["Product wheel RoC (days)"], multi["Manual adjusted RoC"]) == (4, 20.0, 20.0)
     old = wheel_rows(headers, {}, [{**base, "fini_adjusted_coverage_days": 4.64,
                                     "selected_pallet_count": 1.0}], {})[0]
     assert old["RoC selected PV"] == 4.64
+    assert old["Product wheel RoC (days)"] == 4.64
     assert old["Pallets as per subgroup"] == 1.0
 
 

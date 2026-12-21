@@ -140,12 +140,55 @@ what would be needed. Propose nothing for it.
 - **Cap on an assigned line:** "When using line 6, group at most two FINIs" is an
   assignment rule: `group.selected_line == '6' => group.size <= 2`. Confirm the
   line identifier exists in the plant's line eligibility first.
+- **Self-updating SEFI PV-catalog rule ("human proof", no hardcoded SEFI list):**
+  "If a SEFI has a batch size > 11,000 L, use it when defining a group that
+  contains a high runner." Emit **one** plant-wide `group_rule` (`scope:
+  {"plant": "<PLANT>", "sefi": null}`) using `sefi.max_pv_lot_litres` so the
+  rule automatically adapts every month as the PV catalog changes:
+  - `when`: `and(gt(field("sefi.max_pv_lot_litres"), 11000), any(eq(field("member.runner"), "high")))`
+  - `assertion`: `gt(field("group.pv_lot_litres"), 11000)` (use
+    `eq(field("group.pv_lot_litres"), field("sefi.max_pv_lot_litres"))` only if
+    the planner explicitly requires the single largest PV when a SEFI has
+    multiple PVs above the threshold).
+  Always verify strict `>` vs inclusive `>=`, check `production_versions` for
+  affected SEFIs, and **always state explicitly in your reply** that this rule
+  requires `pv_mode = OPTIMIZED` (noting whether the current profile already
+  uses `OPTIMIZED` or must be switched from `FIXED`, because under `FIXED` mode
+  SEFIs whose workbook `Selected PV` is `<=` the threshold become infeasible).
+  Other SEFI-level catalog attributes (`sefi.min_pv_lot_litres`, `sefi.max_pv_lot_kg`,
+  `sefi.pv_count`, `sefi.fini_count`, `sefi.total_demand_litres`,
+  `sefi.has_high_runner`, `sefi.available_lines`, `sefi.line_count`,
+  `sefi.frequency_code`) can likewise express plant-wide rules without
+  hardcoding SEFI lists.
 - **"No more than N FINIs":** ambiguous. Per group, it is the profile's fixed
   maximum group size: propose `propose_profile_settings` with
   `maximum_group_size`, or a tighter scoped `group_rule` when only some SEFIs or
   lines are meant. As a total across the wheel it is not a real choice: every
   modeled FINI is covered exactly once, so the total is fixed by the data. Ask
   which meaning applies; ask for N if missing.
+- **Tank utilization balance (avoiding idle large tanks / overloaded small tanks):**
+  When a planner asks to keep utilization similar across tanks or prevent large
+  tanks from staying unused while small tanks hit 100%, **do NOT emit**
+  $K(K-1)/2$ pairwise `selection_bound` rules. Instead:
+  1. Call `check_rule_feasibility` first with the plant's tank capacity buckets
+     to see each tank's eligible SEFI count, achievable `[min%, max%]` interval,
+     `min_achievable_peak_pct`, and `min_achievable_spread_pct`. Report these
+     exact numbers to the planner! (A sparse large-tank bucket with only a few
+     eligible SEFIs may have a physical ceiling like 47%, making hard `±10 pp`
+     across all tanks mathematically impossible.)
+  2. Emit **one** `utilization_balance` rule with `buckets: [{label, measure, capacity}, ...]`,
+     `max_spread` (e.g. `0.10` for 10 pp) and/or `max_utilization` (e.g. `0.85`
+     for an 85% uniform peak cap). Default to `enforcement: "soft"` when the
+     planner asks for balanced utilization so the coupled master finds the best
+     achievable balance lexicographically without crashing on over-tight targets.
+  3. Always check `check_rule_feasibility` before proposing any tank capacity or
+     balance rules. When called without an explicit `dataset_id` (for example on
+     the Plant Settings page), both `check_rule_feasibility` and
+     `propose_profile_constraint(s)` systematically evaluate **all published
+     datasets of the profile's plant** and return a per-dataset `datasets` table.
+     Report which datasets pass, which are borderline, and which fail; proposals
+     are blocked when infeasible on the selected dataset or across every
+     published dataset of the plant, and warned when `status` is `"partial"`.
 - **Tank capacity (lots per day):** "The plant has N tanks of S litres and can
   make at most M lots per day in them." The data has no tank attribute: a group's
   tank is its selected PV lot (`group.pv_lot_litres`). A group makes one batch
@@ -185,6 +228,8 @@ what would be needed. Propose nothing for it.
   `query_optimizer_data` on the `groups` view (sum of `frequency_per_week` / days
   per week, grouped by `nominal_lot_litres`). Report a run with no points as
   "these capacities cannot cover the demand with the available PVs".
+- **Maximum filling RoC per product (e.g., "no product above 200 days filling RoC"):**
+  Do **NOT** emit a rigid `group_rule` like `group.wheel_roc_days * max(member.runner_multiple) <= 200` on a full plant unless the planner explicitly asks for a hard zero-exception cut (which makes low-demand 1-FINI SEFIs, incompatible-line FINIs, or >7-FINI blocks mathematically infeasible). Instead, use the native profile setting `propose_profile_settings` with `settings_patch={"cycle_stock_policy": {"max_days": T, "max_days_enforcement": "filling_roc_with_exceptions"}}`. Explain clearly that this enforces every product's pre-pallet filling RoC (`wheel_roc_days * runner_multiple <= T`, exact `T` complies) across all SEFIs as Tier 0 (jointly with zone/tank capacities, before coverage and Changeover), and automatically minimizes the number of exceeding groups whenever `<= T` is physically impossible (e.g. a 1-FINI SEFI with no PV small enough, a low-demand SEFI where all FINIs together exceed `T`, disjoint filling lines, group-size cap, or tight zone capacity).
 - **Preferred line per product:** "Group products as per each product's
   preferred line" needs a per-FINI preferred filling line. The dataset has only
   line eligibility, and deriving a preference needs an upstream extraction

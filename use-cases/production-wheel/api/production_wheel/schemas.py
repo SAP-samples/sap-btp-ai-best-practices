@@ -15,7 +15,14 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from production_wheel.rule_models import BusinessConstraint, GroupRule, SelectionBound, MatrixPair
+from production_wheel.homogeneity import HomogeneityPolicy
+from production_wheel.rule_models import (
+    BusinessConstraint,
+    GroupRule,
+    MatrixPair,
+    SelectionBound,
+    UtilizationBalance,
+)
 from production_wheel.runners import CycleStockPolicy, RunnerThresholds
 
 
@@ -305,11 +312,11 @@ class SolverLimits(StrictModel):
     mip_gap: float = Field(default=0.01, ge=0, le=1)
     threads: int = Field(default=1, ge=1)
     random_seed: int = 0
-    presolve_reduction_limit: int = Field(default=-1, ge=-1)
+    presolve_reduction_limit: int = Field(default=500_000, ge=-1)
     """Maximum number of HiGHS presolve reductions; ``-1`` keeps the solver
-    default (unbounded presolve). A finite value bounds presolve work so a very
-    large model cannot stall indefinitely in a single presolve pass. It never
-    changes the mathematical optimum, only how much reduction is attempted."""
+    default (unbounded presolve). A finite default (500,000) bounds presolve work
+    so a very large block cannot stall indefinitely in a single presolve pass. It
+    never changes the mathematical optimum, only how much reduction is attempted."""
 
 
 class VersionIdentifiers(StrictModel):
@@ -350,6 +357,9 @@ class RunConfig(StrictModel):
     # Single RoC or runner multiples per subgroup, frozen from the plant profile
     # (see production_wheel.cycle_stock). Requests stored before it get "single".
     cycle_stock_policy: CycleStockPolicy = Field(default_factory=CycleStockPolicy)
+    # Micro-level exact package-volume & PCK homogeneity preference (see
+    # production_wheel.homogeneity). Legacy requests default to "off".
+    homogeneity_policy: HomogeneityPolicy = Field(default_factory=HomogeneityPolicy)
     assign_filling_lines: bool = False
     preferred_line: str | None = None
     matrix_pairs: tuple[MatrixPair, ...] = ()
@@ -360,6 +370,7 @@ class RunConfig(StrictModel):
     # which only reads matrix_pairs. Requests stored before it get "exact" and ().
     volume_matching: Literal["exact", "nearest_class"] = "exact"
     matrix_volume_classes: tuple[tuple[str, str], ...] = ()
+    missing_id_policy: Literal["error", "warn_and_skip"] = "error"
     business_rules: tuple[BusinessConstraint, ...] = Field(default=(), max_length=100)
 
     @model_validator(mode="before")
@@ -406,8 +417,17 @@ class RunConfig(StrictModel):
             raise ValueError("configured business rules require approved status")
         # Selected-line predicates require actual line alternatives; common
         # eligibility alone cannot establish an assignment.
-        stack = [e for r in self.business_rules for e in
-            ((r.when, r.assertion) if isinstance(r, GroupRule) else (r.measure,))]
+        stack = [
+            e
+            for r in self.business_rules
+            for e in (
+                (r.when, r.assertion)
+                if isinstance(r, GroupRule)
+                else tuple(b.measure for b in r.buckets)
+                if isinstance(r, UtilizationBalance)
+                else (r.measure,)
+            )
+        ]
         needs_line = bool(self.preferred_line)
         while stack:
             node = stack.pop()
@@ -468,6 +488,13 @@ class RunConfig(StrictModel):
             # Only class-matched runs carry the class map, so hashes of earlier runs are unchanged.
             if self.matrix_volume_classes:
                 payload.update(matrix_volume_classes=[list(item) for item in self.matrix_volume_classes])
+        if self.homogeneity_policy.mode != "off":
+            payload["homogeneity_policy"] = self.homogeneity_policy.model_dump(mode="json")
+        if self.cycle_stock_policy.enforce_group_filling_roc:
+            payload["filling_roc_cap"] = {
+                "max_days_enforcement": self.cycle_stock_policy.max_days_enforcement,
+                "max_days": self.cycle_stock_policy.max_days,
+            }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -709,6 +736,7 @@ ConstraintSpec = Annotated[
         FreezeAssignmentConstraint,
         GroupRule,
         SelectionBound,
+        UtilizationBalance,
     ],
     Field(discriminator="kind"),
 ]

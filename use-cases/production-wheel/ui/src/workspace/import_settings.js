@@ -43,12 +43,21 @@ export function modeledCodes(overrides = {}, inventory = null) {
  * @param {object|null} inventory `frequency_inventory` from the preview, if any.
  * @param {string} origin Word for non-default values: "applied" on the Datasets
  *   page, "proposed" on an assistant card that is not applied yet.
+ * @param {number|null} [sourceHorizonDays] Workbook source horizon detected by preview, if any.
  * @returns {string[]} One line per setting, e.g. "Demand days: 240 (applied)".
  */
-export function settingLines(overrides = {}, inventory = null, origin = "applied") {
+export function settingLines(overrides = {}, inventory = null, origin = "applied", sourceHorizonDays = null) {
   return SETTINGS.map(([key, label, fallback]) => {
-    if (!(key in overrides)) return `${label}: ${fallback} (default)`;
+    if (!(key in overrides)) {
+      if (key === "demand_days" && sourceHorizonDays != null)
+        return `${label}: ${sourceHorizonDays} (detected from workbook)`;
+      if (key === "productive_weeks" && sourceHorizonDays != null)
+        return `${label}: ${sourceHorizonDays / 5} (at 5 days/week; plant profile days/week applies at optimization)`;
+      return `${label}: ${fallback} (default)`;
+    }
     const value = overrides[key];
+    if (key === "demand_days" && sourceHorizonDays != null && Math.abs(Number(value) - Number(sourceHorizonDays)) > 1e-6)
+      return `${label}: ${value} (${origin} — differs from workbook's ${sourceHorizonDays} days)`;
     if (key !== "modeled_frequencies") return `${label}: ${value} (${origin})`;
     if (value !== ALL_AVAILABLE) return `${label}: ${value.join(" / ")} (${origin})`;
     const codes = modeledCodes(overrides, inventory);
@@ -56,6 +65,93 @@ export function settingLines(overrides = {}, inventory = null, origin = "applied
       ? `${label}: all ${codes.length} codes in the workbook (${codes.join(", ")}) (${origin})`
       : `${label}: all codes in the workbook (${origin})`;
   });
+}
+
+/**
+ * Format a dataset's demand horizon for list and dropdown labels.
+ * @param {object|null} dataset Dataset record with optional `metadata.settings.demand_days`.
+ * @returns {string} E.g. "130 demand days", or "" when absent.
+ */
+export function datasetHorizonText(dataset) {
+  const days = dataset?.metadata?.settings?.demand_days;
+  return days != null && days !== "" ? `${days} demand days` : "";
+}
+
+/**
+ * Format the secondary line of an Available snapshots item.
+ * Keeps status immediately visible after the title for accessibility and UI assertions.
+ * @param {object} dataset Dataset record from /api/datasets.
+ * @returns {string} Subtitle text with status, plant, demand horizon and ID.
+ */
+export function datasetMetaSubtitle(dataset) {
+  const plant = dataset?.metadata?.plant || dataset?.plant || "";
+  const horizon = datasetHorizonText(dataset);
+  const parts = [
+    `${dataset.removed_at ? "Removed · " : ""}${dataset.status}`,
+    plant,
+    horizon,
+    dataset.dataset_id,
+  ].filter(Boolean);
+  return parts.join(" · ");
+}
+
+/**
+ * Format a dataset label for the Optimizer workspace dropdown.
+ * @param {object} dataset Dataset record from /api/datasets.
+ * @returns {string} Display label including demand horizon when known.
+ */
+export function datasetDropdownLabel(dataset) {
+  const name = dataset?.name || dataset?.dataset_id || "";
+  const horizon = datasetHorizonText(dataset);
+  return horizon ? `${name} (${horizon})` : name;
+}
+
+const DEMAND_ORIGIN_LABELS = {
+  source_total_divided_by_daily_demand: "Detected from workbook",
+  user: "Manual override",
+  default: "Default",
+};
+
+/**
+ * Summarize extraction provenance for the visible Review & Publish header.
+ * @param {object|null} dataset Full dataset record from /api/datasets/{id}.
+ * @returns {Array<{label: string, value: string, note?: string}>} Summary items.
+ */
+export function datasetReviewSummaryItems(dataset) {
+  if (!dataset) return [];
+  const metadata = dataset.metadata || {};
+  const settings = metadata.settings || {};
+  const sources = metadata.parameter_sources || {};
+  const items = [];
+  if (metadata.plant) items.push({ label: "Plant", value: String(metadata.plant) });
+  if (settings.demand_days != null) {
+    const origin = sources.demand_days;
+    items.push({
+      label: "Demand horizon",
+      value: `${settings.demand_days} demand days`,
+      note: DEMAND_ORIGIN_LABELS[origin] || (origin ? String(origin) : undefined),
+    });
+  }
+  const freq = settings.modeled_frequencies;
+  if (Array.isArray(freq) && freq.length) {
+    items.push({
+      label: "Production frequencies",
+      value: freq.join(", "),
+      note: sources.modeled_frequencies === "user_all_available_in_workbook"
+        ? "All workbook codes"
+        : sources.modeled_frequencies === "user"
+          ? "Manual override"
+          : "Default",
+    });
+  }
+  if (settings.canonical_factor != null) {
+    items.push({
+      label: "Batch factor",
+      value: String(settings.canonical_factor),
+      note: sources.canonical_factor === "user" ? "Manual override" : "Default",
+    });
+  }
+  return items;
 }
 
 /**
@@ -105,7 +201,7 @@ export function renderImportSettingsCard(proposal, handlers) {
   const card = el("div", null, "chat-message proposal-card");
   const list = el("ul");
   const inventory = { codes: proposal.modeled_codes.map((code) => ({ code })) };
-  const lines = settingLines(proposal.overrides, inventory, "proposed");
+  const lines = settingLines(proposal.overrides, inventory, "proposed", proposal.source_horizon_days ?? null);
   if (proposal.total_rows)
     lines.push(`FINI rows in scope by frequency: ${proposal.modeled_rows.toLocaleString()} of ${proposal.total_rows.toLocaleString()}`);
   for (const line of lines) list.append(el("li", line));
