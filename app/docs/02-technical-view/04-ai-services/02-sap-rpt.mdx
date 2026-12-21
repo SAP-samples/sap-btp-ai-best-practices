@@ -1,6 +1,6 @@
 ---
 title: "Access to SAP RPT Model"
-description: "SAP-RPT-1 (Relational Pretrained Transformer) is a table-native foundation model for classification and regression tasks on tabular data without training or fine-tuning."
+description: "SAP-RPT (Relational Pretrained Transformer) is SAP's family of table-native foundation models for classification, regression, time series forecasting, and typed business decisions through in-context learning, including RPT-1.6 and SAP HANA Cloud SQL access."
 hide_title: true
 ---
 
@@ -47,6 +47,7 @@ import PageContributors from "@site/src/components/PageContributors";
         <li>
           <a
             target="_blank"
+            rel="noopener noreferrer"
             href={useBaseUrl("ai-services/sap-rpt/videos/BTP%20AI%20Best%20Practices%20-%20Access%20to%20SAP%20RPT-1%20model%20(intro)_external.mp4")}
           >
             <Icon name="video" />
@@ -57,6 +58,7 @@ import PageContributors from "@site/src/components/PageContributors";
           <li>
             <a
               target="_blank"
+              rel="noopener noreferrer"
               href={useBaseUrl("ai-services/sap-rpt/videos/BTP%20AI%20Best%20Practices%20-%20Access%20to%20SAP%20RPT-1%20model-compressed.mp4")}
             >
               <Icon name="video" />
@@ -86,29 +88,41 @@ import PageContributors from "@site/src/components/PageContributors";
   </TrackableLink>
 </LoginWall>
 
-## <span className="step-number">1</span> <span className="step-title">Overview</span>
+## <span className="step-number">1</span> <span className="step-title">Overview</span> {#1-overview}
 
 ### Description
 
-[SAP-RPT-1](https://www.sap.com/products/artificial-intelligence/sap-rpt.html) (Relational Pretrained Transformer) is a table-native foundation model designed specifically for tabular and relational data. It performs **classification** and **regression** tasks without any training or fine-tuning through **in-context learning**. Unlike traditional ML approaches, RPT-1 learns patterns from example rows provided directly in the API request and predicts values for query rows.
+[SAP-RPT](https://www.sap.com/products/artificial-intelligence/sap-rpt.html) (Relational Pretrained Transformer) is SAP's family of table-native foundation models for structured and relational business data. RPT models work through **in-context learning**: instead of training a model, you send labeled example data together with the cases you want answered, and the model returns predictions in the same API call. There is no training, fine-tuning, or model artifact to maintain.
+
+The RPT family currently covers three kinds of tasks:
+
+| Model | Task | Model names on SAP AI Core | Endpoint | Guide |
+| --- | --- | --- | --- | --- |
+| Tabular RPT | Classification and regression on tables | `sap-rpt-1.6`, `sap-rpt-1.6-large` (earlier versions listed in [Model Version Selection](#model-version-selection)) | `/predict`, `/predict_parquet` | This page |
+| SAP-RPT-TS | Time series forecasting | `sap-rpt-ts` | `/predict` | [SAP-RPT-TS](/docs/technical-view/ai-services/sap-rpt-ts) |
+| SAP-RPT-Decisions | Typed yes/no, choice, and scale decisions about a case | `sap-rpt-decisions` | `/systemone` | [SAP-RPT-Decisions](/docs/technical-view/ai-services/sap-rpt-decisions) |
+
+This page covers tabular RPT and the guidelines shared by the whole family. The annex pages for [SAP-RPT-TS](/docs/technical-view/ai-services/sap-rpt-ts) and [SAP-RPT-Decisions](/docs/technical-view/ai-services/sap-rpt-decisions) build on it.
 
 ### Expected Outcome
 
-Provide instant, high-quality predictions on structured business data without the need for training infrastructure, datasets, or model fine-tuning cycles. Applications can leverage RPT-1 to automate classification and regression tasks on enterprise tabular data.
+Provide instant, high-quality predictions on structured business data without the need for training infrastructure, datasets, or model fine-tuning cycles. Applications can use RPT to automate classification and regression tasks on enterprise tabular data, and explain and qualify those predictions with feature importance, ranked alternatives, and uncertainty ranges.
 
 <LoginWall>
 
 ### Benefits
 
-- **Zero Training Required:** No need to collect training datasets, manage compute infrastructure, or wait for model training cycles. Deploy immediately with production-ready accuracy.
-- **In-Context Learning:** Accepts representative context examples during inference to return instant predictions without setup or customization for specific use cases.
-- **Fast Adaptation:** Adapts to the context data provided in requests without additional training steps or deployments.
+- **Zero Training Required:** No need to collect training datasets, manage compute infrastructure, or wait for model training cycles.
+- **In-Context Learning:** Representative context examples sent with the request are enough to obtain predictions for a specific use case, without setup or customization.
+- **Fast Adaptation:** Adapts to the context data provided in each request without additional training steps or deployments.
+- **Explainable Predictions:** Since RPT-1.5, each prediction can return the columns the model attended to most and the context rows that were most relevant to it.
+- **Uncertainty-Aware Results:** Classification returns ranked alternatives with confidence (`top_k`), and regression returns a confidence interval around each estimate.
 - **Enterprise-Grade Quality:** Table-native architecture delivers prediction quality ahead of state-of-the-art narrow AI models and LLMs for tabular tasks.
-- **Low Maintenance Cost:** No need to update, retrain and maintain several versions of the prediction models.
+- **Low Maintenance Cost:** No need to update, retrain, and maintain several versions of the prediction models.
 
 ### Key Concepts
 
-RPT-1 produces predictions through tabular in-context learning. Prompts are given in table form containing:
+RPT produces predictions through tabular in-context learning. Prompts are given in table form containing:
 
 1. **Context rows:** Example data with known target values (the model learns patterns from these)
 2. **Query rows:** Rows where the target column contains a placeholder (`[PREDICT]`)
@@ -121,9 +135,9 @@ RPT-1 produces predictions through tabular in-context learning. Prompts are give
 | Office Chair | 150,80 | 02-11-2025 | 44 | Office Furniture |
 | Server Rack | 2200,00 | 01-11-2025 | 104 | Data Infrastructure |
 
-The model analyzes context rows, learns the relationships, and predicts values for rows containing `[PREDICT]`.
+The model analyzes the context rows, learns the relationships, and predicts values for rows containing `[PREDICT]`.
 
-## <span className="step-number">2</span> <span className="step-title">Pre-requisites</span>
+## <span className="step-number">2</span> <span className="step-title">Pre-requisites</span> {#2-pre-requisites}
 
 ### Commercial
 
@@ -137,10 +151,11 @@ You can find pricing details for AI Core "Extended" in the [Discovery Center –
 - Setup SAP Business Technology Platform (SAP BTP) subaccount ([Setup Guide](/docs/technology/sap-business-technology-platform#setup-guide))
 - Create an instance of SAP AI Core ([Setup Guide](/docs/technology/sap-ai-core#setup-guide))
 - Subscribe to SAP AI Launchpad ([Setup Guide](/docs/technology/sap-ai-launchpad))
+- Create one deployment per RPT model you plan to use (for example `sap-rpt-1.6`, `sap-rpt-ts`, or `sap-rpt-decisions`). All RPT models use the `foundation-models` scenario and the `aicore-sap` executable ID.
 
 ### High-level Reference Architecture
 
-<img src={useBaseUrl("ai-services/sap-rpt/images/Access to Generative RPT-1 Model.png")} alt="High-level Reference Architecture for SAP RPT-1" />
+<img src={useBaseUrl("ai-services/sap-rpt/images/Access to Generative RPT-1 Model.png")} alt="High-level Reference Architecture for SAP RPT" />
 
 #### SAP Business Technology Platform (SAP BTP)
 
@@ -148,51 +163,136 @@ You can find pricing details for AI Core "Extended" in the [Discovery Center –
 
 #### SAP AI Core
 
-[SAP AI Core](/docs/technology/sap-ai-core) is a managed AI runtime that enables scalable execution of AI models and pipelines, integrating seamlessly with SAP applications and data on SAP BTP. RPT-1 is deployed through the `foundation-models` scenario using the `aicore-sap` executable ID.
+[SAP AI Core](/docs/technology/sap-ai-core) is a managed AI runtime that enables scalable execution of AI models and pipelines, integrating seamlessly with SAP applications and data on SAP BTP. SAP RPT models are deployed through the `foundation-models` scenario using the `aicore-sap` executable ID.
 
-## <span className="step-number">3</span> <span className="step-title">Key Choices and Guidelines</span>
+## <span className="step-number">3</span> <span className="step-title">Key Choices and Guidelines</span> {#3-key-choices-and-guidelines}
 
-### Model Version Selection
+### Model Version Selection {#model-version-selection}
 
-Two versions of SAP-RPT-1 are available, each optimized for different scenarios:
+Tabular RPT has gone through three generations. Each one is deployed under its own model names:
 
-| Specification | sap-rpt-1-small | sap-rpt-1-large |
+| Generation | Model names | Status | What it added |
+| --- | --- | --- | --- |
+| RPT-1 | `sap-rpt-1-small`, `sap-rpt-1-large` | Deprecated, retirement on 2026-12-31. Replace with `sap-rpt-1.6` / `sap-rpt-1.6-large` | Classification and regression through tabular in-context learning |
+| RPT-1.5 | `sap-rpt-1.5`, `sap-rpt-1.5-large` | Deprecated, retirement on 2026-12-31. Replace with `sap-rpt-1.6` / `sap-rpt-1.6-large` | Explainability, ranked alternatives (`top_k`), regression confidence intervals, up to 512 query rows per request |
+| RPT-1.6 | `sap-rpt-1.6`, `sap-rpt-1.6-large` | Current, generally available since September 2026 | Higher recommended target-class counts, larger recommended context for the large model, `context_mode="deep"` on the large model |
+
+The retirement dates are listed in the [SAP Cloud SDK for AI release notes](https://sap.github.io/ai-sdk/docs/js/release-notes). New implementations should start on RPT-1.6.
+
+**RPT-1.6 specifications** ([SAP Help: SAP-RPT-1.6](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-6)):
+
+| Specification | sap-rpt-1.6 | sap-rpt-1.6-large |
 | --- | --- | --- |
-| Max Context Length | 2048 rows | 65536 rows |
+| Max Context Length | 2,048 rows | 65,536 rows |
+| Max Query Rows per Request | 512 rows | 512 rows |
 | Max Columns | 100 columns | 256 columns |
-| Target Classes (Classification) | 256* | 1024* |
-| Recommended Context Length | 500-2000 rows | 4000-8000 rows |
+| Max Target Columns per Request | 10 | 10 |
+| Target Classes (Classification) | 250\* | 5,000\* |
+| Recommended Context Length | 500–2,000 rows\*\* | 4,000–36,000 rows\*\* |
+| Deep context mode | Not available | Available |
 
-*The number of target classes is a recommendation for best prediction quality, not a hard limit.
+\*The number of target classes is a recommendation for best prediction quality, not a hard limit.
 
-**Both versions share:**
+\*\*Recommended context lengths come from SAP experimentation and balance quality, runtime, and cost. Test with production data to find the right setting for your case.
 
-- Max 128 simultaneous prediction rows per request
-- Max 10 simultaneous prediction columns per request
-- Supported task types: `classification` and `regression`
+Both versions support the classification and regression task types.
 
 #### When to use which version?
 
-**sap-rpt-1-small** – Use when:
+**sap-rpt-1.6** – Use when:
 
-- The task fits within 2048 context rows and 100 columns
+- The task fits within 2,048 context rows and 100 columns
 - Prediction scenarios are of medium complexity
-- Low latency and high-prediction throughput are the primary objective
+- Low latency and high prediction throughput are the primary objective
 
-**sap-rpt-1-large** – Use when:
+**sap-rpt-1.6-large** – Use when:
 
 - The task benefits from larger context windows, for example, use cases that deal with transactional data or regression tasks that improve with thousands of context rows
+- The target has many classes (hundreds to thousands)
 - Prediction scenarios are complex
 - Best prediction quality and lowest error rates are the primary objective
 
-Benchmarks show that when both models receive the same context budget and configuration, their prediction quality is effectively identical. The large model's advantage comes from its ability to consume far more context rows. Choose the model based on the context capacity your task requires.
+When both models receive the same context budget and configuration, their prediction quality is usually very close. The large model's advantage comes from its ability to consume far more context rows. Choose the model based on the context capacity your task requires.
 
-### Context Budget: The Primary Quality Lever
+SAP recommends this order of evaluation:
 
-The number of context rows provided to RPT-1 is the single most impactful factor for prediction quality.
+1. Start with `sap-rpt-1.6`.
+2. If more accuracy is needed, move to `sap-rpt-1.6-large` with the default context mode.
+3. Enable `context_mode="deep"` only when more than 8,000 context rows are available and the extra accuracy justifies the higher latency and cost.
 
-- **Classification tasks**: For binary or low-cardinality targets, a moderate context budget often suffices to reach peak accuracy. In many cases, 256-512 well selected context rows are enough, and additional rows usually provide diminishing returns. The optimal budget depends more on class separability, data quality and representativeness than on the number of classes alone.
-- **Regression tasks**: Benefit substantially from larger context budgets. Continuous targets improve steadily as context grows from hundreds to thousands of rows, because more examples improve interpolation across complex feature interactions.
+#### Moving to the latest RPT model
+
+- Create a deployment for the new model name and change the model name in the application configuration. The request format stays compatible.
+- Re-run your holdout evaluation. Predictions, confidence values, and explanations can all change between versions.
+- Re-calibrate any business thresholds built on confidence values, and review explanation-based outputs shown to users.
+- Store the model name and version together with every prediction used for audit or reporting.
+
+### Choosing the Right RPT Model
+
+| Business question | Example | Model |
+| --- | --- | --- |
+| Fill in a missing value of a record, from similar records | Cost center of an invoice line, delivery delay of an order, expected payment amount | Tabular RPT (this page) |
+| Predict how a measured quantity will evolve over time | Monthly demand per product, weekly sales per store, daily call volume | [SAP-RPT-TS](/docs/technical-view/ai-services/sap-rpt-ts) |
+| Answer a fixed set of business questions about one case, following a policy shown through examples | Is this request urgent? Which team should handle it? How severe is it on a 1–5 scale? | [SAP-RPT-Decisions](/docs/technical-view/ai-services/sap-rpt-decisions) |
+
+Tabular RPT can also answer questions about time-based data when they are framed as rows (for example, "will this order be late?" with lag features). Use SAP-RPT-TS when the output you need is a forecast sequence over future time steps.
+
+### Capabilities Added in RPT-1.5 and RPT-1.6
+
+#### Ranked Alternatives (`top_k`)
+
+Set `top_k` on a classification target column to receive the N most likely labels for each query row, each with its own confidence. Use it to present ranked suggestions to a user, or to route low-confidence cases to manual review.
+
+```json
+"target_columns": [
+  {"name": "COSTCENTER", "prediction_placeholder": "[PREDICT]", "task_type": "classification", "top_k": 3}
+]
+```
+
+#### Explainability
+
+Explainability is requested inside `prediction_config` and returns, for each query row:
+
+- `top_column_scores`: the feature columns the model attended to most, with an importance score each.
+- `top_relevant_context_rows`: the positions of the context rows the model found most relevant.
+
+```json
+"prediction_config": {
+  "target_columns": [...],
+  "explanations": {"top_column_scores": 4, "top_relevant_context_rows": 3}
+}
+```
+
+How to use explanations correctly:
+
+- Column scores are attention-based importance. They show what the model focused on, not cause and effect. Strongly correlated columns can share importance.
+- Relevant context rows are ranked by model relevance. They are not similarity distances and do not prove that a row caused the prediction.
+- Context row values are zero-based positions in the complete submitted table, not values of the index column. Resolve them against the full input.
+- When several target columns are predicted in one request, explanations are returned per query row, not per target. Use separate requests when you need explanations for a specific target.
+- The returned scores are a truncated ranking. Do not re-normalize them or present them as percentages.
+- Each count must stay between 0 and 20 on SAP AI Core. Request explanations only when the application uses them.
+- Explanations change between model versions. Re-validate them after any model change.
+
+For full parameter and response details, see [SAP Help: SAP-RPT-1.6](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-6) and the linked "SAP RPT 1.6 Explainability" topic.
+
+#### Confidence Intervals for Regression
+
+Regression predictions include a `confidence_interval` (`[lower, upper]`) around each estimate. For regression, use this interval as the uncertainty measure rather than the `confidence` field. Wide intervals signal that the context does not cover the query well. Use them to flag cases for review, or to plan with a conservative or optimistic bound.
+
+#### Joint Multi-Target Prediction
+
+Up to 10 target columns can be predicted in one request. RPT predicts them together, so results can differ from predicting each target in a separate request. Decide which behavior you want and evaluate that exact request shape.
+
+#### Deep Context Mode (`sap-rpt-1.6-large`)
+
+`prediction_config.context_mode` accepts `default` or `deep`. `deep` uses more of the provided context to improve accuracy, at higher latency and cost. Use it only with `sap-rpt-1.6-large`, only when more than 8,000 context rows are available, and only after `default` has been measured.
+
+### Context Budget: The Primary Quality Lever {#context-budget-the-primary-quality-lever}
+
+The number of context rows provided to RPT is the single most impactful factor for prediction quality.
+
+- **Classification tasks:** For binary or low-cardinality targets, a moderate context budget often suffices to reach peak accuracy. In many cases, 256–512 well-selected context rows are enough, and additional rows usually provide diminishing returns. The optimal budget depends more on class separability, data quality, and representativeness than on the number of classes alone.
+- **Regression tasks:** Benefit substantially from larger context budgets. Continuous targets improve steadily as context grows from hundreds to thousands of rows, because more examples improve interpolation across complex feature interactions.
 
 #### Practical Guidance
 
@@ -200,9 +300,10 @@ The number of context rows provided to RPT-1 is the single most impactful factor
 | --- | --- | --- |
 | Binary / low-cardinality classification | 256–512 rows | Only if accuracy is below expectations |
 | Multi-class classification (10+ classes) | 500–1,000 rows | When balanced accuracy is insufficient |
-| Regression | 1,000–2,000 rows (small) or 4,000–8,000 rows (large) | Whenever more context rows are available and quality has not plateaued |
+| High-cardinality classification (hundreds of classes or more) | Several examples per class, using `sap-rpt-1.6-large` | When rare classes are mispredicted |
+| Regression | 1,000–2,000 rows (`sap-rpt-1.6`) or 4,000–36,000 rows (`sap-rpt-1.6-large`) | Whenever more context rows are available and quality has not plateaued |
 
-If your regression task has access to more than 2,048 good context rows, prefer `sap-rpt-1-large` to take full advantage of the extended context window.
+If your task has access to more than 2,048 good context rows, prefer `sap-rpt-1.6-large` to take full advantage of the extended context window. Above 8,000 rows, compare `default` and `deep` context modes on a holdout.
 
 ### Context Selection Strategy
 
@@ -210,24 +311,35 @@ How you select context rows matters. Not all selection strategies are equally ef
 
 | Strategy | When to Use | Notes |
 | --- | --- | --- |
-| Random | Default starting point for any task | Surprisingly effective on well-structured tabular data. Provides broad feature-space coverage. |
-| Diversity | Regression tasks with continuous features | Covers the feature distribution and avoids redundant examples. Best overall strategy for regression in benchmarks. |
-| Stratified | Classification with class imbalance | Ensures all target classes are represented proportionally. Comparable to random on balanced datasets. |
-| Minority | Classification with strong class imbalance | Oversamples underrepresented classes. Falls back to diversity for regression. |
+| **Random** | Default starting point for any task | Surprisingly effective on well-structured tabular data. Provides broad feature-space coverage. |
+| **Diversity** | Regression tasks with continuous features | Covers the feature distribution and avoids redundant examples. Best overall strategy for regression in benchmarks. |
+| **Stratified** | Classification with class imbalance | Ensures all target classes are represented proportionally. Comparable to random on balanced datasets. |
+| **Minority** | Classification with strong class imbalance | Oversamples underrepresented classes. Falls back to diversity for regression. |
 
-**Recommendation:** Start with `random` sampling as your baseline. For regression tasks, switch to `diversity` sampling. Later versions of RPT will come with context retrieval algorithms.
+**Recommendation:** Start with `random` sampling as your baseline. For regression tasks, switch to `diversity` sampling. Improve the relevance, label consistency, and class balance of the context before adding more rows.
 
 ### Query Batch Size
 
-Batch size (the number of query rows per request) has minimal impact on prediction quality but significantly affects operational throughput:
+Batch size (the number of query rows per request) has minimal impact on prediction quality but significantly affects operational throughput. RPT-1.5 and RPT-1.6 accept up to 512 query rows per request (RPT-1 accepted 128).
 
 | Batch Size | Use Case |
 | --- | --- |
 | 16 | Debugging, small datasets, per-row analysis |
 | 64 | Safe default for most production scenarios, especially with wider schemas |
-| 128 | Throughput-optimized for production sweeps when payload size allows |
+| 128–512 | Throughput-optimized for production sweeps when payload size allows |
 
-For immediate predictions, such as live user interaction or very time-critical transactions, consider using smaller batch sizes.
+For immediate predictions, such as live user interaction or very time-critical transactions, consider using smaller batch sizes. For large batches or wide tables, compress the JSON body with gzip or send the data as Parquet.
+
+### Payload Formats
+
+| Format | Endpoint | When to use |
+| --- | --- | --- |
+| JSON, row-oriented (`rows`) | `/predict` | Default. One object per row, easiest to build from records. |
+| JSON, column-oriented (`columns`) | `/predict` | Data already held as column arrays (for example a DataFrame). Smaller payload for many rows. |
+| Gzip-compressed JSON | `/predict` with `Content-Encoding: gzip` | Large payloads. Same content, less network transfer. |
+| Parquet (multipart upload) | `/predict_parquet` | Large tables already stored as Parquet. |
+
+Parquet columns have a single physical type. For a numeric regression target that also holds a text placeholder, convert the known target values to strings, keep the placeholder in query rows, set `task_type="regression"`, and keep `parse_data_types=true`.
 
 ### Data Quality Best Practices
 
@@ -238,67 +350,239 @@ To achieve the best possible prediction quality:
 - Limit descriptions in text columns to 500 characters
 - Keep data types consistent within each column
 - Remove columns that are not relevant to the prediction task (reduces noise and payload size)
-- Provide `data_schema` and `task_type` parameters for best results
+- Provide `data_schema` and `task_type` for best results, and set `parse_data_types` explicitly instead of relying on the service default
 - **Remove direct leakage columns:** any column that trivially encodes the target (e.g., a derived flag or lookup code) inflates apparent quality and does not reflect real-world inference conditions
 - Encode potential rules as features
 - Prefer meaningful date-derived features over raw date values. For example, use features such as `days_since_last_purchase`, `months_since_contract_start`, `days_until_due_date`, or `days_between_order_and_delivery`, depending on the prediction task. Ensure these features only use information that is available at prediction time to avoid target leakage.
 - **Preserve categorical semantics:** if numeric-looking values are actually categories, such as company codes, product IDs, region codes, or status codes, provide them as strings or define them explicitly as categorical fields in the schema so they are not interpreted as continuous numbers
+- Use text identifiers in the index column (for example `ord-10023` rather than `10023`), so they come back in the response exactly as sent
+- For positive, long-tailed regression targets (amounts, quantities), evaluate predicting `log(y)` (or `log1p(y)` when zeros occur) and transforming back. Keep the original scale when large absolute errors are what matters to the business. When in doubt, compare both on a holdout.
 
 :::note
 The accuracy and fairness of predictions depend on the quality and balance of the data provided. Any bias present in the input data can result in biased or skewed outputs.
 :::
 
+### Evaluation and Validation
+
+- Evaluate on a holdout that the context never sees, and compare against a simple baseline (majority class, historical average, or the current business rule). A valid API response is not evidence of accuracy.
+- Evaluate the exact production request shape: the same model, context size, selection strategy, target columns, and schema.
+- Before using confidence values to automate decisions, measure on the holdout how much is accepted at a given threshold and how accurate the accepted predictions are.
+- Store the model name, model version, and prediction configuration together with predictions and explanations used for audit.
+
 ### Comparison with Classical ML Approaches
 
-RPT-1 operates in a fundamentally different mode than traditional ML:
+RPT operates in a fundamentally different mode than traditional ML:
 
-| Aspect | Classical ML (e.g., LightGBM, Random Forest) | RPT-1 |
+| Aspect | Classical ML (e.g., LightGBM, Random Forest) | RPT |
 | --- | --- | --- |
 | Training | Requires explicit training step | No training; learns from context at inference time |
 | Data efficiency | Needs large training sets for best results | Achieves competitive quality with hundreds of context rows |
 | Deployment | Train, export, deploy model artifacts | Single API call with context + query rows |
 | Adaptation | Retrain for new data distributions | Update context rows in the request |
 | Maintenance | Model drift requires retraining cycles | Context rows are always fresh |
+| Explainability | Model-specific tooling (feature importance, SHAP) | Built-in per-prediction column scores and relevant context rows |
 
-RPT-1 is particularly well-suited when:
+RPT is particularly well-suited when:
 
 - Training infrastructure or ML pipeline maintenance is not feasible
 - Rapid adaptation to new data distributions is required
-- The use case involves moderate-sized datasets (hundreds to low-thousands of rows)
+- The use case involves moderate-sized datasets (hundreds to tens of thousands of rows)
 - Multiple prediction tasks need to be served without managing individual model artifacts
 
-## <span className="step-number">4</span> <span className="step-title">Implementation</span>
+## <span className="step-number">4</span> <span className="step-title">Implementation</span> {#4-implementation}
 
-Below you can find the necessary information to develop a project in your preferred language using the official SAP SDKs. For application code, prefer the SDKs over manually calling OAuth and `/predict` endpoints. The SDKs handle authentication, SAP AI Core integration, deployment resolution, request serialization, and response parsing.
+There are two equally valid ways to call RPT models deployed on SAP AI Core:
+
+- **SAP Cloud SDK for AI** (Python, JavaScript/TypeScript, Java): handles authentication, deployment lookup, and request serialization. The SDKs add new RPT fields some time after the service supports them, so check that your SDK version exposes the fields you need.
+- **Direct REST calls** to the AI Core deployment: a plain HTTPS request with an OAuth token. This works from any language, always exposes the full current request and response, and is the only option for SAP-RPT-TS and SAP-RPT-Decisions.
+
+The SDKs also offer a combined approach: use the SDK only for authentication and deployment lookup, and send the request body yourself. The Python auth-plus-REST example is shown in the **Direct REST API** tab below.
+
+When the data is stored in SAP HANA Cloud, tabular RPT can also be called from SQL with the built-in procedure `AI_TABULAR_PREDICTION`, which uses the same SAP AI Core deployment through a remote source. Select the **SAP HANA Cloud SQL** tab in [Implementation](#4-implementation) below for full setup and usage instructions.
 
 ### Programming Model Selection Guidelines
 
-- **Python data science and AI prototypes:** Use the SAP Cloud SDK for AI Python package when you need notebooks, Pandas workflows, rapid experimentation, or backend services in Python.
-- **JavaScript/TypeScript services:** Use the SAP AI SDK for JavaScript/TypeScript when building Node.js services, full-stack applications, or CAP-adjacent services that already use the JavaScript ecosystem.
-- **Java enterprise applications:** Use the SAP AI SDK for Java when building Spring Boot services or Java enterprise applications that need typed SAP AI SDK integration.
+When developing RPT applications within the SAP ecosystem, consider the following recommendations:
+
+- **Python data science and AI prototypes:** Use the SAP Cloud SDK for AI Python package for notebooks, pandas workflows, rapid experimentation, or backend services. Use the REST approach for fields your installed version does not declare.
+- **JavaScript/TypeScript services:** Use the SAP Cloud SDK for AI JavaScript/TypeScript package `@sap-ai-sdk/rpt` when building Node.js services, full-stack applications, or CAP-adjacent services.
+- **Java enterprise applications:** Use the SAP Cloud SDK for AI Java module `sap-rpt` when building Spring Boot services or Java enterprise applications that need typed integration.
+- **Data in SAP HANA Cloud, predictions needed in SQL:** Use the built-in procedure `AI_TABULAR_PREDICTION` from SQLScript, CAP, or any SQL client, as long as classification or regression with one confidence value is enough.
+- **Any other runtime, or full control over the payload:** Call the deployment over REST.
 
 Regardless of the language, the implementation pattern is the same:
 
 1. Configure SAP AI Core credentials using the SDK-supported environment or destination mechanism.
-2. Ensure that an RPT-1 deployment exists for `sap-rpt-1-small` or `sap-rpt-1-large`.
+2. Ensure that a running deployment exists for the model you need, for example `sap-rpt-1.6` or `sap-rpt-1.6-large`.
 3. Build one prediction request containing context rows with known target values and query rows where the target value is marked with a prediction placeholder.
 4. Declare target columns with the correct task type: `classification` or `regression`.
 5. Provide an `index_column` so predictions can be mapped back to source records.
 6. Provide an explicit schema for numeric or date-heavy tables, or when automatic type inference could be ambiguous.
+7. Add the optional capabilities your use case needs: `top_k`, `explanations`, `context_mode`.
 
 ### Common RPT-1 Request Concepts
 
-| Concept | Description |
+| Concept | Where | Description |
+| --- | --- | --- |
+| Context rows | `rows` / `columns` | Example rows with known target values. RPT learns from these rows during inference. |
+| Query rows | `rows` / `columns` | Rows to score. Their target cells contain the prediction placeholder. |
+| Prediction placeholder | `target_columns[].prediction_placeholder` | Sentinel value marking cells to predict, for example `[PREDICT]`. It may only appear in declared target columns. |
+| Target column | `prediction_config.target_columns[]` | Column to predict, with task type `classification` or `regression`. Up to 10 per request. |
+| Ranked alternatives | `target_columns[].top_k` | Number of candidate labels returned for a classification target (RPT-1.5+). |
+| Explanations | `prediction_config.explanations` | `top_column_scores` and `top_relevant_context_rows`, each 0–20 (RPT-1.5+). |
+| Context mode | `prediction_config.context_mode` | `default` or `deep` (`deep` only on `sap-rpt-1.6-large`). |
+| Index column | `index_column` | Stable row identifier returned with predictions so application code can map results back to source data. |
+| Data schema | `data_schema` | Recommended column type declaration (`string`, `numeric`, `date`, and further types). |
+| Type parsing | `parse_data_types` | Whether the service parses numeric and date values from the input. Set it explicitly. |
+
+**Response fields**
+
+| Field | Description |
 | --- | --- |
-| Context rows | Example rows with known target values. RPT-1 learns from these rows during inference. |
-| Query rows | Rows to score. Their target cells contain the prediction placeholder. |
-| Prediction placeholder | Value used to mark cells that should be predicted, for example `[PREDICT]` or a configured numeric placeholder. |
-| Target column | Column to predict, configured with task type classification or regression. |
-| Index column | Stable row identifier returned with predictions so application code can map results back to source data. |
-| Data schema | Optional but recommended column type declaration using string, numeric, or date. |
+| `status.code` | `0` success, `1` warning, `2` invalid request, `3` server error. |
+| `predictions` | One record per query row. Each target column holds a list of candidates with `prediction`, `confidence`, and, for regression, `confidence_interval`. |
+| `explanations` | Present only when requested. Arrays ordered by query row. |
+
+Use the tabs below to explore **Direct REST API**, **Python**, **JavaScript/TypeScript**, **Java**, and **SAP HANA Cloud SQL** implementations.
 
 <div className="tabs-with-background">
 <Tabs groupId="language">
+<TabItem value="direct-rest-api" label="Direct REST API">
+
+<TrackableLink
+  href="https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/rest"
+  className="button button--primary button--lg download-source-btn--tab"
+  target="_blank"
+  trackingFeature="DOWNLOAD_RPT1_REST"
+>
+  <span>Download Source Code</span>
+</TrackableLink>
+
+#### Recommendation
+
+Call the deployment directly when you need every field of the current API, when your SDK version does not yet expose a field, or when you work in a runtime without an SAP AI SDK.
+
+#### Steps
+
+1. Get an OAuth token with the client credentials of the SAP AI Core service key (`POST {url}/oauth/token`, `grant_type=client_credentials`).
+2. Find the deployment URL of the model, either in SAP AI Launchpad or with `GET {AI_API_URL}/v2/lm/deployments?scenarioId=foundation-models&status=RUNNING`. The inference URL has the form `{AI_API_URL}/v2/inference/deployments/{deploymentId}`.
+3. Send the request to `{DEPLOYMENT_URL}/predict` with the headers `Authorization: Bearer <token>` and `AI-Resource-Group: <resource group>`.
+4. Check `status.code`, then read `predictions` and, if requested, `explanations`.
+
+```bash
+curl --request POST \
+  --url "$DEPLOYMENT_URL/predict" \
+  --header "Authorization: Bearer $AUTH_TOKEN" \
+  --header "AI-Resource-Group: default" \
+  --header "Content-Type: application/json" \
+  --data '{
+    "index_column": "ID",
+    "parse_data_types": true,
+    "prediction_config": {
+      "target_columns": [
+        {"name": "COSTCENTER", "prediction_placeholder": "[PREDICT]", "task_type": "classification", "top_k": 2}
+      ],
+      "explanations": {"top_column_scores": 3, "top_relevant_context_rows": 2}
+    },
+    "rows": [
+      {"ID": "ord-35",  "PRODUCT": "Couch",        "PRICE": 999.99,  "COSTCENTER": "[PREDICT]"},
+      {"ID": "ord-44",  "PRODUCT": "Office Chair", "PRICE": 150.80,  "COSTCENTER": "Office Furniture"},
+      {"ID": "ord-104", "PRODUCT": "Server Rack",  "PRICE": 2200.00, "COSTCENTER": "Data Infrastructure"}
+    ]
+  }'
+```
+
+**Response Structure**
+
+```json
+{
+  "status": {"code": 0, "message": "ok"},
+  "predictions": [
+    {
+      "ID": "ord-35",
+      "COSTCENTER": [
+        {"prediction": "Office Furniture", "confidence": 0.71},
+        {"prediction": "Data Infrastructure", "confidence": 0.29}
+      ]
+    }
+  ],
+  "explanations": {
+    "top_column_scores": [{"PRODUCT": 0.52, "PRICE": 0.31}],
+    "top_relevant_context_rows": [[1, 2]]
+  }
+}
+```
+
+#### Python (SAP AI SDK for authentication, REST for the request)
+
+This pattern uses the Python SDK proxy to obtain the authentication headers and the deployment URL, and sends the request body unchanged, so every current field reaches the service.
+
+```python
+import requests
+from gen_ai_hub.proxy.core.proxy_clients import get_proxy_client
+
+# The proxy reads the AICORE_* environment variables, fetches the OAuth token
+# and resolves the running deployment for the requested model.
+proxy = get_proxy_client("gen-ai-hub")
+deployment = proxy.select_deployment(model_name="sap-rpt-1.6")
+
+payload = {
+    "index_column": "ID",
+    "parse_data_types": True,
+    "prediction_config": {
+        "target_columns": [
+            {"name": "COSTCENTER", "prediction_placeholder": "[PREDICT]",
+             "task_type": "classification", "top_k": 2}
+        ],
+        "explanations": {"top_column_scores": 3, "top_relevant_context_rows": 2},
+    },
+    "rows": [
+        {"ID": "ord-35", "PRODUCT": "Couch", "PRICE": 999.99, "COSTCENTER": "[PREDICT]"},
+        {"ID": "ord-44", "PRODUCT": "Office Chair", "PRICE": 150.80, "COSTCENTER": "Office Furniture"},
+        {"ID": "ord-104", "PRODUCT": "Server Rack", "PRICE": 2200.00, "COSTCENTER": "Data Infrastructure"},
+    ],
+}
+
+response = requests.post(f"{deployment.url}/predict", headers=proxy.request_header, json=payload, timeout=120)
+response.raise_for_status()
+result = response.json()
+if result["status"]["code"] >= 2:
+    raise RuntimeError(result["status"])
+
+for record in result["predictions"]:
+    for candidate in record["COSTCENTER"]:
+        print(record["ID"], candidate["prediction"], candidate["confidence"])
+```
+
+#### Error Handling
+
+| Signal | Meaning | Action |
+| --- | --- | --- |
+| HTTP 401 / 403 | Invalid credentials, missing scope, or wrong resource group | Check the service key and the `AI-Resource-Group` header |
+| HTTP 422, or `status.code` 2 | Invalid request (unknown field, value out of range, placeholder in a non-target column) | Read the returned message and correct the payload. Do not retry unchanged. |
+| HTTP 429 | Rate limit reached | Retry with backoff, respecting `Retry-After` when present |
+| HTTP 5xx, or `status.code` 3 | Server-side error | Retry a limited number of times, then surface the error |
+| `status.code` 1 | Warning | Predictions are returned. Log the message. |
+
+#### Tutorials and Learning Journeys
+
+- [SAP Help: SAP-RPT-1.6](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-6)
+- [SAP Help: SAP-RPT-1.5](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-5)
+- [SAP Help: SAP-RPT-1 (family overview, deployment, and API usage)](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1?locale=en-US)
+- [Example Payloads for Inferencing: sap-rpt-1](https://help.sap.com/docs/sap-ai-core/generative-ai/example-payloads-for-inferencing-sap-rpt-1)
+
+#### Reference Code
+
+**Recommended:**
+
+- [SAP Business AI Platform Best Practices - RPT REST](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/rest)
+
+**Other Sources:**
+
+- [SAP-samples RPT examples](https://github.com/SAP-samples/sap-rpt-samples/tree/main/sap-rpt-1/code_samples/python): `predict.py` and `predict_parquet.py` show OAuth token retrieval, the SAP AI Core endpoint, `AI-Resource-Group` header usage, request payload construction, and optional GZIP compression.
+
+</TabItem>
+
 <TabItem value="python" label="Python" default>
 
 <TrackableLink
@@ -312,7 +596,9 @@ Regardless of the language, the implementation pattern is the same:
 
 #### Recommendation
 
-Starting on version 6.5.0, [SAP Cloud SDK for AI Python](https://help.sap.com/doc/generative-ai-hub-sdk/CLOUD/en-US/_reference/gen_ai_hub.html#sap-rpt-1-models) package (`sap-ai-sdk-gen`) has native compatibility with the SAP RPT-1 model. The client exposes it through `gen_ai_hub.proxy.native.sap`. This is the recommended path for Python applications because `RPTClient` handles authentication, deployment lookup, prediction calls, and response parsing.
+Starting with version 6.5.0, the [SAP Cloud SDK for AI Python](https://help.sap.com/doc/generative-ai-hub-sdk/CLOUD/en-US/_reference/gen_ai_hub.html#sap-rpt-1-models) package (`sap-ai-sdk-gen`) supports SAP RPT through `gen_ai_hub.proxy.native.sap`. `RPTClient` handles authentication, deployment lookup, prediction calls, and response parsing for classification and regression.
+
+The SDK's typed request and response models can lag behind the service. In versions tested up to 7.2.0, `top_k`, `explanations`, and `confidence_interval` were silently dropped by the typed models, with no error. Before relying on an RPT-1.5 or RPT-1.6 field, check that your installed version keeps it in the request and response. If it does not, use the authentication-plus-REST pattern shown in the **Direct REST API** tab ([Implementation](#4-implementation)).
 
 #### SDKs
 
@@ -323,7 +609,7 @@ The Python SDK exposes the main RPT-1 request and response models:
 - `PredictionConfig`
 - `TargetColumn`
 
-Use `client.predict(...)` for synchronous workflows and `await client.apredict(...)` for asynchronous workflows. Prefer model-based resolution with `model_name="sap-rpt-1-small"` or `model_name="sap-rpt-1-large"` and, when needed, `model_version="1"` or `model_version="latest"`.
+Use `client.predict(...)` for synchronous workflows and `await client.apredict(...)` for asynchronous workflows. Resolve the deployment by model name, for example `model_name="sap-rpt-1.6"` or `model_name="sap-rpt-1.6-large"`.
 
 ```python
 from gen_ai_hub.proxy.native.sap import (
@@ -342,14 +628,14 @@ body = RPTRequest(
         ]
     ),
     rows=[
-        {"PRODUCT": "Couch", "PRICE": 999.99, "ID": "35", "COSTCENTER": "[PREDICT]"},
-        {"PRODUCT": "Office Chair", "PRICE": 150.80, "ID": "44", "COSTCENTER": "Office Furniture"},
-        {"PRODUCT": "Server Rack", "PRICE": 2200.00, "ID": "104", "COSTCENTER": "Data Infrastructure"},
+        {"PRODUCT": "Couch", "PRICE": 999.99, "ID": "ord-35", "COSTCENTER": "[PREDICT]"},
+        {"PRODUCT": "Office Chair", "PRICE": 150.80, "ID": "ord-44", "COSTCENTER": "Office Furniture"},
+        {"PRODUCT": "Server Rack", "PRICE": 2200.00, "ID": "ord-104", "COSTCENTER": "Data Infrastructure"},
     ],
     index_column="ID",
 )
 
-response = client.predict(body=body, model_name="sap-rpt-1-small", model_version="latest")
+response = client.predict(body=body, model_name="sap-rpt-1.6")
 print(response.predictions)
 ```
 
@@ -367,8 +653,8 @@ Use the standard SAP AI SDK / Generative AI Hub environment configuration:
 
 #### Tutorials and Learning Journeys
 
-- [SAP Cloud SDK for AI - SAP RPT-1 Models](https://help.sap.com/doc/generative-ai-hub-sdk/CLOUD/en-US/_reference/gen_ai_hub.html#sap-rpt-1-models)
-- [SAP Help: SAP-RPT-1](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1?locale=en-US)
+- [SAP Cloud SDK for AI - SAP RPT Models](https://help.sap.com/doc/generative-ai-hub-sdk/CLOUD/en-US/_reference/gen_ai_hub.html#sap-rpt-1-models)
+- [SAP Help: SAP-RPT-1.6](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-6)
 - [Example Payloads for Inferencing: sap-rpt-1](https://help.sap.com/docs/sap-ai-core/generative-ai/example-payloads-for-inferencing-sap-rpt-1)
 - [SAP Learning: Introduction to SAP-RPT-1](https://learning.sap.com/courses/genai-lpad-gnd/bt-sap-rpt-1)
 - [SAP's AI Golden Path: Predictive & Tabular AI](https://architecture.learning.sap.com/docs/golden-path/ai-golden-path/build-and-deliver/predictive-tabular-ai)
@@ -377,7 +663,7 @@ Use the standard SAP AI SDK / Generative AI Hub environment configuration:
 
 **Recommended:**
 
-- [SAP Business AI Platform Best Practices - RPT-1 Python](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python)
+- [SAP Business AI Platform Best Practices - RPT Python](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python)
 
 **Other Sources:**
 
@@ -398,7 +684,7 @@ Use the standard SAP AI SDK / Generative AI Hub environment configuration:
 
 #### Recommendation
 
-Starting on version 2.6.0, the [SAP AI SDK for JavaScript/TypeScript](https://sap.github.io/ai-sdk/docs/js/rpt) package `@sap-ai-sdk/rpt` for Node.js and TypeScript applications is compatible with RPT-1 model. This is the recommended path for TypeScript services that need a typed SDK client for RPT-1 inference.
+The [SAP Cloud SDK for AI JavaScript/TypeScript](https://sap.github.io/ai-sdk/docs/js/rpt) package `@sap-ai-sdk/rpt` supports SAP RPT since version 2.6.0. Version 2.16.0 added the RPT-1.5 and RPT-1.6 model names, `explanations`, `context_mode`, and regression `confidence_interval`. From 2.16.0, the `RptClient` constructor has no default model name, so pass the model name explicitly. In version 2.18.0, the model name type suggests `sap-rpt-1.6` and `sap-rpt-1.6-large` but still accepts any string. Large requests are gzip-compressed by default.
 
 #### SDKs
 
@@ -408,10 +694,10 @@ The TypeScript SDK exposes `RptClient` and prediction methods for schema-free an
 - `predictWithSchema(...)` for requests where the application provides an explicit schema.
 - `predictParquet(...)` for Parquet-based tabular prediction workflows.
 
-```ts
+```typescript
 import { RptClient } from "@sap-ai-sdk/rpt";
 
-const client = new RptClient({ deploymentId: process.env.RPT1_DEPLOYMENT_ID });
+const client = new RptClient("sap-rpt-1.6");
 
 const prediction = await client.predictWithoutSchema({
   prediction_config: {
@@ -422,17 +708,33 @@ const prediction = await client.predictWithoutSchema({
         task_type: "classification",
       },
     ],
+    explanations: { top_column_scores: 3, top_relevant_context_rows: 2 },
   },
   index_column: "ID",
   rows: [
-    { PRODUCT: "Couch", PRICE: 999.99, ID: "35", COSTCENTER: "[PREDICT]" },
-    { PRODUCT: "Office Chair", PRICE: 150.8, ID: "44", COSTCENTER: "Office Furniture" },
-    { PRODUCT: "Server Rack", PRICE: 2200.0, ID: "104", COSTCENTER: "Data Infrastructure" },
+    { PRODUCT: "Couch", PRICE: 999.99, ID: "ord-35", COSTCENTER: "[PREDICT]" },
+    { PRODUCT: "Office Chair", PRICE: 150.8, ID: "ord-44", COSTCENTER: "Office Furniture" },
+    { PRODUCT: "Server Rack", PRICE: 2200.0, ID: "ord-104", COSTCENTER: "Data Infrastructure" },
   ],
 });
 
 console.log(prediction);
 ```
+
+The first constructor argument selects the deployment. Pass the model name as a string, as above, or pass a configuration object when you need to pin a resource group or a specific deployment. A second optional argument takes a destination or fetch options.
+
+```typescript
+// Model name with an explicit resource group
+const largeClient = new RptClient({
+  modelName: "sap-rpt-1.6-large",
+  resourceGroup: "default",
+});
+
+// A specific deployment ID instead of model-based lookup
+const pinnedClient = new RptClient({ deploymentId: "<deployment-id>", resourceGroup: "default" });
+```
+
+When you pass both a model name and a deployment, the SDK checks that the deployment serves that model.
 
 #### Configuration
 
@@ -441,13 +743,12 @@ For local development, the sample code uses:
 | Variable | Description |
 | --- | --- |
 | `AICORE_SERVICE_KEY` | JSON service key for the SAP AI Core instance. |
-| `RPT1_DEPLOYMENT_ID` | Deployment ID of the RPT-1 model on SAP AI Core. |
 
 #### Tutorials and Learning Journeys
 
-- [SAP Cloud SDK for AI JavaScript](https://sap.github.io/ai-sdk/docs/js/rpt)
-- [SAP Help: SAP-RPT-1](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1?locale=en-US)
-- [Example Payloads for Inferencing: sap-rpt-1](https://help.sap.com/docs/sap-ai-core/generative-ai/example-payloads-for-inferencing-sap-rpt-1)
+- [SAP Cloud SDK for AI JavaScript: SAP RPT](https://sap.github.io/ai-sdk/docs/js/rpt)
+- [SAP Cloud SDK for AI JavaScript: Release Notes](https://sap.github.io/ai-sdk/docs/js/release-notes)
+- [SAP Help: SAP-RPT-1.6](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-6)
 - [SAP Learning: Introduction to SAP-RPT-1](https://learning.sap.com/courses/genai-lpad-gnd/bt-sap-rpt-1)
 - [SAP's AI Golden Path: Predictive & Tabular AI](https://architecture.learning.sap.com/docs/golden-path/ai-golden-path/build-and-deliver/predictive-tabular-ai)
 
@@ -455,9 +756,9 @@ For local development, the sample code uses:
 
 **Recommended:**
 
-- [SAP Business AI Platform Best Practices - RPT-1 TypeScript](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/typescript)
+- [SAP Business AI Platform Best Practices - RPT TypeScript](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/typescript)
 
-**Other Sources:**
+**SAP Samples:**
 
 - [SAP CodeJam Sample: Code-based Agents with Generative AI Hub](https://github.com/SAP-samples/codejam-code-based-agents): This official SAP-samples repo includes Python and JavaScript exercises and explicitly includes SAP-RPT-1 as part of the training material.
 - [SAP CodeJam JS exercise: Add your first tool to the agent](https://github.com/SAP-samples/codejam-code-based-agents/blob/main/exercises/JavaScript/03-add-your-first-tool.md): Shows an agent calling SAP-RPT-1 directly, using `@sap-ai-sdk/rpt`, and returning predictions plus confidence scores.
@@ -478,7 +779,7 @@ For local development, the sample code uses:
 
 #### Recommendation
 
-Starting on version 1.16.0, the [SAP AI SDK for Java](https://sap.github.io/ai-sdk/docs/java/foundation-models/sap-rpt/table-completion) is compatible with SAP RPT-1 models. The Java SDK provides an RPT client for table completion against deployed SAP RPT models in SAP AI Core.
+The [SAP Cloud SDK for AI Java](https://sap.github.io/ai-sdk/docs/java/foundation-models/sap-rpt/table-completion) supports SAP RPT models since version 1.16.0. The Java SDK provides an RPT client for table completion against deployed SAP RPT models in SAP AI Core, including explanations through `ExplanationConfig`. Check the SDK release notes for `top_k` and `context_mode` support; use the REST approach if your version does not expose them.
 
 #### SDKs
 
@@ -492,17 +793,20 @@ You will need to first add the SAP RPT module to your Java project:
 </dependency>
 ```
 
-The Java SDK uses `RptClient` with generated request and response model classes. Use `RptClient.forModel(...)` to resolve the model from SAP AI Core configuration and call `tableCompletion(...)` for RPT-1 prediction.
+The Java SDK uses `RptClient` with generated request and response model classes. Use `RptClient.forModel(...)` to resolve the model from SAP AI Core configuration and call `tableCompletion(...)` for prediction.
 
 ```java
-var client = RptClient.forModel(config.model());
-var input = PredictRequestPayload.create()
-    .predictionConfig(PredictionConfig.create().targetColumns(targetColumns))
-    .indexColumn("ID")
+var config = PredictionConfig.create()
+    .targetColumns(targetColumns)
+    .explanations(ExplanationConfig.create().topColumnScores(3).topRelevantContextRows(2));
+
+var input = PredictRequestPayloadOneOf.create()
+    .predictionConfig(config)
     .rows(rows);
 
-var response = client.tableCompletion(input);
+var response = RptClient.forModel(rptModel).tableCompletion(input);
 System.out.println(response.getPredictions());
+System.out.println(response.getExplanations());
 ```
 
 #### Configuration
@@ -512,13 +816,13 @@ For local development, the sample code uses:
 | Variable | Description |
 | --- | --- |
 | `AICORE_SERVICE_KEY` | JSON service key for the SAP AI Core instance. |
-| `RPT1_MODEL_NAME` | RPT-1 model name, for example `sap-rpt-1-small`. |
-| `RPT1_MODEL_VERSION` | Optional RPT-1 model version. |
+| `RPT1_MODEL_NAME` | RPT-1 model name, for example `sap-rpt-1.6`. |
+| `RPT1_MODEL_VERSION` | Optional RPT model version. |
 
 #### Tutorials and Learning Journeys
 
 - [SAP Cloud SDK for AI Java: SAP RPT table completion](https://sap.github.io/ai-sdk/docs/java/foundation-models/sap-rpt/table-completion)
-- [SAP Help: SAP-RPT-1](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1?locale=en-US)
+- [SAP Help: SAP-RPT-1.6](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-1-6)
 - [Example Payloads for Inferencing: sap-rpt-1](https://help.sap.com/docs/sap-ai-core/generative-ai/example-payloads-for-inferencing-sap-rpt-1)
 - [SAP Learning: Introduction to SAP-RPT-1](https://learning.sap.com/courses/genai-lpad-gnd/bt-sap-rpt-1)
 - [SAP's AI Golden Path: Predictive & Tabular AI](https://architecture.learning.sap.com/docs/golden-path/ai-golden-path/build-and-deliver/predictive-tabular-ai)
@@ -527,11 +831,224 @@ For local development, the sample code uses:
 
 **Recommended:**
 
-- [SAP Business AI Platform Best Practices - RPT-1 Java](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/Java)
+- [SAP Business AI Platform Best Practices - RPT Java](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/Java)
 
 **Other Sources:**
 
 - [SAP-samples Java examples](https://github.com/SAP-samples/sap-rpt-samples/tree/main/sap-rpt-1/code_samples/java): The official sample repo includes `Predict.java` and `PredictParquet.java`.
+
+</TabItem>
+
+<TabItem value="hana-sql" label="SAP HANA Cloud SQL">
+
+<TrackableLink
+  href="https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/hana"
+  className="button button--primary button--lg download-source-btn--tab"
+  target="_blank"
+  trackingFeature="DOWNLOAD_RPT1_HANA"
+>
+  <span>Download Source Code</span>
+</TrackableLink>
+
+#### Recommendation
+
+When the context data and the cases to predict are already stored in SAP HANA Cloud, tabular RPT can be called directly from SQL with the built-in procedure [`AI_TABULAR_PREDICTION`](https://help.sap.com/docs/HANA_CLOUD_DATABASE/hana-multi-model_hana-ai-guide_sap_hana_cloud_ai_development_guide/ai-reference---procedures---ai_tabular_prediction.html). The procedure reads the context rows and the rows to predict, sends them to your RPT deployment on SAP AI Core through a remote source, and returns the predictions as a table. No application code, SDK, or data export is needed, and the procedure can be used from SQLScript procedures, CAP applications, or any SQL client.
+
+The procedure covers classification and regression for one or more target columns, with one confidence value per prediction. It does not expose `top_k`, `explanations`, regression `confidence_interval`, or `context_mode`. Use the REST API or an SDK for those.
+
+#### Set Up the SAP HANA Cloud Environment
+
+The one-time setup connects SAP HANA Cloud to one RPT deployment on SAP AI Core through a remote source with the `sapgenaihub` adapter. This adapter accepts only X.509 certificate credentials, which SAP HANA Cloud keeps in a PSE (Personal Security Environment, a certificate store in the database).
+
+| Prerequisite | Details |
+| --- | --- |
+| RPT deployment on SAP AI Core | Scenario `foundation-models`, executable `aicore-sap`, model name, for example `sap-rpt-1.6` (see [Pre-requisites](#2-pre-requisites)). Note its deployment ID: SAP AI Launchpad → ML Operations → Deployments, or `GET {AI_API_URL}/v2/lm/deployments` with the `AI-Resource-Group` header. It must be a foundation model deployment, not an orchestration deployment. |
+| SAP AI Core service key with an X.509 certificate | The usual service key uses a client secret, which the remote source does not accept. Create an additional key on the same SAP AI Core instance with the parameters below. It contains `serviceurls.AI_API_URL`, `certurl`, `clientid`, `certificate`, and `key`. |
+| SAP HANA Cloud database user | Needs the `CREATE REMOTE SOURCE` system privilege and must be allowed to create PSEs. The setup was tested with the instance administrator user. |
+| Network | SAP HANA Cloud must reach the SAP AI Core API URL. |
+
+Service key parameters (SAP BTP cockpit → Instances and Subscriptions → SAP AI Core instance → Create Service Key):
+
+```json
+{
+  "xsuaa": {
+    "credential-type": "x509",
+    "x509": {
+      "key-length": 2048,
+      "validity": 1,
+      "validity-type": "MONTHS"
+    }
+  }
+}
+```
+
+Without the `x509` block the certificate is valid for 7 days. Plan the rotation: when the certificate expires, the remote source stops working until the PSE receives a new certificate.
+
+**Option 1: setup script.** The reference code of this section (see Reference Code below) contains `setup_rpt_remote_source.py`, which reads the X.509 service key file and the SAP HANA connection (`HANA_ADDRESS`, `HANA_PORT`, `HANA_USER`, `HANA_PASSWORD` in a `.env` file) and runs the statements of option 2 with a progress bar:
+
+```bash
+# Print the statements with your values, private key redacted, without connecting
+python setup_rpt_remote_source.py --service-key aicore_x509_key.json --deployment-id <deployment ID> --dry-run
+
+# Run the setup and grant access to a role
+python setup_rpt_remote_source.py --service-key aicore_x509_key.json --deployment-id <deployment ID> --grant-to <role>
+```
+
+The script can run again safely: it creates the PSE only when it is missing, always stores the current certificate (which also applies a rotated certificate), and keeps an existing remote source unless `--replace` is given.
+
+**Option 2: SQL statements.** The same setup by hand, in the SAP HANA Database Explorer SQL console:
+
+1. Create the PSE and store the private key followed by the certificate of the service key. In the JSON key they contain escaped line breaks (`\n`), which must become real line breaks; the form view of the key in the SAP BTP cockpit already shows them unescaped.
+
+   ```sql
+   CREATE PSE RPT_PSE;
+
+   ALTER PSE RPT_PSE SET OWN CERTIFICATE '
+   -----BEGIN RSA PRIVATE KEY-----
+   <key from the service key>
+   -----END RSA PRIVATE KEY-----
+   -----BEGIN CERTIFICATE-----
+   <certificate from the service key>
+   -----END CERTIFICATE-----
+   ';
+   ```
+
+2. Create the remote source. Use `certurl` from the service key as `authUrl`, not `url`. The remote source holds no secret; authentication uses the certificate in the PSE.
+
+   ```sql
+   CREATE REMOTE SOURCE RPT_REMOTE_SOURCE ADAPTER "sapgenaihub" CONFIGURATION
+       'aiApiUrl=<serviceurls.AI_API_URL>;
+        authUrl=<certurl>;
+        resourceGroup=<resource group of the deployment>;
+        deploymentId=<RPT deployment ID>;
+        clientId=<clientid>'
+   WITH CREDENTIAL TYPE 'X509' PSE RPT_PSE;
+   ```
+
+3. Check the connection and grant access. `CREATE REMOTE SOURCE` does not validate the configuration; `CHECK_REMOTE_SOURCE` connects to SAP AI Core.
+
+   ```sql
+   CALL CHECK_REMOTE_SOURCE('RPT_REMOTE_SOURCE');
+
+   GRANT EXECUTE ON REMOTE SOURCE RPT_REMOTE_SOURCE TO <user_or_role>;
+   ```
+
+If the check fails with a TLS or certificate error, add the public root certificates *DigiCert TLS RSA4096 Root G5* and *ISRG Root X1* to the PSE (`CREATE CERTIFICATE <name> FROM '<PEM>'`, then `ALTER PSE RPT_PSE ADD CERTIFICATE <name>`). The `hana-ml` helper for SAP AI Core remote sources adds them; in the tested landscape they were not needed.
+
+#### Run Tabular RPT from SQL
+
+The procedure takes two inputs: the context (rows with known target values) and the rows to predict. The rows to predict have the same columns as the context except the target columns; every column that is in the context but missing from the rows to predict is predicted. The ID column must exist in both.
+
+**Recommended: one table, inputs selected at call time.** Keep context rows and rows to predict in one table with a column that marks them, and pass the two selections as table variables in a SQLScript block. No extra tables are created, and the targets of the rows to predict are never sent, even when their real values are stored for evaluation:
+
+```sql
+-- One table: historical leads (SPLIT = 'CONTEXT') and new leads to predict (SPLIT = 'QUERY')
+CREATE COLUMN TABLE LEADS (
+  LEAD_ID        NVARCHAR(16),
+  INDUSTRY       NVARCHAR(32),
+  COMPANY_SIZE   NVARCHAR(16),
+  WEBSITE_VISITS INTEGER,
+  CONVERTED      NVARCHAR(8),     -- target 1 (classification)
+  DEAL_AMOUNT    DECIMAL(10,2),   -- target 2 (regression)
+  SPLIT          NVARCHAR(8)
+);
+
+DO BEGIN
+  lt_context = SELECT LEAD_ID, INDUSTRY, COMPANY_SIZE, WEBSITE_VISITS, CONVERTED, DEAL_AMOUNT
+               FROM LEADS WHERE SPLIT = 'CONTEXT';
+  lt_predict = SELECT LEAD_ID, INDUSTRY, COMPANY_SIZE, WEBSITE_VISITS
+               FROM LEADS WHERE SPLIT = 'QUERY';
+
+  CALL AI_TABULAR_PREDICTION(
+    REMOTE_SOURCE_SCHEMA_NAME => NULL,
+    REMOTE_SOURCE_NAME        => 'RPT_REMOTE_SOURCE',
+    CONTEXT_TABLE             => :lt_context,
+    PREDICT_TABLE             => :lt_predict,
+    ID_COLUMN_NAME            => 'LEAD_ID',
+    CONFIGURATION             => '{"target_columns": [
+                                    {"name": "CONVERTED",   "task_type": "classification"},
+                                    {"name": "DEAL_AMOUNT", "task_type": "regression"}]}',
+    PREDICT_RESULTS           => lt_results
+  );
+
+  -- One row per lead, typed values
+  SELECT ID AS LEAD_ID,
+         MAX(CASE WHEN COLUMN_NAME = 'CONVERTED'   THEN PREDICTED_VALUE END)                     AS CONVERTED,
+         MAX(CASE WHEN COLUMN_NAME = 'CONVERTED'   THEN CONFIDENCE END)                          AS CONVERTED_CONFIDENCE,
+         MAX(CASE WHEN COLUMN_NAME = 'DEAL_AMOUNT' THEN TO_DECIMAL(PREDICTED_VALUE, 10, 2) END) AS DEAL_AMOUNT
+  FROM :lt_results
+  GROUP BY ID;
+END;
+```
+
+The procedure also accepts table names directly (`CONTEXT_TABLE => LEADS_HISTORY, PREDICT_TABLE => LEADS_NEW`), which is the form shown in SAP Help. Where table variables are not accepted, copy the two selections into local temporary tables first (`CREATE LOCAL TEMPORARY COLUMN TABLE #LEADS_CONTEXT AS (SELECT ...) WITH DATA`); they exist only in the current connection.
+
+| Parameter | Description |
+| --- | --- |
+| `REMOTE_SOURCE_SCHEMA_NAME` | Schema of the remote source. Remote sources are currently created without a schema, so pass `NULL` or an empty string. |
+| `REMOTE_SOURCE_NAME` | Name of the remote source. It decides which deployment, and so which model, answers. |
+| `CONTEXT_TABLE` | Rows with known target values: a table name or a table variable. Corresponds to the context rows of a REST request. |
+| `PREDICT_TABLE` | Rows to predict: a table name or a table variable. Its columns must be a strict subset of the context columns. |
+| `ID_COLUMN_NAME` | Column that identifies each row in both inputs. Corresponds to `index_column`. |
+| `CONFIGURATION` | JSON with `target_columns`, each with `name` and `task_type`. If omitted, the model infers the task type. If one target column is configured, all target columns must be configured. |
+| `PREDICT_RESULTS` | Output table of type `AI_TABULAR_PREDICTION_RESULT_TYPE`. |
+
+The result has one row per predicted value:
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `ID` | `NVARCHAR(256)` | Value of the ID column of the predicted row. |
+| `COLUMN_NAME` | `NVARCHAR(256)` | Name of the predicted target column. |
+| `PREDICTED_VALUE` | `NVARCHAR(5000)` | Predicted value, always as text. |
+| `CONFIDENCE` | `DOUBLE` | Confidence of the predicted class; empty for regression. |
+
+`ID` and `PREDICTED_VALUE` are text because the output type is fixed. Cast them back to the original types and pivot the rows into one record per case, as in the last `SELECT` above, before joining them to business tables.
+
+#### Choosing the Model
+
+`AI_TABULAR_PREDICTION` has no model parameter. The `deploymentId` stored in the remote source fixes the model: one remote source points to one deployment, so it always uses one model. To use another model, use a remote source that points to that model's deployment:
+
+- **One remote source per model** (recommended, for example to compare models): create a second remote source for the other deployment. It can reuse the same PSE and service key, so only step 2 of option 2 is repeated:
+
+  ```sql
+  CREATE REMOTE SOURCE RPT_REMOTE_SOURCE_LARGE ADAPTER "sapgenaihub" CONFIGURATION
+      'aiApiUrl=<serviceurls.AI_API_URL>;
+       authUrl=<certurl>;
+       resourceGroup=<resource group>;
+       deploymentId=<sap-rpt-1.6-large deployment ID>;
+       clientId=<clientid>'
+  WITH CREDENTIAL TYPE 'X509' PSE RPT_PSE;
+  ```
+
+  With the setup script: `--remote-source-name RPT_REMOTE_SOURCE_LARGE --deployment-id <sap-rpt-1.6-large deployment ID>`. Then choose the model per call with `REMOTE_SOURCE_NAME => 'RPT_REMOTE_SOURCE'` or `'RPT_REMOTE_SOURCE_LARGE'`.
+
+- **Re-point a remote source:** drop and recreate it with the other deployment ID (setup script: `--replace`). `DROP REMOTE SOURCE ... CASCADE` also removes its grants, so grant `EXECUTE` again.
+
+Deployment IDs belong to one SAP AI Core instance and resource group. `sap-rpt-1.6-large` accepts much more context (see [Context Budget](#context-budget-the-primary-quality-lever)), but `context_mode = "deep"` cannot be set through the procedure.
+
+#### Configuration
+
+| Value | Source |
+| --- | --- |
+| `aiApiUrl` | `serviceurls.AI_API_URL` in the X.509 service key. |
+| `authUrl` | `certurl` in the X.509 service key. |
+| `clientId` | `clientid` in the X.509 service key. |
+| `resourceGroup` | Resource group of the RPT deployment, often `default`. |
+| `deploymentId` | ID of the RPT deployment; decides the model. |
+| PSE content | `key` and `certificate` in the X.509 service key, concatenated. |
+
+#### Tutorials and Learning Journeys
+
+- [SAP Help: AI_TABULAR_PREDICTION Built-In Procedure](https://help.sap.com/docs/HANA_CLOUD_DATABASE/hana-multi-model_hana-ai-guide_sap_hana_cloud_ai_development_guide/ai-reference---procedures---ai_tabular_prediction.html)
+- [SAP Help: Create a Generative AI Hub Remote Source](https://help.sap.com/docs/HANA_CLOUD_DATABASE/477aa413a36c4a95878460696fcc8896/ba37b2b35a38459ca3cca7fa4014d354.html)
+- [SAP Help: SAP AI Core, Create a Service Key](https://help.sap.com/docs/sap-ai-core/sap-ai-core-service-guide/create-service-key)
+- [SAP Help: Verify a Remote Source](https://help.sap.com/docs/hana-cloud-database/sap-hana-cloud-sap-hana-database-data-access-guide/verify-remote-source)
+
+#### Reference Code
+
+**Recommended:**
+
+- [SAP Business AI Platform Best Practices - RPT from SAP HANA Cloud SQL](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/hana): `setup_rpt_remote_source.py` and `setup_rpt_remote_source.sql` for the setup, the notebook `01_RPT-1.6_AI_TABULAR_PREDICTION.ipynb` for a holdout test that stores the data in one table, calls the procedure with table variables and scores the predictions, and a README that lists every statement the setup runs.
 
 </TabItem>
 
@@ -545,6 +1062,8 @@ For local development, the sample code uses:
 ## <span className="post-article-first-title">Related Best Practices</span>
 
 <ul className="button-grid">
+  <IconLinkButton href="/docs/technical-view/ai-services/sap-rpt-ts" text="SAP-RPT-TS: Time Series Forecasting" />
+  <IconLinkButton href="/docs/technical-view/ai-services/sap-rpt-decisions" text="SAP-RPT-Decisions: Typed Business Decisions" />
   <IconLinkButton href="/docs/technical-view/generative-ai/plain/access-to-generative-ai-models" text="Access to Generative AI Models" />
   <IconLinkButton href="/docs/technical-view/predictive-ai/classification" text="Classification" />
   <IconLinkButton href="/docs/technical-view/predictive-ai/regression" text="Regression" />

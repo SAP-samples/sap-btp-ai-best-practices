@@ -95,6 +95,13 @@ export const TRACKING_EVENTS = {
     DOWNLOAD_TRANSLATION_HUB: "btn-download-translation-hub",
     DOWNLOAD_PRO_CODE_AI_AGENTS: "btn-download-pro-code-ai-agents",
     DOWNLOAD_RPT1: "btn-download-rpt-1",
+    DOWNLOAD_RPT1_REST: "btn-download-rpt-1-rest",
+    DOWNLOAD_RPT1_PYTHON: "btn-download-rpt-1-python",
+    DOWNLOAD_RPT1_TYPESCRIPT: "btn-download-rpt-1-typescript",
+    DOWNLOAD_RPT1_JAVA: "btn-download-rpt-1-java",
+    DOWNLOAD_RPT1_HANA: "btn-download-rpt-1-hana",
+    DOWNLOAD_RPT_TS: "btn-download-rpt-ts",
+    DOWNLOAD_RPT_DECISIONS: "btn-download-rpt-decisions",
     ACTIVATION_QUALTRICS: "btn-activation-qualtrics"
     // AI4U promotion links tracked dynamically in Root.tsx as:
     // btn-announcement-bar:{url}

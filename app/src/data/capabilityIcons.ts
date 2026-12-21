@@ -133,6 +133,8 @@ const capabilityIcons: Record<string, string> = {
   "/docs/technical-view/ai-services/document-information-extraction": "ppt-attachment",
   "/docs/technical-view/ai-services/sap-document-ai": "attachment-video",
   "/docs/technical-view/ai-services/sap-rpt": "table-view",
+  "/docs/technical-view/ai-services/sap-rpt-ts": "area-chart",
+  "/docs/technical-view/ai-services/sap-rpt-decisions": "workflow-tasks",
   "/docs/technical-view/ai-services/custom-joule-skills": "da",
   "/docs/technical-view/ai-services/sap-translation-hub": "translate",
   "/docs/technical-view/ai-services/application-and-ai-consumption-monitoring": "sys-monitor",

@@ -1,0 +1,420 @@
+---
+title: "SAP-RPT-Decisions: Typed Business Decisions"
+sidebar_label: "SAP-RPT-Decisions"
+description: "SAP-RPT-Decisions is the RPT model for discrete, schema-constrained business decisions (yes/no, categorical choice, and ordered scale) learned in context from labeled examples."
+hide_title: true
+---
+
+import useBaseUrl from "@docusaurus/useBaseUrl";
+import LoginWall from "@site/src/components/LoginWall";
+import TrackableLink from "@site/src/components/TrackableLink";
+import IconLinkButton from "@site/src/components/IconLinkButton";
+import PageViewTracker from "@site/src/components/tracking/PageViewTracker";
+import Link from "@docusaurus/Link";
+import PageContributors from "@site/src/components/PageContributors";
+
+<PageViewTracker />
+
+<div className="hero-header">
+  <h1>SAP-RPT-Decisions: Typed Business Decisions with the RPT Family</h1>
+</div>
+
+<div className="section-with-background">
+  <div className="row">
+    <div className="col col--12">
+      <h2>Steps</h2>
+      <ol className="steps-list">
+        <li>
+          <Link to="#1-overview">Overview</Link>
+        </li>
+        <li>
+          <Link to="#2-pre-requisites">Pre-requisites</Link>
+        </li>
+        <li>
+          <Link to="#3-key-choices-and-guidelines">Key Choices and Guidelines</Link>
+        </li>
+        <li>
+          <Link to="#4-implementation">Implementation</Link>
+        </li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<LoginWall renderOnlyWhenLoggedIn={true}>
+  <TrackableLink
+    href="https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/rest"
+    className="button button--primary button--lg download-source-btn"
+    target="_blank"
+    trackingFeature="DOWNLOAD_RPT_DECISIONS"
+  >
+    <span>Download Source Code</span>
+  </TrackableLink>
+</LoginWall>
+
+## <span className="step-number">1</span> <span className="step-title">Overview</span> {#1-overview}
+
+### Description
+
+[SAP-RPT-Decisions](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-decisions) is the RPT model for discrete business decisions. You describe one case (the **state**), ask one or more typed **questions** about it, and provide labeled **examples** that show how earlier cases were decided. The model returns a typed answer per question, with probabilities, in a single call.
+
+The state can be plain text (an email, a ticket description), a structured object with named fields (amount, supplier, channel, number of affected users), or a list of text values (a conversation). Typical uses are request triage, routing to the right team, approval recommendations, exception handling, and severity rating.
+
+Like the rest of the RPT family, SAP-RPT-Decisions learns in context: there is no training step. Unlike a zero-shot prompt to an LLM, it is a few-shot learner. It needs labeled examples, and it can only answer with labels that appear in those examples.
+
+### Expected Outcome
+
+Consistent, typed answers to recurring business questions, following a decision policy that the business demonstrates through examples, with probabilities that support automatic handling of clear cases and review of uncertain ones.
+
+<LoginWall>
+
+### Benefits
+
+- **Typed, Schema-Constrained Answers:** Each question returns a Boolean probability, one of the declared options, or a level on a declared scale. No free text to parse.
+- **Policy by Example:** The decision logic is expressed through labeled examples that business experts can review and update, without retraining.
+- **Several Questions in One Call:** Up to 10 questions about the same case are answered together.
+- **Mixed Inputs:** Text, structured fields, and conversations are supported as input.
+- **Probabilities and Confidence:** The full distribution over options supports thresholds, ranking, and review queues.
+
+### Key Concepts
+
+| Concept | Description |
+| --- | --- |
+| State | The single case to evaluate: a string, an object with named fields, or an array of text values. |
+| Question | A named, typed question about the state, with `instructions` and, depending on the type, `criteria`. |
+| Example | A labeled case: a state shaped like the request state, plus the known `answers`. |
+| `noul` question | Yes/no judgement. Answer: probability that the statement is true. |
+| `choice` question | Pick one of several named options. Answer: the selected option, the probabilities of all options, and a confidence value. |
+| `score` question | Rate on an ordered scale, lowest level first. Answer: probability-weighted mean level, the level legend, the probabilities of all levels, and a confidence value. |
+
+## <span className="step-number">2</span> <span className="step-title">Pre-requisites</span> {#2-pre-requisites}
+
+### Commercial
+
+- SAP AI Core with the "Extended" tier on SAP BTP
+- SAP AI Launchpad (Optional but recommended)
+
+You can find pricing details for AI Core "Extended" in the [Discovery Center – AI Core](https://discovery-center.cloud.sap/serviceCatalog/sap-ai-core?tab=service_plan&region=all&service_plan=extended&commercialModel=btpea).
+
+### Technical
+
+- Setup SAP Business Technology Platform (SAP BTP) subaccount ([Setup Guide](/docs/technology/sap-business-technology-platform#setup-guide))
+- Create an instance of SAP AI Core ([Setup Guide](/docs/technology/sap-ai-core#setup-guide))
+- Subscribe to SAP AI Launchpad ([Setup Guide](/docs/technology/sap-ai-launchpad))
+- Create one deployment per RPT model you plan to use, in this case `sap-rpt-decisions`. All RPT models use the `foundation-models` scenario and the `aicore-sap` executable ID.
+
+### High-level Reference Architecture
+
+<img src={useBaseUrl("ai-services/sap-rpt/images/Access to Generative RPT-1 Model.png")} alt="High-level Reference Architecture for SAP-RPT-Decisions" />
+
+#### SAP Business Technology Platform (SAP BTP)
+
+[SAP Business Technology Platform (BTP)](/docs/technology/sap-business-technology-platform) is an integrated suite of cloud services, databases, AI, and development tools that enable businesses to build, extend, and integrate SAP and non-SAP applications efficiently.
+
+#### SAP AI Core
+
+[SAP AI Core](/docs/technology/sap-ai-core) is a managed AI runtime that enables scalable execution of AI models and pipelines, integrating seamlessly with SAP applications and data on SAP BTP. SAP-RPT-Decisions is deployed through the `foundation-models` scenario using the `aicore-sap` executable ID.
+
+## <span className="step-number">3</span> <span className="step-title">Key Choices and Guidelines</span> {#3-key-choices-and-guidelines}
+
+### Model Specifications
+
+([SAP Help: SAP-RPT-Decisions](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-decisions))
+
+| Specification | sap-rpt-decisions |
+| --- | --- |
+| Examples per request | At least 2, up to 2,048 |
+| Recommended number of examples | 500–2,000\* |
+| Questions per request | Up to 10 |
+| Options or levels per question | Up to 255 |
+| Named state fields plus questions | Up to 100 (a string or array state counts as one field) |
+| States per request | Exactly 1 |
+
+\*Derived from SAP experimentation as a balance between quality, runtime, and cost. Some use cases work well with fewer examples. Test with production data.
+
+### Choosing Between SAP-RPT-Decisions, Tabular RPT, and LLM Prompts
+
+| Situation | Recommended approach |
+| --- | --- |
+| A recurring decision with a fixed set of possible answers, labeled history or expert-labeled examples, and a need for probabilities | SAP-RPT-Decisions |
+| The decision is a column of a table and the inputs are mostly structured fields, with many cases scored at once | Tabular RPT (up to 512 query rows per request), see [Access to SAP RPT Model](/docs/technical-view/ai-services/sap-rpt) |
+| No labeled examples exist, the answer is open text, or the task needs reasoning over long documents | A generative AI model through the generative AI hub, see [Access to Generative AI Models](/docs/technical-view/generative-ai/plain/access-to-generative-ai-models) |
+| The rule is fully known and mandatory (legal deadlines, approval limits) | A deterministic rule in the application or workflow |
+
+These approaches combine well. For example, a workflow can apply mandatory rules first, ask SAP-RPT-Decisions for the remaining judgement, and route low-confidence cases to a person.
+
+### Defining Questions
+
+- **Define the business policy before labeling.** Write down what each option or level means in concrete, observable terms. For example, "today" priority means blocked work, an outage, a repeated charge, or a deadline today.
+- Phrase `instructions` precisely: they frame the decision.
+- Fill in `criteria` descriptions. Descriptions of each option or level give more accurate answers.
+- Keep options distinct and non-overlapping. If two options are often confused by experts, the model will confuse them too.
+- Use `score` only for genuinely ordered scales (severity, priority, satisfaction). Use `choice` for categories without an order.
+- Ask several questions together only when they belong to the same decision. The set of questions and the option keys can influence the answers, so evaluate the exact final request design.
+
+### Designing the Examples {#designing-the-examples}
+
+- **Every declared label must appear in the examples.** Each `choice` option, each `score` level, and each Boolean outcome you expect must be the answer of at least one example; otherwise the request is rejected.
+- Shape each example state like the request state, with the same fields.
+- Examples can be sparse: a field missing in some examples is treated as a missing value, and an example does not need to answer every question.
+- Cover each label with varied, representative cases, not just the minimum. Representativeness matters more than meeting the coverage rule.
+- **Avoid shortcuts.** If every angry message in the examples is labeled urgent, the model learns that tone means urgency. Include polite, factual, and frustrated cases at every level, so the label depends on the facts that should drive it.
+- Include the relevant facts in structured states (for example number of affected users, whether work is blocked) rather than fields that only correlate with the outcome (for example a customer tier or a channel).
+- Version the example set, and store the version with every decision made from it.
+
+### Reading the Answers
+
+| Field | Applies to | How to read it |
+| --- | --- | --- |
+| `noul` | `noul` | Probability that the statement is true (0 to 1). There is no separate confidence. Apply a threshold that reflects the cost of each kind of error; 0.5 is only a starting point. |
+| `choice` | `choice` | The selected option. |
+| `score` | `score` | Probability-weighted mean of the level indices. A value of 1.89 on a 0–2 scale lies close to level 2. |
+| `legend` | `score` | Maps each level index to its description. |
+| `probabilities` | `choice`, `score` | Full distribution over options or levels; sums to 1. |
+| `confidence` | `choice`, `score` | How decisive the distribution is, from 0 (flat) to 1 (all mass on one answer). |
+
+**Guidelines:**
+
+- **The rounded score and the most likely level can differ.** When probability is spread over distant levels, the mean can fall on a level that is itself unlikely. Use the level with the highest probability for routing, and keep the mean as an indicator.
+- **Confidence is not the winning probability.** It is derived from the whole distribution, and for `score` questions it also accounts for how far apart the likely levels are. Two answers with the same top probability can report different confidence.
+- **A confidence of 0 is a valid result.** It means the distribution is flat or split, not that the leading answer has zero probability. Keep it as returned; do not replace or recompute it.
+- **Confidence is not measured accuracy.** A confident answer can still be wrong when the examples are unrepresentative.
+- Keep the raw response when the full distribution matters for audit or later analysis.
+
+### Thresholds and Human Review
+
+1. Hold out a set of labeled cases that are not used as examples.
+2. Run the exact production request (same questions, options, and examples) on each held-out case.
+3. For each question separately, measure at different confidence thresholds how many cases would be accepted automatically (coverage) and how accurate the accepted answers are.
+4. Choose the threshold from the business cost of a wrong automatic decision versus the cost of manual review.
+5. Route cases below the threshold to a person, and feed reviewed cases back into the example set when they reveal gaps.
+
+Re-run this evaluation whenever the questions, the options, or the example set change.
+
+### Mandatory Rules and Governance
+
+- Enforce mandatory deadlines, legal requirements, and approval limits with explicit rules in the workflow. The model returns statistical predictions; it does not enforce instructions as hard rules.
+- A plausible answer or a valid API response is not evidence of accuracy. Base production decisions on the held-out evaluation.
+- Store the decision definition (questions and options), the example set version, and the model configuration with every decision.
+- When an application persists decision definitions, examples, or results, keep them in a database (for example SAP HANA Cloud) rather than in local files.
+
+:::note
+The accuracy and fairness of the answers depend on the quality and balance of the examples. Any bias present in the examples can result in biased or skewed outputs.
+:::
+
+## <span className="step-number">4</span> <span className="step-title">Implementation</span> {#4-implementation}
+
+### Recommendation
+
+Call the deployment directly over REST at `{DEPLOYMENT_URL}/systemone`. In Python, the SDK can still provide authentication and deployment lookup, as shown below.
+
+Deployment values: scenario `foundation-models`, executable `aicore-sap`, model name `sap-rpt-decisions`, version `1`.
+
+The request uses only `state`, `questions`, and `examples` (plus an optional `model` field with no effect on the result).
+
+Fields of the tabular API, such as `rows` or `prediction_config`, are not part of this contract, and the `/predict` path is not available on this deployment.
+
+### Request
+
+```bash
+curl --request POST \
+  --url "$DEPLOYMENT_URL/systemone" \
+  --header "Authorization: Bearer $AUTH_TOKEN" \
+  --header "AI-Resource-Group: default" \
+  --header "Content-Type: application/json" \
+  --data '{
+    "state": {"message": "The whole department cannot sign in and work has stopped.", "affected_users": 40},
+    "questions": {
+      "access_issue": {
+        "type": "noul",
+        "instructions": "Is this an access or sign-in problem?",
+        "criteria": {"true": "Users cannot sign in or lack permissions", "false": "Any other topic"}
+      },
+      "team": {
+        "type": "choice",
+        "instructions": "Which team should handle this request?",
+        "criteria": {
+          "identity": "Sign-in, passwords, permissions",
+          "billing": "Invoices, charges, refunds",
+          "product": "Features, defects, feedback"
+        }
+      },
+      "priority": {
+        "type": "score",
+        "instructions": "How urgently must this request be handled?",
+        "criteria": ["Can wait", "This week", "Today"]
+      }
+    },
+    "examples": [
+      {"state": {"message": "I cannot reset my password, but a colleague can cover today.", "affected_users": 1},
+       "answers": {"access_issue": true, "team": "identity", "priority": 1}},
+      {"state": {"message": "We were charged twice this month, please refund.", "affected_users": 1},
+       "answers": {"access_issue": false, "team": "billing", "priority": 2}},
+      {"state": {"message": "It would be nice to export reports as PDF.", "affected_users": 5},
+       "answers": {"access_issue": false, "team": "product", "priority": 0}},
+      {"state": {"message": "Nobody in the warehouse can log in, shipping is blocked.", "affected_users": 25},
+       "answers": {"access_issue": true, "team": "identity", "priority": 2}},
+      {"state": {"message": "Please send a copy of last quarter invoices.", "affected_users": 1},
+       "answers": {"access_issue": false, "team": "billing", "priority": 1}},
+      {"state": {"message": "The dashboard shows an error and the team cannot work.", "affected_users": 12},
+       "answers": {"access_issue": false, "team": "product", "priority": 2}}
+    ]
+  }'
+```
+
+The example set above only illustrates the contract. A production request needs many more representative examples (see [Designing the Examples](#designing-the-examples)).
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `state` | Yes | The single case to evaluate: string, object with named fields, or array of text values. |
+| `questions` | Yes | Map of question key to typed question. 1 to 10 questions. |
+| `questions.*.type` | Yes | `noul`, `choice`, or `score`. |
+| `questions.*.instructions` | Yes | Description of the decision. |
+| `questions.*.criteria` | Depends | `noul`: optional map with `true` / `false` descriptions. `choice`: map of 2 to 255 option keys to descriptions. `score`: list of 2 to 255 level descriptions, lowest first. |
+| `examples` | Yes | 2 to 2,048 labeled cases, each `{"state": ..., "answers": {...}}`. `noul` answers are Booleans, `choice` answers are option keys, `score` answers are 0-based level indices. |
+
+### Response
+
+```json
+{
+  "model": "sap-rpt-decisions",
+  "answers": {
+    "access_issue": {"type": "noul", "noul": 0.93},
+    "team": {
+      "type": "choice",
+      "choice": "identity",
+      "probabilities": {"identity": 0.82, "billing": 0.03, "product": 0.15},
+      "confidence": 0.64
+    },
+    "priority": {
+      "type": "score",
+      "score": 1.81,
+      "legend": {"0": "Can wait", "1": "This week", "2": "Today"},
+      "probabilities": {"0": 0.04, "1": 0.11, "2": 0.85},
+      "confidence": 0.58
+    }
+  },
+  "usage": {"input_tokens": "...", "output_tokens": "..."},
+  "metadata": {"num_columns": 5, "num_rows": 7, "num_predictions": 3, "num_query_rows": 1}
+}
+```
+
+The values above illustrate the structure only; they are not real model output. `answers` is a map keyed by the question keys of the request. `metadata` counts the state fields plus questions as columns, and the examples plus the query as rows.
+
+### Python (SAP AI SDK for authentication, REST for the request)
+
+This pattern uses the Python SDK proxy to obtain the authentication headers and the deployment URL, and sends the request body unchanged, so every current field reaches the service.
+
+```python
+import requests
+from gen_ai_hub.proxy.core.proxy_clients import get_proxy_client
+
+# The proxy reads the AICORE_* environment variables, fetches the OAuth token
+# and resolves the running sap-rpt-decisions deployment.
+proxy = get_proxy_client("gen-ai-hub")
+deployment = proxy.select_deployment(model_name="sap-rpt-decisions")
+
+def decide(state, questions, examples):
+    """Send one state to /systemone and return the answers map."""
+    body = {"state": state, "questions": questions, "examples": examples}
+    response = requests.post(f"{deployment.url}/systemone", headers=proxy.request_header, json=body, timeout=120)
+    response.raise_for_status()
+    return response.json()["answers"]
+
+def most_likely_level(score_answer):
+    """Return the score level with the highest probability, with its label."""
+    level = max(score_answer["probabilities"], key=score_answer["probabilities"].get)
+    return level, score_answer["legend"][level]
+
+# One request per state; reuse the same questions and examples for every case.
+for state in incoming_states:
+    answers = decide(state, questions, examples)
+    team = answers["team"]
+    level, label = most_likely_level(answers["priority"])
+    needs_review = team.get("confidence") is None or team["confidence"] < team_threshold
+    print(team["choice"], label, needs_review)
+```
+
+`questions`, `examples`, `incoming_states`, and `team_threshold` come from the application: the decision definition, the versioned example set, the cases to decide, and the threshold chosen on held-out data.
+
+### Scoring Many Cases
+
+- Each request evaluates exactly one state. To decide many cases, send one request per state with the same questions and examples.
+- Keep concurrency low at first (one or a few parallel requests) and increase it only within the deployment's rate limits.
+- Keep the results in input order, or carry your own case identifier alongside each request.
+
+### Error Handling
+
+| Signal | Meaning | Action |
+| --- | --- | --- |
+| HTTP 400, label never demonstrated | A declared option, level, or Boolean outcome does not appear in any example | Add representative examples for that label |
+| HTTP 400, path not allowed | The request was sent to `/predict` | Use `/systemone` |
+| HTTP 422 | Missing `instructions`, wrong type, unknown field, limits exceeded | Read `detail` and correct the request. Do not retry unchanged. |
+| HTTP 429 | Rate limit reached | Retry with backoff, respecting `Retry-After` when present; reduce concurrency |
+| HTTP 500 / 502 / 503 / 504 | Transient server or upstream error | Retry a limited number of times, then surface the error. Retries can add usage. |
+
+### Configuration
+
+| Variable | Description |
+| --- | --- |
+| `AICORE_AUTH_URL` | Authentication URL from the service key. |
+| `AICORE_CLIENT_ID` | OAuth2 client ID from the service key. |
+| `AICORE_CLIENT_SECRET` | OAuth2 client secret from the service key. |
+| `AICORE_BASE_URL` | SAP AI Core API base URL. |
+| `AICORE_RESOURCE_GROUP` | SAP AI Core resource group, often `default`. |
+
+### Tutorials and Learning Journeys
+
+- [SAP Help: SAP-RPT-Decisions](https://help.sap.com/docs/sap-ai-core/generative-ai/sap-rpt-decisions)
+- [SAP Community: SAP-RPT-Decisions, a Model Built for Business Decisions](https://community.sap.com/t5/artificial-intelligence-blogs-posts/sap-rpt-decisions-a-model-built-for-business-decisions/ba-p/14513358)
+- [SAP-RPT Playground](https://rpt.cloud.sap/): try the model without an SAP AI Core deployment.
+
+### Reference Code
+
+**Recommended:**
+
+- [SAP Business AI Platform Best Practices - RPT REST (SAP-RPT-Decisions)](https://github.com/SAP-samples/sap-btp-ai-best-practices/tree/main/best-practices/narrow-ai/RPT-1/python/rest)
+
+<br />
+
+<div className="section-with-background blue">
+
+## <span className="post-article-first-title">Related Best Practices</span>
+
+<ul className="button-grid">
+  <IconLinkButton href="/docs/technical-view/ai-services/sap-rpt" text="Access to SAP RPT Model" />
+  <IconLinkButton href="/docs/technical-view/ai-services/sap-rpt-ts" text="SAP-RPT-TS: Time Series Forecasting" />
+  <IconLinkButton href="/docs/technical-view/generative-ai/plain/access-to-generative-ai-models" text="Access to Generative AI Models" />
+  <IconLinkButton href="/docs/technical-view/predictive-ai/classification" text="Classification" />
+  <IconLinkButton href="/docs/technical-view/predictive-ai/regression" text="Regression" />
+</ul>
+
+</div>
+
+<br />
+
+<div className="section-with-background purple">
+
+## Related AI Capabilities
+
+<h3>
+  <Link to={useBaseUrl("/docs/functional-view/information-analysis-and-processing")}>Information Analysis & Processing</Link>
+</h3>
+
+<ul className="button-grid">
+  <IconLinkButton href="/docs/functional-view/information-analysis-and-processing/information-classification-in-categories" text="Information Classification in Categories" />
+</ul>
+
+</div>
+
+<br />
+
+<div className="section-with-background gradient-violet-blue">
+
+## Contributors
+
+<PageContributors contributorIds={["francisco-robledo"]} />
+
+</div>
+
+</LoginWall>
