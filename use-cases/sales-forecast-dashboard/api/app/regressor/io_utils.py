@@ -8,6 +8,16 @@ import holidays
 from datetime import datetime, timedelta
 
 from .paths import DATA_DIR
+from app.source_settings import get_source_settings
+
+
+def _master_tables_path() -> Path:
+    """Return the master-tables workbook path in DATA_DIR.
+
+    The file name comes from app.source_settings (generic default
+    "master_tables.xlsx"), so provider-specific names stay out of the code.
+    """
+    return DATA_DIR / get_source_settings().master_tables_file
 
 
 def load_store_master() -> pd.DataFrame:
@@ -30,7 +40,7 @@ def load_store_master() -> pd.DataFrame:
     - is_outlet (bool) - outlet store indicator
     - proforma_annual_sales (float) - projected annual sales for new stores
     """
-    path = DATA_DIR / "BDF Data Model Master Tables.xlsx"
+    path = _master_tables_path()
     df = pd.read_excel(path, sheet_name="PROFIT_CENTER")
 
     df = df.rename(
@@ -77,7 +87,7 @@ def load_store_master() -> pd.DataFrame:
 
 def load_market_region_map() -> pd.DataFrame:
     """Load MARKET sheet mapping Market -> Region."""
-    path = DATA_DIR / "BDF Data Model Master Tables.xlsx"
+    path = _master_tables_path()
     df = pd.read_excel(path, sheet_name="MARKET").rename(columns={"Market": "market", "Region": "region"})
     return df
 
@@ -183,7 +193,7 @@ def load_yougov_dma_map(data_path: Optional[Path] = None) -> pd.DataFrame:
     - market (str)
     - market_city (str)
     """
-    path = data_path if data_path else DATA_DIR / "BDF Data Model Master Tables.xlsx"
+    path = data_path if data_path else _master_tables_path()
     df = pd.read_excel(path, sheet_name="YOUGOV_DMA_MAP")
     df = df.rename(
         columns={
@@ -336,7 +346,7 @@ def load_demographics() -> Tuple[pd.DataFrame, pd.DataFrame]:
         static_df: DataFrame with static features, one row per store
             Keys: profit_center_nbr
             Columns: population_20min, population_30min, median_income_20min,
-                     total_households, drive_time_70pct, bobs_stores_nearby, etc.
+                     total_households, drive_time_70pct, own_stores_nearby, etc.
 
         crm_df: DataFrame with time-varying CRM customer mix features
             Keys: profit_center_nbr, channel_norm, week_start
@@ -371,7 +381,8 @@ def load_demographics() -> Tuple[pd.DataFrame, pd.DataFrame]:
         'Primary & Secondary HH': 'primary_secondary_hh',
         'Primary & Secondary HH (%)': 'primary_secondary_hh_pct',
         '70% TA Drive Time': 'drive_time_70pct',
-        'Bobs Store within 20 Miles': 'bobs_stores_nearby'
+        # Raw header name is provider-specific: read it from app.source_settings
+        get_source_settings().own_store_count_column: 'own_stores_nearby',
     }
 
     # Extract static features - use latest value per store (they're constant, so any value works)
@@ -641,18 +652,18 @@ def load_holiday_calendar() -> pd.DataFrame:
 
 
 def load_competitor_density() -> pd.DataFrame:
-    """Compute Bob's store density metrics (distances to other Bob's stores).
+    """Compute own-store density metrics (distances to the retailer's other stores).
 
     Uses geo.py::compute_store_neighbors() to calculate pairwise distances
-    between all Bob's stores.
+    between all of the retailer's stores.
 
     Returns:
         DataFrame with columns:
         - profit_center_nbr (int): Store ID
-        - min_distance_to_bobs (float): Miles to nearest Bob's store
-        - bobs_count_10mi (int): Count of Bob's stores within 10 miles
-        - bobs_count_20mi (int): Count of Bob's stores within 20 miles
-        - bobs_count_30mi (int): Count of Bob's stores within 30 miles
+        - min_distance_to_own_store (float): Miles to the nearest own store
+        - own_store_count_10mi (int): Count of own stores within 10 miles
+        - own_store_count_20mi (int): Count of own stores within 20 miles
+        - own_store_count_30mi (int): Count of own stores within 30 miles
     """
     # Runtime import to avoid circular dependency (geo.py imports from io_utils)
     from .geo import compute_store_neighbors
@@ -662,14 +673,14 @@ def load_competitor_density() -> pd.DataFrame:
     # Select and rename columns
     result = summary[['profit_center_nbr', 'min_distance_miles', 'count_10mi', 'count_20mi', 'count_30mi']].copy()
     result = result.rename(columns={
-        'min_distance_miles': 'min_distance_to_bobs',
-        'count_10mi': 'bobs_count_10mi',
-        'count_20mi': 'bobs_count_20mi',
-        'count_30mi': 'bobs_count_30mi',
+        'min_distance_miles': 'min_distance_to_own_store',
+        'count_10mi': 'own_store_count_10mi',
+        'count_20mi': 'own_store_count_20mi',
+        'count_30mi': 'own_store_count_30mi',
     })
 
     # Convert counts to int, filling NaN with 0
-    for col in ['bobs_count_10mi', 'bobs_count_20mi', 'bobs_count_30mi']:
+    for col in ['own_store_count_10mi', 'own_store_count_20mi', 'own_store_count_30mi']:
         result[col] = result[col].fillna(0).astype(int)
 
     return result
@@ -686,37 +697,9 @@ MONTH_MAP = {
     'September': 9, 'October': 10, 'November': 11, 'December': 12
 }
 
-# Special cases for extracting market_city from budget DMA names
-# These map Budget DMA -> market_city value that matches YOUGOV_DMA_MAP
-BUDGET_DMA_TO_MARKET_CITY = {
-    # Multi-word cities
-    'Des-Moines-Ames, IA': 'Des Moines',
-    'Fort Wayne, IN': 'Fort Wayne',
-    'Grand Rapids, MI': 'Grand Rapids',
-    'Green Bay-Appleton, WI': 'Green Bay',
-    'Kansas City, MO': 'Kansas City',
-    'Las Vegas, NV': 'Las Vegas',
-    'Los Angeles, CA': 'Los Angeles',
-    'New York, NY': 'New York',
-    'Palm Springs, CA': 'Palm Springs',
-    'San Diego, CA': 'San Diego',
-    'South Bend, IN': 'South Bend',
-    'Wilkes Barre, PA': 'Wilkes Barre',
-    # Cities with different formats in YOUGOV_DMA_MAP
-    'Boston, MA': 'Boston/NH',
-    'Hartford & New Haven, CT': 'HARTFORD/NEW HAVEN',
-    'St. Louis, MO': 'St. Louis',
-    'Washington, DC': 'Washington DC',
-    'Norfolk, VA': 'Norfolk / Newport News',
-    'Davenport, IA': 'Davenport - Rock Island - Moline',
-    'Greensboro, NC': 'GREENSBORO-HIGH POINT-WINSTON SALEM',
-    # Hyphenated/combined DMAs
-    'Fresno-Visalia, CA': 'Fresno',
-    'Portland - Auburn, ME': 'Portland',
-    'Springfield-Holyoke, MA': 'Springfield',
-    # Skip
-    'National': None,
-}
+# Budget DMA labels that the default "text before the first comma" rule cannot
+# map to a YOUGOV_DMA_MAP market_city are listed in app.source_settings
+# (key "budget_dma_market_city"), because they are specific to the data source.
 
 
 def _extract_market_city(budget_dma: str) -> Optional[str]:
@@ -724,16 +707,17 @@ def _extract_market_city(budget_dma: str) -> Optional[str]:
     Extract market_city from budget DMA format.
 
     Examples:
-        "Albany, NY" -> "Albany"
-        "Des-Moines-Ames, IA" -> "Des Moines" (via lookup)
-        "Hartford & New Haven, CT" -> "HARTFORD/NEW HAVEN" (via lookup)
+        "Essen Nord, NW" -> "Essen Nord"
+        "Muenchen-Sued, BY" -> "Muenchen" (hyphen rule)
+        Labels listed in source settings "budget_dma_market_city" -> mapped value
     """
     if pd.isna(budget_dma):
         return None
 
     # Check special cases first
-    if budget_dma in BUDGET_DMA_TO_MARKET_CITY:
-        return BUDGET_DMA_TO_MARKET_CITY[budget_dma]
+    special_cases = get_source_settings().budget_dma_market_city
+    if budget_dma in special_cases:
+        return special_cases[budget_dma]
 
     # Default: extract first word before comma
     city = budget_dma.split(',')[0].strip()

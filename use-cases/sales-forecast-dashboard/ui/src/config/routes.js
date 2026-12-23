@@ -23,5 +23,7 @@ export const routes = [
  * Route aliases - redirects one path to another
  */
 export const aliases = {
-  "/home": "/dashboard"
+  "/home": "/dashboard",
+  // Bookmarks and the approuter may still open /index.html; the start route is /dashboard.
+  "/index.html": "/dashboard"
 };

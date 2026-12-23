@@ -5,16 +5,25 @@ Provides endpoints for:
 - Sending messages to the AI agent
 - Managing chat sessions
 - Retrieving conversation history
+- Downloading files the agent generated for the caller
+
+Every route requires a signed-in user (:func:`app.security.require_user`).
+Sessions are bound to the user who created them: another user's session id
+answers 404, exactly like an unknown id.
 """
 
+import asyncio
 import logging
+import os
 import uuid
 from pathlib import Path
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path as PathParam, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
+from ..models.chatbot import SESSION_ID_PATTERN
 from ..models.chatbot import (
     Attachment,
     ChatRequest,
@@ -25,32 +34,37 @@ from ..models.chatbot import (
     SessionInfo,
     ToolCall,
 )
-from ..security import get_api_key
-from ..agent.session_store import get_session_store
+from ..errors import internal_error
+from ..integrations.service_bindings import BindingConfigurationError
+from ..security import AuthenticatedUser, require_user
+from ..agent.session_store import SessionNotFoundError, get_session_store
 
 # Output directory for agent-generated files
 OUTPUT_DIR = Path(__file__).parent.parent / "agent" / "output"
 
 logger = logging.getLogger(__name__)
 
-# Main router with API key authentication
+# How many agent runs may execute at the same time in this process. Agent runs
+# load CatBoost models and compute SHAP values; the default 1 keeps the memory
+# profile of the former (blocking) behaviour within the 1.5 GB app limit while
+# the event loop stays free for health checks and dashboard reads.
+AGENT_MAX_CONCURRENT_RUNS = max(1, int(os.getenv("AGENT_MAX_CONCURRENT_RUNS", "1")))
+_agent_run_slots = asyncio.Semaphore(AGENT_MAX_CONCURRENT_RUNS)
+
+# Every chatbot route requires a signed-in user. The UI downloads attachments
+# with fetch() through the approuter (session cookie), so the file route is
+# protected too.
 router = APIRouter(
     prefix="/chatbot",
     tags=["chatbot"],
-    dependencies=[Depends(get_api_key)],
-)
-
-# Public router for file serving (no API key required for browser image requests)
-public_router = APIRouter(
-    prefix="/chatbot",
-    tags=["chatbot"],
+    dependencies=[Depends(require_user)],
 )
 
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
-    api_key: str = Depends(get_api_key),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> ChatResponse:
     """
     Send a message to the forecasting agent and get a response.
@@ -71,16 +85,25 @@ async def chat(
     session_store = get_session_store()
     session_id = request.session_id or str(uuid.uuid4())
 
-    logger.info(f"Chat request for session {session_id}: {request.message[:100]}...")
+    # Message content is not logged (it can contain business data).
+    logger.info("Chat request for session %s (%d characters)", session_id, len(request.message))
 
-    # Get or create session
-    session = session_store.get_or_create(session_id)
+    # Get or create session (bound to the caller; another user's id -> 404)
+    try:
+        session = session_store.get_or_create(session_id, owner_id=user.user_id)
+    except SessionNotFoundError:
+        raise HTTPException(status_code=404, detail="Session not found") from None
 
     # Clear previously generated files before this query
     session.session_manager.clear_generated_files()
 
     try:
-        result = session.run_query(request.message)
+        # The agent run (LLM calls, CatBoost, SHAP) is blocking and can take
+        # minutes: run it in a worker thread so the event loop keeps serving
+        # other users (finding F22-02416). run_in_threadpool copies the
+        # contextvars, and run_query sets the session context itself.
+        async with _agent_run_slots:
+            result = await run_in_threadpool(session.run_query, request.message)
 
         # Convert tool calls to response model
         tool_calls = [
@@ -104,6 +127,8 @@ async def chat(
                     file_type = "docx"
                 else:
                     file_type = suffix.lstrip(".")
+                # Only files listed here can be downloaded, and only by this user.
+                session.attachment_files.add(path.name)
                 attachments.append(
                     Attachment(
                         filename=path.name,
@@ -118,18 +143,19 @@ async def chat(
             tool_calls=tool_calls,
             attachments=attachments,
         )
+    except BindingConfigurationError:
+        # Missing/invalid AI Core or HANA binding: main.py answers 503 with a
+        # value-free message that says which binding to set up.
+        raise
     except Exception as e:
-        logger.error(f"Error in chat for session {session_id}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Agent error: {str(e)}",
-        )
+        # Exception text stays in the log (finding F22-02432).
+        raise internal_error("The agent could not answer this request", logger, e) from None
 
 
 @router.get("/session/{session_id}", response_model=SessionInfo)
 async def get_session_info(
-    session_id: str,
-    api_key: str = Depends(get_api_key),
+    session_id: str = PathParam(..., pattern=SESSION_ID_PATTERN),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> SessionInfo:
     """
     Get information about an existing session.
@@ -148,7 +174,7 @@ async def get_session_info(
         Session information and state summary
     """
     session_store = get_session_store()
-    session = session_store.get(session_id)
+    session = session_store.get(session_id, owner_id=user.user_id)
 
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -159,8 +185,8 @@ async def get_session_info(
 
 @router.delete("/session/{session_id}", response_model=DeleteResponse)
 async def delete_session(
-    session_id: str,
-    api_key: str = Depends(get_api_key),
+    session_id: str = PathParam(..., pattern=SESSION_ID_PATTERN),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> DeleteResponse:
     """
     Delete a session and free resources.
@@ -176,7 +202,7 @@ async def delete_session(
         Confirmation of deletion
     """
     session_store = get_session_store()
-    deleted = session_store.delete(session_id)
+    deleted = session_store.delete(session_id, owner_id=user.user_id)
 
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -187,9 +213,9 @@ async def delete_session(
 
 @router.get("/session/{session_id}/history", response_model=ConversationHistory)
 async def get_conversation_history(
-    session_id: str,
-    limit: int = 50,
-    api_key: str = Depends(get_api_key),
+    session_id: str = PathParam(..., pattern=SESSION_ID_PATTERN),
+    limit: int = Query(50, ge=1, le=200, description="Maximum number of messages (1-200)"),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> ConversationHistory:
     """
     Get conversation history for a session.
@@ -207,7 +233,7 @@ async def get_conversation_history(
         The conversation messages
     """
     session_store = get_session_store()
-    session = session_store.get(session_id)
+    session = session_store.get(session_id, owner_id=user.user_id)
 
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -218,8 +244,8 @@ async def get_conversation_history(
 
 @router.post("/session/{session_id}/reset", response_model=ResetResponse)
 async def reset_session(
-    session_id: str,
-    api_key: str = Depends(get_api_key),
+    session_id: str = PathParam(..., pattern=SESSION_ID_PATTERN),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> ResetResponse:
     """
     Reset a session's state while preserving conversation history.
@@ -237,7 +263,7 @@ async def reset_session(
         Confirmation of reset
     """
     session_store = get_session_store()
-    session = session_store.get(session_id)
+    session = session_store.get(session_id, owner_id=user.user_id)
 
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -249,24 +275,24 @@ async def reset_session(
 
 @router.get("/sessions", response_model=List[SessionInfo])
 async def list_sessions(
-    api_key: str = Depends(get_api_key),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> List[SessionInfo]:
     """
-    List all active sessions.
+    List the caller's active sessions.
 
     Returns
     -------
     List[SessionInfo]
-        List of all active session summaries
+        Summaries of the sessions owned by the signed-in user
     """
     session_store = get_session_store()
-    sessions = session_store.list_sessions()
+    sessions = session_store.list_sessions(owner_id=user.user_id)
     return [SessionInfo(**s) for s in sessions]
 
 
 @router.post("/cleanup")
 async def cleanup_sessions(
-    api_key: str = Depends(get_api_key),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     """
     Clean up expired sessions.
@@ -284,19 +310,24 @@ async def cleanup_sessions(
     return {"removed": removed, "active": session_store.active_count}
 
 
-@public_router.get("/files/{filename}")
+@router.get("/files/{filename}")
 async def get_file(
     filename: str,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> FileResponse:
     """
     Serve a file from the agent output directory.
 
-    Used to retrieve images, CSVs, and PDFs generated by agent tools.
+    Used to retrieve images, CSVs, and PDFs generated by agent tools. Only
+    files that were returned as attachments to one of the caller's own
+    sessions can be downloaded; any other name answers 404.
 
     Parameters
     ----------
     filename : str
         Name of the file to retrieve
+    user : AuthenticatedUser
+        Validated caller identity
 
     Returns
     -------
@@ -306,6 +337,9 @@ async def get_file(
     # Security: Validate filename (prevent path traversal)
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
+
+    if not get_session_store().owns_file(filename, owner_id=user.user_id):
+        raise HTTPException(status_code=404, detail="File not found")
 
     file_path = OUTPUT_DIR / filename
     if not file_path.exists():
@@ -330,4 +364,4 @@ async def get_file(
     )
 
 
-__all__ = ["router", "public_router"]
+__all__ = ["router"]

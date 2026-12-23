@@ -185,7 +185,7 @@ def lookup_store_metadata(
     Args:
         store_ids: Filter by specific profit_center_nbr values. Use this to look up
                    metadata for specific stores (e.g., [160] to find store 160's DMA).
-        dma: Filter by DMA name (e.g., "CHICAGO", "NEW YORK"). Case-insensitive partial match.
+        dma: Filter by DMA name (e.g., "Berlin West", "Muenchen"). Case-insensitive partial match.
         is_outlet: Filter by outlet status. True = outlets only, False = non-outlets only.
         min_weeks_open: Minimum weeks since store opened (exclude newer stores).
         max_weeks_open: Maximum weeks since store opened (find newer stores).
@@ -208,9 +208,9 @@ def lookup_store_metadata(
 
     Example:
         >>> lookup_store_metadata(store_ids=[160])
-        {"stores": [{"profit_center_nbr": 160, "dma": "CHICAGO", ...}], ...}
+        {"stores": [{"profit_center_nbr": 160, "dma": "Oberhausen Ost", ...}], ...}
 
-        >>> lookup_store_metadata(dma="chicago", is_outlet=False)
+        >>> lookup_store_metadata(dma="berlin", is_outlet=False)
         {"stores": [...], "total_count": 15, ...}
 
         >>> lookup_store_metadata(store_ids=[158, 234], check_active=True, as_of_date="2025-06-06")
@@ -351,7 +351,7 @@ def initialize_forecast_simulation(
         horizon_weeks: How far ahead to forecast (1-52 weeks). Default 13 (one quarter).
         channel: Channel to analyze: "B&M" (brick & mortar) or "WEB". Default "B&M".
         store_ids: Optional list of profit_center_nbr values to include.
-        dmas: Optional list of DMAs to include (e.g., ["CHICAGO", "NEW YORK"]).
+        dmas: Optional list of DMAs to include (e.g., ["Berlin West", "Muenchen"]).
         allow_all_stores: Explicit opt-in for a whole-portfolio forecast when
             neither store_ids nor dmas is supplied. Defaults to False.
 
@@ -667,7 +667,7 @@ def get_session_state() -> Dict[str, Any]:
     Example:
         >>> get_session_state()
         {"origin_date": "2024-01-15", "horizon_weeks": 13, "active_scenario": "baseline_bm",
-         "store_metadata": [{"profit_center_nbr": 160, "dma": "CHICAGO", ...}], ...}
+         "store_metadata": [{"profit_center_nbr": 160, "dma": "Oberhausen Ost", ...}], ...}
     """
     session = get_session()
     summary = session.get_session_summary()

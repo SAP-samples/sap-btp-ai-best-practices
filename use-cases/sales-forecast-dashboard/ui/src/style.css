@@ -20,3 +20,23 @@ body {
 #nl1 {
   height: 100vh;
 }
+
+
+/* Session-expired banner (src/modules/user-session.js) */
+.session-expired-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1000;
+  padding: 0.75rem 1rem;
+  background: var(--sapErrorBackground, #ffeaf4);
+  color: var(--sapNegativeTextColor, #aa0808);
+  border-bottom: 1px solid var(--sapErrorBorderColor, #e90b0b);
+  font-family: var(--sapFontFamily, "72", Arial, sans-serif);
+  text-align: center;
+}
+
+.session-expired-banner[hidden] {
+  display: none;
+}

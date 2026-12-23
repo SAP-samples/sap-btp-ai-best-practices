@@ -2,7 +2,7 @@
 
 ## Overview
 
-The `data_ingestion` module provides the foundational data loading layer for Bob's Sales Forecasting System. It establishes a clean, validated interface between raw data sources and downstream feature engineering pipelines.
+The `data_ingestion` module provides the foundational data loading layer for Sales Forecasting System. It establishes a clean, validated interface between raw data sources and downstream feature engineering pipelines.
 
 This module implements **Epic 1: Data Ingestion & Cleaning** from the project plan, ensuring all raw inputs are properly cleaned, typed, and augmented with necessary flags and metadata before entering the canonical training table.
 
@@ -27,7 +27,7 @@ Data ingestion serves both models by providing:
 | **`ecomm_traffic.py`** | Load e-commerce traffic allocation data | `load_ecomm_traffic()` | `Ecomm Traffic.csv` |
 | **`awareness.py`** | Load brand awareness/consideration with DMA mapping | `load_awareness_with_mapping()`<br>`load_awareness_data()` (alias) | `Awareness_Consideration_2022-2025.xlsx`<br>`YOUGOV_DMA_MAP` (master tables) |
 | **`crm_mix.py`** | Load CRM demographics and customer mix features | `load_demographics_with_typing()`<br>`load_crm_mix()` (alias) | `Demographics (CRM + Real Estate).csv` |
-| **`store_master.py`** | Load store metadata and geographic mappings | `load_store_master()`<br>`load_market_region_map()`<br>`load_yougov_dma_map()` | `BDF Data Model Master Tables.xlsx` |
+| **`store_master.py`** | Load store metadata and geographic mappings | `load_store_master()`<br>`load_market_region_map()`<br>`load_yougov_dma_map()` | `master_tables.xlsx` |
 
 ## Data Sources
 
@@ -41,7 +41,7 @@ All raw data files are loaded from `DATA_DIR` (configured in `forecasting.regres
 | **Ecomm Traffic.csv** | Web traffic allocation by store DMA | `profit_center_nbr`, `market_city`, `fiscal_start_date_week`, `merch_amt`, `perc_sales`, `unallocated_web_traffic`, `allocated_web_traffic` | Store × Week |
 | **Awareness_Consideration_2022-2025.xlsx** | Weekly brand awareness/consideration by market | `market`, `week_start`, `awareness`, `consideration` | 39 Markets × 190 Weeks (7,404 rows) |
 | **Demographics (CRM + Real Estate).csv** | Static real estate + time-varying customer mix | Static: population, income, households, drive times<br>CRM: age/income/dwelling/education mix percentages by week | Store (static) + Store × Channel × Week (CRM) |
-| **BDF Data Model Master Tables.xlsx** | Master reference tables | **PROFIT_CENTER**: Store metadata, lat/lon, open/close dates, square footage, proforma sales<br>**MARKET**: Market to Region mapping<br>**YOUGOV_DMA_MAP**: DMA to awareness market cascade | Store (PROFIT_CENTER)<br>Market (MARKET)<br>DMA (YOUGOV_DMA_MAP) |
+| **master_tables.xlsx** (file name configurable in `app/source_settings.py`) | Master reference tables | **PROFIT_CENTER**: Store metadata, lat/lon, open/close dates, square footage, proforma sales<br>**MARKET**: Market to Region mapping<br>**YOUGOV_DMA_MAP**: DMA to awareness market cascade | Store (PROFIT_CENTER)<br>Market (MARKET)<br>DMA (YOUGOV_DMA_MAP) |
 
 ## Key Functions
 
@@ -94,9 +94,9 @@ awareness_df = load_awareness_with_mapping()
 ```
 
 **DMA Cascade Mechanism**:
-- Awareness data = 39 aggregate market groupings (e.g., "Boston", "Midwest Single DMAs")
+- Awareness data = aggregate market groupings (e.g., a metro market or a regional "Single DMAs" group)
 - YOUGOV_DMA_MAP provides: YouGov DMA → Market → Market City
-- Coverage: 96.7% of operational stores (325 of 336 stores)
+- Coverage: most operational stores; the rest use the fallback below
 - Missing stores: Use "Single DMAs" groupings or sister-DMA fallback
 
 **Feature Importance** (from driver screening):
@@ -114,7 +114,7 @@ static_df, crm_df = load_demographics_with_typing()
 # static_df (one row per store):
 #   Keys: profit_center_nbr
 #   Columns: population_20min, population_30min, median_income_20min,
-#            total_households, drive_time_70pct, bobs_stores_nearby, etc.
+#            total_households, drive_time_70pct, own_stores_nearby, etc.
 
 # crm_df (time-varying customer mix):
 #   Keys: profit_center_nbr, channel_norm, week_start
@@ -179,7 +179,7 @@ Raw Data Sources (DATA_DIR)
     │                   └─> Parse categorical → percentage columns
     │                       └─> [static_df, crm_df]
     │
-    └─> BDF Data Model Master Tables.xlsx
+    └─> master_tables.xlsx
             └─> load_store_master()
             └─> load_market_region_map()
             └─> load_yougov_dma_map()
@@ -231,20 +231,14 @@ Several functions maintain legacy aliases for existing feature pipelines:
 
 ### Awareness Data Coverage (Epic 1 [DATA-03])
 
-From `AWARENESS_COVERAGE_REPORT.md`:
-- **Total Active Stores**: 356
-- **Stores WITH Awareness**: 325 (91.3%)
-- **Operational Stores** (excl. CORPORATE): 336
-- **Operational WITH Awareness**: 325 (96.7%)
+Coverage is checked per data load: every operational store should map to an
+awareness market through YOUGOV_DMA_MAP; stores without a mapping use the
+fallback described below.
 
 **Status**: VALIDATED - READY FOR EPIC 4
 
-**Unmapped Stores** (7 total):
-- CHAMPAIGN/SPRINGFIELD (2 stores) → Map to "Midwest Single DMAs"
-- SPARTANBURG/ASHEVILLE (2 stores) → Map to "Southeast Single DMAs"
-- DAVENPORT (1 store) → Map to "Midwest Single DMAs"
-- PEORIA (1 store) → Map to "Midwest Single DMAs"
-- Plus 1 additional store
+**Unmapped Stores**: stores whose market_city has no awareness market are mapped to the
+matching regional "Single DMAs" group.
 
 **Fallback Strategy**: Sister-DMA or regional average for unmapped stores
 
@@ -310,9 +304,8 @@ stores = load_store_master()
 
 ## Related Documentation
 
-- **Project Plan**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/PROJECT_PLAN.md`
-- **Awareness Coverage Report**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/data_ingestion/AWARENESS_COVERAGE_REPORT.md`
-- **Core I/O Functions**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/io_utils.py`
+- **Project Plan**: `api/app/regressor/PROJECT_PLAN.md`
+- **Core I/O Functions**: `api/app/regressor/io_utils.py`
 
 ---
 

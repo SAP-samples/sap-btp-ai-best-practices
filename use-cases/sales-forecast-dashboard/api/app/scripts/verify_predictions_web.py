@@ -22,16 +22,18 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 api_dir = os.path.dirname(os.path.dirname(script_dir))
 sys.path.insert(0, api_dir)
 
-from dotenv import load_dotenv
-load_dotenv()
+from app.env import load_app_env
 
-from app.agent.hana_loader import get_hana_connection, close_connection
+# Load environment variables from api/.env
+load_app_env()
+
+from app.agent.hana_loader import close_connection, get_hana_connection, get_hana_schema
 
 
 def get_table_schema(table_name: str) -> list:
     """Get column names and types for a table."""
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     query = f"""
         SELECT COLUMN_NAME, DATA_TYPE_NAME, LENGTH, IS_NULLABLE
@@ -51,7 +53,7 @@ def get_table_schema(table_name: str) -> list:
 def get_table_row_count(table_name: str) -> int:
     """Get row count for a table."""
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     query = f'SELECT COUNT(*) as cnt FROM "{schema}"."{table_name}"'
 
@@ -67,7 +69,7 @@ def get_table_row_count(table_name: str) -> int:
 def get_sample_rows(table_name: str, limit: int = 3) -> None:
     """Get sample rows from a table."""
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     query = f'SELECT * FROM "{schema}"."{table_name}" LIMIT {limit}'
 
@@ -82,7 +84,7 @@ def get_sample_rows(table_name: str, limit: int = 3) -> None:
 def export_to_csv(table_name: str, output_path: str, limit: int = None, store_id: int = None):
     """Export table to CSV with optional filters."""
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     conditions = []
     if store_id:

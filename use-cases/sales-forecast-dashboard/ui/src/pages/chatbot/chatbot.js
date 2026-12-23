@@ -29,10 +29,11 @@ import "@ui5/webcomponents-icons/dist/doc-attachment.js";
 import "@ui5/webcomponents-icons/dist/download.js";
 
 /* API */
-import { request, getFileUrl } from "../../services/api.js";
+import { request, requestBlob } from "../../services/api.js";
 
 /* Markdown parsing */
-import { marked } from "marked";
+import { renderMarkdown } from "../../utils/markdown.js";
+import { escapeHtml } from "../../utils/html.js";
 
 // Session state - persisted across messages
 let sessionId = null;
@@ -171,8 +172,11 @@ export default function initChatbotPage() {
 
     const textEl = document.createElement("div");
     textEl.className = "message-text";
-    // Parse markdown to HTML (supports tables, bold, lists, etc.)
-    textEl.innerHTML = marked.parse(text);
+    // Parse markdown to HTML (supports tables, bold, lists, etc.). The text comes
+    // from the LLM agent (and can echo prompt-injected content), so the HTML is
+    // sanitized before insertion: no scripts, event handlers or javascript: URLs
+    // (finding F22-02415).
+    textEl.innerHTML = renderMarkdown(text);
     contentDiv.appendChild(textEl);
 
     // Render attachments if present
@@ -181,23 +185,37 @@ export default function initChatbotPage() {
       attachmentsDiv.className = "message-attachments";
 
       for (const attachment of attachments) {
-        const fullUrl = getFileUrl(attachment.filename);
+        // Files are fetched through the API client (session cookie / CSRF in
+        // the private build, single-use ticket in the public build) and shown
+        // through a local object URL; a plain <img src> or <a href> request
+        // could not authenticate in the public build.
+        const fileEndpoint = `/api/chatbot/files/${encodeURIComponent(attachment.filename)}`;
 
         if (attachment.file_type === "image") {
           // Image: display inline with click-to-enlarge
           const img = document.createElement("img");
-          img.src = fullUrl;
           img.alt = attachment.filename;
           img.className = "attachment-image";
-          img.loading = "lazy";
-          img.addEventListener("click", () => openLightbox(fullUrl));
           attachmentsDiv.appendChild(img);
+          requestBlob(fileEndpoint)
+            .then((blob) => {
+              const objectUrl = URL.createObjectURL(blob);
+              img.src = objectUrl;
+              img.addEventListener("click", () => openLightbox(objectUrl));
+            })
+            .catch((error) => {
+              console.error("Could not load image attachment:", error);
+              img.alt = `${attachment.filename} (could not be loaded)`;
+            });
         } else {
-          // CSV/PDF: download button
+          // CSV/PDF/DOCX: download button (fetched on click)
           const downloadLink = document.createElement("a");
-          downloadLink.href = fullUrl;
-          downloadLink.download = attachment.filename;
+          downloadLink.href = "#";
           downloadLink.className = "attachment-download";
+          downloadLink.addEventListener("click", (event) => {
+            event.preventDefault();
+            downloadAttachment(fileEndpoint, attachment.filename);
+          });
 
           const downloadIcon = document.createElement("ui5-icon");
           const iconName =
@@ -226,6 +244,31 @@ export default function initChatbotPage() {
     chatMessages.appendChild(messageDiv);
     if (stickToBottom) {
       chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+  }
+
+  /**
+   * Download one agent-generated file through the API client.
+   *
+   * @param {string} endpoint API path of the file.
+   * @param {string} filename Name offered to the browser's save dialog.
+   * @returns {Promise<void>} Resolves once the download has been started.
+   */
+  async function downloadAttachment(endpoint, filename) {
+    try {
+      const blob = await requestBlob(endpoint);
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      // Give the browser time to start the download before releasing the URL.
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (error) {
+      console.error("Attachment download failed:", error);
+      addMessage(`The file ${filename} could not be downloaded (${error.message}).`, "assistant");
     }
   }
 
@@ -276,12 +319,12 @@ export default function initChatbotPage() {
     contextDiv.innerHTML = `
       <div class="context-header">
         <ui5-icon name="simulate"></ui5-icon>
-        <span>Analyzing Scenario: <strong>${scenario.scenario_name}</strong></span>
+        <span>Analyzing Scenario: <strong>${escapeHtml(scenario.scenario_name)}</strong></span>
       </div>
       <div class="context-details">
-        <span>Channel: ${scenario.channel}</span>
-        <span>Horizon: Week ${scenario.time_window.horizon_start}-${scenario.time_window.horizon_end}</span>
-        <span>Modifications: ${scenario.modifications.length}</span>
+        <span>Channel: ${escapeHtml(scenario.channel)}</span>
+        <span>Horizon: Week ${escapeHtml(scenario.time_window.horizon_start)}-${escapeHtml(scenario.time_window.horizon_end)}</span>
+        <span>Modifications: ${escapeHtml(scenario.modifications.length)}</span>
       </div>
     `;
     // Insert before chat messages

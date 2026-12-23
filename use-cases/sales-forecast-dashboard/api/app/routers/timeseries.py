@@ -4,14 +4,14 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..security import get_api_key
+from ..security import require_user
 from ..models.forecast import StoreTimeseries, DMATimeseries
 from ..services.data_service import get_store_timeseries, get_dma_timeseries
 
 router = APIRouter(
     prefix="/timeseries",
     tags=["timeseries"],
-    dependencies=[Depends(get_api_key)],
+    dependencies=[Depends(require_user)],
 )
 
 

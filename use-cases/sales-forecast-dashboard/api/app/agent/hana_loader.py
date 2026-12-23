@@ -5,30 +5,36 @@ Provides centralized functions to load data from SAP HANA database.
 This module replaces file-based loading with database queries while
 maintaining the same API as the original io_utils functions.
 
-Connection is configured via environment variables:
-- hana_address: HANA server address
-- hana_port: HANA port (default 443)
-- hana_user: Database user
-- hana_password: Database password
-- hana_encrypt: Use encryption (default 'true')
-- HANA_SCHEMA: Target schema (default 'AICOE')
+Connection credentials come from the bound ``hana`` service, never from
+environment variables (see docs/service-bindings.md):
+- Cloud Foundry: the user-provided service tagged ``hana`` in VCAP_SERVICES,
+  holding host, port, user, password and an optional schema.
+- Local development: the same entry in the gitignored vcap-local.json written
+  by scripts/setup_local_bindings.py.
+TLS with certificate validation is always on. The binding's optional
+``schema`` holds the application tables; when it is empty, the login user's
+own schema is used. This lets the app log in as one user (e.g. a technical
+user) while reading and writing another schema. See get_hana_schema().
 """
 
 from __future__ import annotations
 
 import logging
-import os
+from datetime import date, datetime
 from functools import lru_cache
 from typing import List, Optional
 
 import pandas as pd
-from dotenv import load_dotenv
 
-# Load environment variables
-load_dotenv()
+from app.env import load_app_env
+
+# Load non-secret settings from api/.env (no-op when the file is absent, e.g. on CF)
+load_app_env()
 
 # HANA imports
 from hana_ml import ConnectionContext
+from app.integrations.hana_db import hana_connection_kwargs, hana_schema
+from app.integrations.service_bindings import get_hana_credentials
 from app.services.memory_monitor import collect_dataframe_with_memory_logging
 
 
@@ -166,18 +172,47 @@ def parse_fiscal_int(value) -> Optional[int]:
 _connection: Optional[ConnectionContext] = None
 
 
+def get_hana_schema() -> str:
+    """
+    Resolve the HANA schema that holds the application tables.
+
+    HANA has no per-user "default schema" setting: unqualified names resolve
+    against the login user's own schema. The binding's optional ``schema``
+    decouples the two so the app can log in as one user and work in another
+    schema. All schema-qualified queries and the connection's current schema
+    use this single value.
+
+    Resolution order:
+        1. ``schema`` of the bound ``hana`` service, when non-empty.
+        2. The binding's ``user`` upper-cased, i.e. the login user's own
+           schema (HANA stores unquoted user/schema names in upper case).
+
+    Returns:
+        str: Schema name, e.g. "APP_SCHEMA".
+
+    Raises:
+        BindingConfigurationError: HANA is not bound or the binding is invalid.
+    """
+    return hana_schema(get_hana_credentials())
+
+
 def get_hana_connection() -> ConnectionContext:
     """
-    Get or create HANA connection.
+    Get or create the HANA connection.
 
     Uses a cached connection for efficiency. The connection is created
     on first call and reused for subsequent calls.
+
+    Credentials come from the ``hana`` service binding
+    (:func:`app.integrations.hana_db.hana_connection_kwargs`): TLS with
+    certificate validation, and ``currentSchema`` set to get_hana_schema()
+    when the binding defines a schema.
 
     Returns:
         ConnectionContext: Active HANA connection
 
     Raises:
-        ValueError: If required environment variables are not set
+        BindingConfigurationError: If HANA is not bound or the binding is invalid
         Exception: If connection fails
     """
     global _connection
@@ -191,33 +226,7 @@ def get_hana_connection() -> ConnectionContext:
             # Connection is dead, recreate
             _connection = None
 
-    hana_address = os.getenv('hana_address')
-    if not hana_address:
-        raise ValueError(
-            "HANA connection not configured. "
-            "Set hana_address, hana_user, and hana_password environment variables."
-        )
-
-    hana_port = int(os.getenv('hana_port', 443))
-    hana_user = os.getenv('hana_user')
-    hana_password = os.getenv('hana_password')
-    hana_encrypt = os.getenv('hana_encrypt', 'true').lower() == 'true'
-    hana_schema = os.getenv('HANA_SCHEMA', 'AICOE')
-
-    if not hana_user or not hana_password:
-        raise ValueError(
-            "HANA credentials not configured. "
-            "Set hana_user and hana_password environment variables."
-        )
-
-    _connection = ConnectionContext(
-        address=hana_address,
-        port=hana_port,
-        user=hana_user,
-        password=hana_password,
-        encrypt=hana_encrypt,
-        current_schema=hana_schema,
-    )
+    _connection = ConnectionContext(**hana_connection_kwargs())
 
     return _connection
 
@@ -231,6 +240,53 @@ def close_connection() -> None:
         except Exception:
             pass
         _connection = None
+
+
+# =============================================================================
+# SQL Literal Helpers
+# =============================================================================
+# Filter values (dates, DMA names, channels) can originate from agent tool
+# arguments, i.e. from LLM output. They are never interpolated raw into SQL
+# (finding F22-02426): dates must parse as real dates and strings are quoted
+# with doubled single quotes.
+
+def sql_date_literal(value: object) -> str:
+    """
+    Return a validated, quoted SQL date literal.
+
+    Args:
+        value: A ``datetime.date``/``datetime.datetime`` or a string in
+            ``YYYY-MM-DD`` format (a time part after the date is not allowed).
+
+    Returns:
+        str: The literal, e.g. ``'2025-01-06'``.
+
+    Raises:
+        ValueError: The value is not a valid calendar date.
+    """
+    if isinstance(value, datetime):
+        return f"'{value.date().isoformat()}'"
+    if isinstance(value, date):
+        return f"'{value.isoformat()}'"
+    text = str(value).strip()
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError(f"Invalid date {text[:20]!r}; expected YYYY-MM-DD") from None
+    return f"'{parsed.isoformat()}'"
+
+
+def sql_string_literal(value: object) -> str:
+    """
+    Return a quoted SQL string literal with single quotes escaped.
+
+    Args:
+        value: Any value; it is converted with ``str()``.
+
+    Returns:
+        str: The literal, e.g. ``'O''HARE'`` for ``O'HARE``.
+    """
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 # =============================================================================
@@ -300,7 +356,7 @@ def load_table(
         DataFrame with table data
     """
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     # Build column selection
     col_str = ", ".join(columns) if columns else "*"
@@ -393,6 +449,7 @@ def load_store_master() -> pd.DataFrame:
         - latitude, longitude: Coordinates
         - date_opened: Opening date
         - is_outlet: Outlet store flag
+        - location_type: Store, Outlet or DC
         - merchandising_sf: Merchandising square footage
         - proforma_annual_sales: Expected annual sales
     """
@@ -412,6 +469,7 @@ def load_store_master() -> pd.DataFrame:
         'DATE_OPENED': 'date_opened',
         'DATE_CLOSED': 'date_closed',
         'OUTLET': 'is_outlet',
+        'LOCATION_TYPE': 'location_type',  # Store / Outlet / DC; get_bm_stores() drops DCs
         'MERCHANDISING_SF': 'merchandising_sf',
         'STORE_DESIGN_SF': 'store_design_sf',
         'PROFORMA_SALES': 'proforma_annual_sales',
@@ -616,12 +674,10 @@ def _build_model_b_conditions(
         conditions.append(f"PROFIT_CENTER_NBR IN ({ids_str})")
 
     if channel:
-        escaped_channel = channel.upper().replace("'", "''")
-        conditions.append(f"CHANNEL = '{escaped_channel}'")
+        conditions.append(f"CHANNEL = {sql_string_literal(channel.upper())}")
 
     if origin_week_date:
-        escaped_origin = origin_week_date.replace("'", "''")
-        conditions.append(f"ORIGIN_WEEK_DATE = '{escaped_origin}'")
+        conditions.append(f"ORIGIN_WEEK_DATE = {sql_date_literal(origin_week_date)}")
 
     if min_horizon is not None:
         conditions.append(f"HORIZON >= {int(min_horizon)}")
@@ -652,7 +708,7 @@ def load_model_b_origin_summary(
         DataFrame with ``origin_week_date``, ``max_target_week_date``, and
         ``horizon_count`` columns.
     """
-    schema = os.getenv("HANA_SCHEMA", "AICOE")
+    schema = get_hana_schema()
     conditions = _build_model_b_conditions(
         profit_center_nbrs=profit_center_nbrs,
         channel=channel,
@@ -689,7 +745,7 @@ def load_model_b_last_origin_by_store(
     Returns:
         DataFrame with ``profit_center_nbr`` and ``last_origin_week_date``.
     """
-    schema = os.getenv("HANA_SCHEMA", "AICOE")
+    schema = get_hana_schema()
     conditions = _build_model_b_conditions(
         profit_center_nbrs=profit_center_nbrs,
         channel=channel,
@@ -774,7 +830,7 @@ def load_predictions_filtered(
         conditions.append(f"PROFIT_CENTER_NBR IN ({ids_str})")
 
     if min_target_date:
-        conditions.append(f"TARGET_WEEK_DATE >= '{min_target_date}'")
+        conditions.append(f"TARGET_WEEK_DATE >= {sql_date_literal(min_target_date)}")
 
     if max_horizon is not None:
         conditions.append(f"HORIZON <= {int(max_horizon)}")
@@ -811,19 +867,19 @@ def get_unique_store_ids(
         List of unique profit_center_nbr values
     """
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
     table_name = "PREDICTIONS_BM" if channel.upper() == "B&M" else "PREDICTIONS_WEB"
 
     conditions = []
 
     if min_target_date:
-        conditions.append(f"TARGET_WEEK_DATE >= '{min_target_date}'")
+        conditions.append(f"TARGET_WEEK_DATE >= {sql_date_literal(min_target_date)}")
 
     if max_horizon is not None:
         conditions.append(f"HORIZON <= {int(max_horizon)}")
 
     if dmas:
-        dma_str = ", ".join(f"'{d}'" for d in dmas)
+        dma_str = ", ".join(sql_string_literal(d) for d in dmas)
         conditions.append(f"DMA IN ({dma_str})")
 
     where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
@@ -873,6 +929,7 @@ def load_store_master_filtered(
         'DATE_OPENED': 'date_opened',
         'DATE_CLOSED': 'date_closed',
         'OUTLET': 'is_outlet',
+        'LOCATION_TYPE': 'location_type',  # Store / Outlet / DC; get_bm_stores() drops DCs
         'MERCHANDISING_SF': 'merchandising_sf',
         'STORE_DESIGN_SF': 'store_design_sf',
         'PROFORMA_SALES': 'proforma_annual_sales',
@@ -936,7 +993,7 @@ def insert_predictions_bm(
         return 0
 
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     # Get column names from DataFrame (convert to uppercase for HANA)
     columns = predictions_df.columns.tolist()
@@ -1006,12 +1063,12 @@ def delete_predictions_by_date_range(
         Number of rows deleted
     """
     cc = get_hana_connection()
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
-    conditions = [f"TARGET_WEEK_DATE >= '{min_target_date}'"]
+    conditions = [f"TARGET_WEEK_DATE >= {sql_date_literal(min_target_date)}"]
 
     if max_target_date:
-        conditions.append(f"TARGET_WEEK_DATE <= '{max_target_date}'")
+        conditions.append(f"TARGET_WEEK_DATE <= {sql_date_literal(max_target_date)}")
 
     if profit_center_nbrs:
         ids_str = ",".join(str(int(i)) for i in profit_center_nbrs)
@@ -1059,6 +1116,7 @@ def clear_cache() -> None:
 __all__ = [
     # Connection
     "get_hana_connection",
+    "get_hana_schema",
     "close_connection",
     # Generic queries
     "query_to_dataframe",

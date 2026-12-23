@@ -471,7 +471,7 @@ def get_dma_diagnostic(
         - comparison: Summary if multiple DMAs requested
 
     Example:
-        >>> get_dma_diagnostic(channel="B&M", dma_names=["BOSTON/NH", "NEW YORK"])
+        >>> get_dma_diagnostic(channel="B&M", dma_names=["Dresden Ost", "Berlin West"])
         {"status": "success", "dmas": [...], "comparison": {...}}
     """
     try:
@@ -739,7 +739,7 @@ def get_underperforming_stores(
         - summary_by_type: Aggregation by outlet/non-outlet
 
     Example:
-        >>> get_underperforming_stores(channel="B&M", dma_filter=["BOSTON/NH"], yoy_threshold=-3.0)
+        >>> get_underperforming_stores(channel="B&M", dma_filter=["Dresden Ost"], yoy_threshold=-3.0)
         {"status": "success", "total_underperforming": 5, "stores": [...]}
     """
     try:

@@ -3,6 +3,12 @@ Common utilities for the forecasting agent.
 
 Provides LLM factory functions using SAP Generative AI Hub
 LangChain proxy wrappers.
+
+Every model is built with the process-wide Gen AI Hub proxy client from
+:func:`app.integrations.ai_core.get_genai_proxy_client`, which is
+authenticated with the bound SAP AI Core service (Cloud Foundry
+VCAP_SERVICES, or vcap-local.json locally). No AICORE_* environment variable
+is read.
 """
 
 from __future__ import annotations
@@ -10,11 +16,11 @@ from __future__ import annotations
 import os
 from typing import Literal, Optional
 
-from dotenv import load_dotenv
+from app.env import load_app_env
+from app.integrations.ai_core import get_genai_proxy_client
 
-# Load credentials from the project-root .env
-load_dotenv()
-
+# Load non-secret agent settings from api/.env (no-op when the file is absent)
+load_app_env()
 
 
 def make_llm(
@@ -44,14 +50,22 @@ def make_llm(
     -------
     BaseChatModel
         LangChain-compatible chat model
+
+    Raises
+    ------
+    BindingConfigurationError
+        If the AI Core service is not bound or its binding is incomplete.
     """
+    # One shared proxy client authenticated with the AI Core binding.
+    proxy_client = get_genai_proxy_client()
+
     if provider == "openai":
         from gen_ai_hub.proxy.langchain.openai import ChatOpenAI  # type: ignore
 
         # GPT-5 does not use max_tokens or temperature parameters
         is_gpt5 = model_name.lower() == "gpt-5"
 
-        kwargs = {"proxy_model_name": model_name}
+        kwargs = {"proxy_model_name": model_name, "proxy_client": proxy_client}
         if not is_gpt5:
             kwargs["temperature"] = temperature
             kwargs["max_tokens"] = max_tokens
@@ -62,6 +76,7 @@ def make_llm(
 
         return init_llm(
             model_name,
+            proxy_client=proxy_client,
             temperature=temperature,
             max_tokens=max_tokens,
             top_p=top_p if top_p is not None else 1.0,
@@ -74,10 +89,11 @@ def make_llm(
             model_name=model_name,
             temperature=temperature,
             max_output_tokens=max_tokens,
+            proxy_client=proxy_client,
         )
         chat.genaihub_client = GenerativeModel(
             model_name=model_name,
-            proxy_client=None,
+            proxy_client=proxy_client,
         )
         return chat
     else:

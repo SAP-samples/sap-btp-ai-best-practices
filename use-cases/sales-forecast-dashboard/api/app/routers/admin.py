@@ -1,11 +1,14 @@
 """Admin API routes for maintenance operations."""
 
 import logging
+import threading
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from ..security import get_api_key
+from ..errors import log_error
+from ..security import require_user
 from ..services.memory_monitor import build_memory_snapshot
 
 logger = logging.getLogger(__name__)
@@ -13,7 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/admin",
     tags=["admin"],
-    dependencies=[Depends(get_api_key)],
+    dependencies=[Depends(require_user)],
 )
 
 
@@ -38,9 +41,22 @@ _regeneration_state = {
     "last_result": None,
 }
 
+# Held for the whole duration of one regeneration. Acquired without blocking
+# by the endpoint, so two concurrent calls can never both start a run (the
+# former check-then-set on "is_running" let them; finding F22-02431).
+_regeneration_lock = threading.Lock()
+
 
 def _run_regeneration(skip_timeseries: bool = False):
-    """Background task to run data regeneration."""
+    """Run the data regeneration and release the regeneration lock afterwards.
+
+    The caller must already hold ``_regeneration_lock``. Errors are logged
+    with a reference id; the stored result exposes only that id, never the
+    exception text (finding F22-02410).
+
+    Args:
+        skip_timeseries: Skip timeseries file generation (faster, for testing).
+    """
     global _regeneration_state
 
     from datetime import datetime
@@ -58,10 +74,14 @@ def _run_regeneration(skip_timeseries: bool = False):
         _regeneration_state["last_result"] = result
         logger.info(f"Data regeneration completed: {result}")
     except Exception as e:
-        logger.error(f"Data regeneration failed: {e}")
-        _regeneration_state["last_result"] = {"status": "error", "error": str(e)}
+        reference = log_error(logger, "Data regeneration failed", e)
+        _regeneration_state["last_result"] = {
+            "status": "error",
+            "error": f"Data regeneration failed (reference {reference})",
+        }
     finally:
         _regeneration_state["is_running"] = False
+        _regeneration_lock.release()
 
 
 @router.post("/regenerate-data", response_model=RegenerateResponse)
@@ -89,17 +109,18 @@ async def regenerate_dashboard_data(
     """
     global _regeneration_state
 
-    # Check if already running
-    if _regeneration_state["is_running"]:
+    # Atomically claim the single regeneration slot (released by _run_regeneration).
+    if not _regeneration_lock.acquire(blocking=False):
         raise HTTPException(
             status_code=409,
             detail="Data regeneration is already in progress. Check /admin/regenerate-status for updates."
         )
 
     if sync:
-        # Run synchronously (blocking)
+        # Run synchronously, in a worker thread so the event loop keeps
+        # serving other requests (finding F22-02416).
         logger.info("Running data regeneration synchronously...")
-        _run_regeneration(skip_timeseries=skip_timeseries)
+        await run_in_threadpool(_run_regeneration, skip_timeseries)
 
         result = _regeneration_state["last_result"]
         if result and result.get("status") == "error":

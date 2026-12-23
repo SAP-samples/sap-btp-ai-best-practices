@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from app.agent.paths import unique_file_stamp
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -415,7 +416,7 @@ def export_scenario_data(
         {"status": "exported", "files": [...], "scenarios_exported": [...]}
     """
     session = get_session()
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = unique_file_stamp()  # unique per call (F22-02428)
     output_dir = Path(__file__).parent.parent / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
 

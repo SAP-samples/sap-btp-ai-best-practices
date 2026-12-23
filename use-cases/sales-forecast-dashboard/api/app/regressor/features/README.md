@@ -1,8 +1,8 @@
 # Feature Engineering Module
 
-**Location:** `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/features/`
+**Location:** `api/app/regressor/features/`
 
-**Purpose:** Feature engineering primitives for Bob's sales forecasting system. This module implements a dual-architecture approach with Model A (actionable/explainability) and Model B (production/full accuracy).
+**Purpose:** Feature engineering primitives for sales forecasting system. This module implements a dual-architecture approach with Model A (actionable/explainability) and Model B (production/full accuracy).
 
 ---
 

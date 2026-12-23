@@ -8,7 +8,7 @@ and makes future path changes easier to manage.
 The input/ directory contains all data files and model checkpoints
 required for the agent to function:
 - model_b.csv: Historical features for forecasting
-- BDF Data Model Master Tables.xlsx: Store master, DMA mappings
+- master tables workbook (file name from app.source_settings): Store master, DMA mappings
 - budget_marketing.xlsx: Marketing budget by DMA
 - Awareness_Consideration_2022-2025.xlsx: Brand awareness metrics
 - checkpoints/: Model checkpoint files (.cbm)
@@ -18,7 +18,11 @@ Environment Variables:
 - CHECKPOINT_DIR: Override the checkpoints directory
 """
 import os
+import secrets
+from datetime import datetime
 from pathlib import Path
+
+from app.source_settings import get_source_settings
 
 # Base directory for agent inputs - can be overridden via environment
 _default_input_dir = Path(__file__).parent / "input"
@@ -26,7 +30,8 @@ AGENT_INPUT_DIR = Path(os.getenv("AGENT_INPUT_DIR", str(_default_input_dir)))
 
 # Data files
 MODEL_B_PATH = AGENT_INPUT_DIR / "model_b.csv"
-MASTER_TABLES_PATH = AGENT_INPUT_DIR / "BDF Data Model Master Tables.xlsx"
+# File name is provider-specific; app.source_settings supplies it (generic default).
+MASTER_TABLES_PATH = AGENT_INPUT_DIR / get_source_settings().master_tables_file
 BUDGET_PATH = AGENT_INPUT_DIR / "budget_marketing.xlsx"
 AWARENESS_PATH = AGENT_INPUT_DIR / "Awareness_Consideration_2022-2025.xlsx"
 PREDICTIONS_BM_PATH = AGENT_INPUT_DIR / "predictions_bm.csv"
@@ -56,7 +61,7 @@ def get_checkpoint_dir() -> Path:
 
 
 def get_master_tables_path() -> Path:
-    """Get the path to BDF Data Model Master Tables.xlsx."""
+    """Get the path to the master tables workbook (see app.source_settings)."""
     return MASTER_TABLES_PATH
 
 
@@ -73,6 +78,21 @@ def get_awareness_path() -> Path:
 def get_predictions_bm_path() -> Path:
     """Get the path to predictions_bm.csv."""
     return PREDICTIONS_BM_PATH
+
+
+def unique_file_stamp() -> str:
+    """Return a timestamp plus a random suffix for generated file names.
+
+    Several users share the output directory. A timestamp alone repeats when
+    two exports run in the same second, so concurrent requests would
+    overwrite or read each other's files, and names would be guessable
+    (finding F22-02428). The 8 random hex characters make every name unique
+    and unpredictable.
+
+    Returns:
+        str: e.g. ``"20251222_103045_9f2c4a1b"``.
+    """
+    return f"{datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(4)}"
 
 
 def get_output_dir() -> Path:
@@ -97,4 +117,5 @@ __all__ = [
     "get_awareness_path",
     "get_predictions_bm_path",
     "get_output_dir",
+    "unique_file_stamp",
 ]

@@ -1,0 +1,35 @@
+{
+  "_comment": "Service instance NAMES only (no secrets). Read by scripts/setup_local_bindings.py and deploy.sh. Empty target values mean: use the current `cf target`. Set AICORE_SERVICE_NAME in api/.env to the name of the SAP AI Core instance in your space (cf services), or replace __AICORE_INSTANCE__ here. See docs/service-bindings.md.",
+  "target": {
+    "api": "",
+    "org": "",
+    "space": ""
+  },
+  "services": {
+    "aicore": {
+      "name": "__AICORE_INSTANCE__",
+      "label": "aicore",
+      "key": "sales-forecast-dashboard-local-aicore",
+      "local": true
+    },
+    "hana": {
+      "name": "sales-forecast-dashboard-hana",
+      "label": "user-provided",
+      "tags": ["hana"],
+      "local": true
+    },
+    "xsuaa": {
+      "name": "sales-forecast-dashboard-xsuaa",
+      "label": "xsuaa",
+      "local": false,
+      "deployments": ["private"]
+    },
+    "public-proxy": {
+      "name": "sales-forecast-dashboard-public-proxy",
+      "label": "user-provided",
+      "tags": ["sales-forecast-dashboard-public-proxy"],
+      "local": false,
+      "deployments": ["public"]
+    }
+  }
+}

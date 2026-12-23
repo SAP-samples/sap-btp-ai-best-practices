@@ -6,42 +6,44 @@ This script queries HANA directly to compare:
 2. TOP_FEATURES_PRED_LOG_SALES (raw SHAP string)
 3. Origin week and horizon values
 4. Business feature values
+
+The HANA connection comes from app.agent.hana_loader, so it uses the same
+HANA_ADDRESS / HANA_PORT / HANA_USER / HANA_PASSWORD / HANA_ENCRYPT and
+optional HANA_SCHEMA settings as the API.
+
+Run from the api directory:
+    cd sales-forecast-dashboard/api
+    python -m app.scripts.verify_shap_data
 """
 
-import os
 import sys
 from pathlib import Path
 
 import pandas as pd
-from dotenv import load_dotenv
 
-# Load environment variables
-env_path = Path(__file__).parent.parent.parent / ".env"
-load_dotenv(env_path)
+# Make the api directory importable when run as a plain script
+api_dir = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(api_dir))
 
-# Direct HANA connection
-from hana_ml import ConnectionContext
+from app.env import load_app_env
 
+# Load environment variables from api/.env
+load_app_env()
 
-def get_connection():
-    """Create HANA connection from environment variables."""
-    return ConnectionContext(
-        address=os.getenv('hana_address'),
-        port=int(os.getenv('hana_port', 443)),
-        user=os.getenv('hana_user'),
-        password=os.getenv('hana_password'),
-        encrypt=os.getenv('hana_encrypt', 'true').lower() == 'true'
-    )
+from app.agent.hana_loader import get_hana_connection, get_hana_schema
 
 
 def query_to_dataframe(query: str) -> pd.DataFrame:
-    """Execute query and return DataFrame."""
-    conn = get_connection()
-    try:
-        df = conn.sql(query).collect()
-        return df
-    finally:
-        conn.close()
+    """
+    Execute a SQL query through the shared HANA connection.
+
+    Args:
+        query: SQL query string.
+
+    Returns:
+        pandas DataFrame with the query results.
+    """
+    return get_hana_connection().sql(query).collect()
 
 
 def parse_shap_string(shap_str: str) -> dict:
@@ -67,7 +69,7 @@ def parse_shap_string(shap_str: str) -> dict:
 
 def query_store_data(store_id: int, target_date: str, channel: str = "B&M"):
     """Query HANA for store predictions on a specific date."""
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
     table_name = "PREDICTIONS_BM" if channel == "B&M" else "PREDICTIONS_WEB"
 
     query = f"""

@@ -91,6 +91,14 @@ def reset_current_session(token: contextvars.Token) -> None:
     _current_session.reset(token)
 
 
+class SessionNotFoundError(KeyError):
+    """Raised when a session id exists but belongs to another user.
+
+    Routers answer 404, exactly as for an unknown id, so session ids of other
+    users cannot be probed.
+    """
+
+
 @dataclass
 class UserSession:
     """
@@ -98,9 +106,15 @@ class UserSession:
 
     Combines a SessionManager with the LangGraph agent and checkpointer
     for multi-turn conversations.
+
+    ``owner_id`` is the validated user id (``AuthenticatedUser.user_id``) of
+    the caller that created the session. The store only returns a session to
+    the same user, so one user can never read, reset or delete another
+    user's conversation by guessing its id.
     """
 
     session_id: str
+    owner_id: Optional[str] = None
     created_at: datetime = field(default_factory=datetime.now)
     last_activity: datetime = field(default_factory=datetime.now)
 
@@ -111,8 +125,18 @@ class UserSession:
     _agent: Any = field(default=None, repr=False)
     _checkpointer: MemorySaver = field(default=None, repr=False)
 
+    # Names of files returned to the owner as chat attachments. Only these
+    # files may be downloaded through GET /api/chatbot/files/{filename}.
+    attachment_files: set = field(default_factory=set, repr=False)
+
     # Lock for thread safety
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    # Serializes queries of THIS session. The chat route runs agents in worker
+    # threads (other sessions run in parallel); two requests for the same
+    # session must not interleave its scenarios and messages. Separate from
+    # _lock, which get_agent() takes inside run_query().
+    _run_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self):
         """Initialize session manager if not provided."""
@@ -156,56 +180,56 @@ class UserSession:
             Result with final_response, tool_calls, and messages
         """
         self.touch()
+        with self._run_lock:
+            agent = self.get_agent()
+            config = {"configurable": {"thread_id": self.session_id}}
 
-        agent = self.get_agent()
-        config = {"configurable": {"thread_id": self.session_id}}
+            # Set this session as current for tools
+            token = set_current_session(self.session_manager)
+            try:
+                result = agent.invoke(
+                    {"messages": [HumanMessage(content=message)]},
+                    config=config,
+                )
 
-        # Set this session as current for tools
-        token = set_current_session(self.session_manager)
-        try:
-            result = agent.invoke(
-                {"messages": [HumanMessage(content=message)]},
-                config=config,
-            )
+                # Store messages in session manager for report generation
+                self.session_manager.set_messages(result["messages"])
 
-            # Store messages in session manager for report generation
-            self.session_manager.set_messages(result["messages"])
+                # Extract tool calls
+                tool_calls = []
+                for msg in result["messages"]:
+                    if hasattr(msg, "tool_calls") and msg.tool_calls:
+                        for tc in msg.tool_calls:
+                            tool_calls.append({
+                                "name": tc.get("name"),
+                                "args": tc.get("args", {}),
+                            })
 
-            # Extract tool calls
-            tool_calls = []
-            for msg in result["messages"]:
-                if hasattr(msg, "tool_calls") and msg.tool_calls:
-                    for tc in msg.tool_calls:
-                        tool_calls.append({
-                            "name": tc.get("name"),
-                            "args": tc.get("args", {}),
-                        })
-
-            # Get final response
-            final_message = result["messages"][-1]
-            if hasattr(final_message, "content"):
-                content = final_message.content
-                # Handle different content formats
-                if isinstance(content, str):
-                    final_response = content
-                elif isinstance(content, list):
-                    # Gemini/Vertex AI format
-                    final_response = "".join(
-                        part.get("text", "") if isinstance(part, dict) else str(part)
-                        for part in content
-                    )
+                # Get final response
+                final_message = result["messages"][-1]
+                if hasattr(final_message, "content"):
+                    content = final_message.content
+                    # Handle different content formats
+                    if isinstance(content, str):
+                        final_response = content
+                    elif isinstance(content, list):
+                        # Gemini/Vertex AI format
+                        final_response = "".join(
+                            part.get("text", "") if isinstance(part, dict) else str(part)
+                            for part in content
+                        )
+                    else:
+                        final_response = str(content)
                 else:
-                    final_response = str(content)
-            else:
-                final_response = str(final_message)
+                    final_response = str(final_message)
 
-            return {
-                "final_response": final_response,
-                "tool_calls": tool_calls,
-                "messages": result["messages"],
-            }
-        finally:
-            reset_current_session(token)
+                return {
+                    "final_response": final_response,
+                    "tool_calls": tool_calls,
+                    "messages": result["messages"],
+                }
+            finally:
+                reset_current_session(token)
 
     def get_info(self) -> Dict[str, Any]:
         """
@@ -300,7 +324,29 @@ class SessionStore:
         self._sessions: OrderedDict[str, UserSession] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get_or_create(self, session_id: str) -> UserSession:
+    @staticmethod
+    def _owned_by(session: Optional[UserSession], owner_id: Optional[str]) -> bool:
+        """
+        Check whether a session belongs to the given user.
+
+        Parameters
+        ----------
+        session : UserSession, optional
+            Session to check (None never matches).
+        owner_id : str, optional
+            Validated user id of the caller. None skips the check (internal
+            callers such as diagnostics and tests).
+
+        Returns
+        -------
+        bool
+            True when the session exists and the caller may use it.
+        """
+        if session is None:
+            return False
+        return owner_id is None or session.owner_id == owner_id
+
+    def get_or_create(self, session_id: str, owner_id: Optional[str] = None) -> UserSession:
         """
         Get existing session or create new one.
 
@@ -308,22 +354,32 @@ class SessionStore:
         ----------
         session_id : str
             Unique session identifier
+        owner_id : str, optional
+            Validated user id of the caller; stored on new sessions and
+            required to match on existing ones.
 
         Returns
         -------
         UserSession
             The user session
+
+        Raises
+        ------
+        SessionNotFoundError
+            The id belongs to a session of another user.
         """
         with self._lock:
             if session_id in self._sessions:
                 session = self._sessions[session_id]
+                if not self._owned_by(session, owner_id):
+                    raise SessionNotFoundError(session_id)
                 session.touch()
                 # Move to end (LRU)
                 self._sessions.move_to_end(session_id)
                 return session
 
             # Create new session
-            session = UserSession(session_id=session_id)
+            session = UserSession(session_id=session_id, owner_id=owner_id)
             self._sessions[session_id] = session
 
             # Evict oldest if at capacity
@@ -333,7 +389,7 @@ class SessionStore:
 
             return session
 
-    def get(self, session_id: str) -> Optional[UserSession]:
+    def get(self, session_id: str, owner_id: Optional[str] = None) -> Optional[UserSession]:
         """
         Get session by ID.
 
@@ -341,20 +397,25 @@ class SessionStore:
         ----------
         session_id : str
             Session identifier
+        owner_id : str, optional
+            Validated user id of the caller; a session of another user is
+            reported as not found.
 
         Returns
         -------
         Optional[UserSession]
-            The session, or None if not found
+            The session, or None if not found (or not owned by the caller)
         """
         with self._lock:
             session = self._sessions.get(session_id)
+            if not self._owned_by(session, owner_id):
+                return None
             if session:
                 session.touch()
                 self._sessions.move_to_end(session_id)
             return session
 
-    def delete(self, session_id: str) -> bool:
+    def delete(self, session_id: str, owner_id: Optional[str] = None) -> bool:
         """
         Delete a session.
 
@@ -362,14 +423,17 @@ class SessionStore:
         ----------
         session_id : str
             Session identifier
+        owner_id : str, optional
+            Validated user id of the caller; sessions of other users are
+            never deleted.
 
         Returns
         -------
         bool
-            True if deleted, False if not found
+            True if deleted, False if not found (or not owned by the caller)
         """
         with self._lock:
-            if session_id in self._sessions:
+            if self._owned_by(self._sessions.get(session_id), owner_id):
                 del self._sessions[session_id]
                 return True
             return False
@@ -394,9 +458,15 @@ class SessionStore:
                 del self._sessions[sid]
             return len(expired)
 
-    def list_sessions(self) -> List[Dict[str, Any]]:
+    def list_sessions(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
-        List all active sessions.
+        List active sessions.
+
+        Parameters
+        ----------
+        owner_id : str, optional
+            Validated user id of the caller; only that user's sessions are
+            listed. None lists every session (internal callers only).
 
         Returns
         -------
@@ -404,7 +474,35 @@ class SessionStore:
             List of session summaries
         """
         with self._lock:
-            return [session.get_info() for session in self._sessions.values()]
+            return [
+                session.get_info()
+                for session in self._sessions.values()
+                if self._owned_by(session, owner_id)
+            ]
+
+    def owns_file(self, filename: str, owner_id: Optional[str]) -> bool:
+        """
+        Check whether a generated file was returned to this user as an attachment.
+
+        Parameters
+        ----------
+        filename : str
+            Bare file name (no directory part).
+        owner_id : str, optional
+            Validated user id of the caller.
+
+        Returns
+        -------
+        bool
+            True when one of the caller's sessions lists the file in
+            ``attachment_files``.
+        """
+        with self._lock:
+            return any(
+                filename in session.attachment_files
+                for session in self._sessions.values()
+                if self._owned_by(session, owner_id)
+            )
 
     @property
     def active_count(self) -> int:
@@ -434,6 +532,7 @@ def get_session_store() -> SessionStore:
 
 
 __all__ = [
+    "SessionNotFoundError",
     "SessionStore",
     "UserSession",
     "get_session_store",

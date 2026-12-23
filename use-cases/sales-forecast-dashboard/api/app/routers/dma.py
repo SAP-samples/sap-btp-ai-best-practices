@@ -2,14 +2,14 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..security import get_api_key
+from ..security import require_user
 from ..models.forecast import DMA, DMASummaryResponse
 from ..services.data_service import get_dma_data, get_dma_by_name
 
 router = APIRouter(
     prefix="/dma",
     tags=["dma"],
-    dependencies=[Depends(get_api_key)],
+    dependencies=[Depends(require_user)],
 )
 
 

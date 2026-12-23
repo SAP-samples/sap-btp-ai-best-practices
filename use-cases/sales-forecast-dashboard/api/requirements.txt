@@ -4,6 +4,10 @@ uvicorn[standard]>=0.32.0
 python-dotenv>=1.0.0
 pydantic>=2.8.0
 
+# User authentication: validates XSUAA JWTs forwarded by the Application Router
+# (brings pyjwt, cryptography, cachetools)
+sap-xssec>=4.5.0
+
 # Agent dependencies - LangChain ecosystem
 # Pin versions to prevent pip backtracking during deployment
 # These versions are tested to work together with sap-ai-sdk-gen[all]

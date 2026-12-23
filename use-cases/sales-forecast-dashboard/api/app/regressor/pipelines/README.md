@@ -2,7 +2,7 @@
 
 ## Overview
 
-This folder contains the orchestration pipelines for the Bob's sales forecasting system. These pipelines coordinate the end-to-end workflow from raw feature data to production predictions with explainability insights.
+This folder contains the orchestration pipelines for the sales forecasting system. These pipelines coordinate the end-to-end workflow from raw feature data to production predictions with explainability insights.
 
 The forecasting system uses a dual-model architecture:
 - **Model A**: Business lever features for explainability (e.g., awareness metrics, marketing spend)

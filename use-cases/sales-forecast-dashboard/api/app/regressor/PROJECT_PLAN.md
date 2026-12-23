@@ -1,4 +1,4 @@
-# Engineering Project Plan: Bob's Sales Forecasting Model (Phase 1)
+# Engineering Project Plan: Sales Forecasting Model (Phase 1)
 
 This document outlines the step-by-step engineering plan to build the global forecasting system described in `ENGINEERING_INSTRUCTIONS.md`.
 
@@ -17,8 +17,8 @@ This document outlines the step-by-step engineering plan to build the global for
     *   **Usage:** Used to exclude stores from the Conversion Model training.
 
 *   **[DATA-03] Ingest DMA Brand Awareness / Consideration Feeds**
-    *   **Description:** Load awareness & consideration metrics from `Awareness_Consideration_2022-2025.xlsx`. Data structure: **7.4k rows = 39 aggregate market groupings × ~190 weeks** (not individual store-level). Use **YOUGOV_DMA_MAP** table (from Master Tables workbook, sheet 25) to cascade Market → Store DMA → individual stores. Provides 96.7% coverage for operational stores.
-    *   **Requirements:** Data is already weekly; forward-fill any gaps. Expose both awareness (required) and consideration (optional Tier 3) signals. For 7 stores without direct mapping (CHAMPAIGN/SPRINGFIELD, SPARTANBURG/ASHEVILLE, etc.), apply fallback to "Single DMAs" groupings or sister-DMA.
+    *   **Description:** Load awareness & consideration metrics from `Awareness_Consideration_2022-2025.xlsx`. Data structure: **7.4k rows = 39 aggregate market groupings × ~190 weeks** (not individual store-level). Use **YOUGOV_DMA_MAP** table (from Master Tables workbook, sheet 25) to cascade Market → Store DMA → individual stores. Covers most operational stores.
+    *   **Requirements:** Data is already weekly; forward-fill any gaps. Expose both awareness (required) and consideration (optional Tier 3) signals. For stores without direct mapping, apply fallback to "Single DMAs" groupings or sister-DMA.
     *   **Usage:** Awareness is now a top-15 WEB driver (Pooled ρ=+0.31) and must be present in the canonical training table.
 
 *   **[DATA-04] Land CRM Demographic Mix Tables**
@@ -86,7 +86,7 @@ This document outlines the step-by-step engineering plan to build the global for
     *   **Input:** Store opening dates and pairwise distances (from `prototype.geo`).
 
 *   **[FE-07] DMA Awareness & Consideration Features**
-    *   **Description:** Join the `[DATA-03]` market-group awareness to the canonical table. First, map stores to awareness markets via **YOUGOV_DMA_MAP** (store's market_city → Market), then join at `(Market, target_week)` granularity. Provide `brand_awareness_dma_score` (required) and `brand_consideration_dma_score` (optional). Handle 7 unmapped stores via "Single DMAs" groupings or sister-DMA fallback.
+    *   **Description:** Join the `[DATA-03]` market-group awareness to the canonical table. First, map stores to awareness markets via **YOUGOV_DMA_MAP** (store's market_city → Market), then join at `(Market, target_week)` granularity. Provide `brand_awareness_dma_score` (required) and `brand_consideration_dma_score` (optional). Handle unmapped stores via "Single DMAs" groupings or sister-DMA fallback.
     *   **Guidance:** Awareness should be treated as a static/slow-moving feature (Tier 1 for WEB, Tier 2 for B&M); FE correlations ≈ 0, so ensure it only leaks through cross-sectional columns. Data is already weekly; forward-fill gaps.
     *   **Validation:** Compare awareness correlations in the final feature set vs. driver screening benchmarks (Web Pooled ρ=+0.31, B&M Pooled ρ=+0.18) to confirm faithful ingestion. Verify 96.7%+ operational store coverage.
 

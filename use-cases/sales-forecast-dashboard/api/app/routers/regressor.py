@@ -9,11 +9,12 @@ Provides endpoints for forecasting model operations:
 """
 
 import logging
-import traceback
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..security import get_api_key
+from ..errors import internal_error
+from ..integrations.service_bindings import BindingConfigurationError
+from ..security import require_user
 from ..models.regressor import (
     GenerateRequest,
     GenerateResponse,
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/regressor",
     tags=["regressor"],
-    dependencies=[Depends(get_api_key)],
+    dependencies=[Depends(require_user)],
 )
 
 
@@ -83,17 +84,13 @@ async def generate(request: GenerateRequest):
     except HTTPException:
         raise
     except FileNotFoundError as e:
-        logger.error(f"File not found: {e}")
-        raise HTTPException(
-            status_code=404,
-            detail=f"File not found: {str(e)}",
-        )
+        # The path stays in the log; the client only learns that a file is missing.
+        raise internal_error("File not found in the regressor workspace", logger, e, status_code=404) from None
+    except BindingConfigurationError:
+        raise  # 503 with the binding hint (main.py)
     except Exception as e:
-        logger.error(f"Generate failed: {e}\n{traceback.format_exc()}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Generation failed: {str(e)}",
-        )
+        # Details (and the traceback) go to the log with a reference id only.
+        raise internal_error("Generation failed", logger, e) from None
 
 
 @router.post("/train", response_model=TrainResponse)
@@ -139,17 +136,13 @@ async def train(request: TrainRequest):
         )
 
     except FileNotFoundError as e:
-        logger.error(f"File not found: {e}")
-        raise HTTPException(
-            status_code=404,
-            detail=f"Input file not found: {str(e)}",
-        )
+        # The path stays in the log; the client only learns that a file is missing.
+        raise internal_error("Input file not found in the regressor workspace", logger, e, status_code=404) from None
+    except BindingConfigurationError:
+        raise  # 503 with the binding hint (main.py)
     except Exception as e:
-        logger.error(f"Training failed: {e}\n{traceback.format_exc()}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Training failed: {str(e)}",
-        )
+        # Details (and the traceback) go to the log with a reference id only.
+        raise internal_error("Training failed", logger, e) from None
 
 
 @router.post("/infer", response_model=InferResponse)
@@ -194,17 +187,13 @@ async def infer(request: InferRequest):
         )
 
     except FileNotFoundError as e:
-        logger.error(f"File not found: {e}")
-        raise HTTPException(
-            status_code=404,
-            detail=f"File not found: {str(e)}",
-        )
+        # The path stays in the log; the client only learns that a file is missing.
+        raise internal_error("File not found in the regressor workspace", logger, e, status_code=404) from None
+    except BindingConfigurationError:
+        raise  # 503 with the binding hint (main.py)
     except Exception as e:
-        logger.error(f"Inference failed: {e}\n{traceback.format_exc()}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Inference failed: {str(e)}",
-        )
+        # Details (and the traceback) go to the log with a reference id only.
+        raise internal_error("Inference failed", logger, e) from None
 
 
 @router.post("/evaluate", response_model=EvaluateResponse)
@@ -246,14 +235,10 @@ async def evaluate(request: EvaluateRequest):
     except HTTPException:
         raise
     except FileNotFoundError as e:
-        logger.error(f"File not found: {e}")
-        raise HTTPException(
-            status_code=404,
-            detail=f"Predictions file not found: {str(e)}",
-        )
+        # The path stays in the log; the client only learns that a file is missing.
+        raise internal_error("Predictions file not found in the regressor workspace", logger, e, status_code=404) from None
+    except BindingConfigurationError:
+        raise  # 503 with the binding hint (main.py)
     except Exception as e:
-        logger.error(f"Evaluation failed: {e}\n{traceback.format_exc()}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Evaluation failed: {str(e)}",
-        )
+        # Details (and the traceback) go to the log with a reference id only.
+        raise internal_error("Evaluation failed", logger, e) from None

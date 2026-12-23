@@ -2,7 +2,7 @@
 
 ## Overview
 
-This module provides SHAP-based model interpretation utilities for Bob's Sales Forecasting System. The explainability layer is a critical component that enables business stakeholders to understand which operational levers and contextual factors drive forecast predictions across different stores, channels, and time horizons.
+This module provides SHAP-based model interpretation utilities for Sales Forecasting System. The explainability layer is a critical component that enables business stakeholders to understand which operational levers and contextual factors drive forecast predictions across different stores, channels, and time horizons.
 
 The module supports the dual-model architecture employed by the forecasting system:
 - **Model A (Surrogate Model)**: Trained exclusively on business-actionable features for explainability

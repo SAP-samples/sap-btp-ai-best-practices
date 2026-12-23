@@ -53,7 +53,7 @@ def attach_awareness_features(
     Cascading Mechanism:
     1. Map store's market_city -> Market via YOUGOV_DMA_MAP
     2. Join awareness at (Market, target_col) granularity (target_week_date)
-    3. For 11 unmapped stores (CHAMPAIGN/SPRINGFIELD, SPARTANBURG/ASHEVILLE, etc.):
+    3. For stores whose market_city has no awareness market:
        - Apply sister-DMA fallback to "Single DMAs" groupings
     4. Forward-fill weekly gaps
 
@@ -192,7 +192,7 @@ def _map_stores_to_markets(
     store_to_market_city = store_master_df[[store_col, 'market_city']].drop_duplicates()
 
     # FIX: Normalize market_city to uppercase for case-insensitive join
-    # Store Master uses UPPERCASE (e.g., "ALBANY"), YOUGOV_DMA_MAP uses Title Case (e.g., "Albany")
+    # Store Master may use UPPERCASE (e.g., "ESSEN NORD"), YOUGOV_DMA_MAP Title Case (e.g., "Essen Nord")
     store_to_market_city = store_to_market_city.copy()
     store_to_market_city['market_city'] = store_to_market_city['market_city'].str.upper()
 
@@ -373,7 +373,7 @@ def _apply_sister_dma_fallback(
     """
     Apply sister-DMA fallback for stores without awareness mapping.
 
-    For 11 unmapped stores (CHAMPAIGN/SPRINGFIELD, SPARTANBURG/ASHEVILLE, etc.),
+    For stores without an awareness market mapping,
     map to appropriate "Single DMAs" regional groupings.
 
     Parameters

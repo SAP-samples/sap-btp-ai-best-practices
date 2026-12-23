@@ -809,7 +809,7 @@ python -m forecasting.regressor.scripts.evaluate --help
 
 ## Additional Resources
 
-- **Pipeline Documentation**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/pipelines/`
-- **Feature Engineering**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/features/`
-- **ETL Process**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/etl/`
-- **Project Plan**: `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/PROJECT_PLAN.md`
+- **Pipeline Documentation**: `api/app/regressor/pipelines/`
+- **Feature Engineering**: `api/app/regressor/features/`
+- **ETL Process**: `api/app/regressor/etl/`
+- **Project Plan**: `api/app/regressor/PROJECT_PLAN.md`

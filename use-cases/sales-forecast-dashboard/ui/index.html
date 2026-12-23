@@ -7,10 +7,14 @@
     <title>StoreSense AI</title>
     <link rel="stylesheet" href="/src/style.css" />
 
+    <!-- Third-party files are pinned to exact versions and checked with
+         Subresource Integrity (finding F22-02424): the browser refuses them if
+         the CDN content ever changes. Recompute a hash after a version bump:
+           curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A -->
     <!-- Leaflet CSS -->
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" integrity="sha384-lPzjPsFQL6te2x+VxmV6q1DpRxpRk0tmnl2cpwAO5y04ESyc752tnEWPKDfl1olr" crossorigin="anonymous" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" integrity="sha384-5kMSQJ6S4Qj5i09mtMNrWpSi8iXw230pKU76xTmrpezGnNJQzj0NzXjQLLg+jE7k" crossorigin="anonymous" />
 
     <style>
       /* Hide entire app until JavaScript loads and UI5 components are ready */
@@ -26,9 +30,15 @@
     </style>
   </head>
   <body>
+    <!-- Shown when an API call answers 401 (the sign-in session expired). Kept
+         outside .content so the client-side router never removes it. -->
+    <div id="session-expired-banner" class="session-expired-banner" role="alert" hidden>
+      Your session has expired. <a href="/" rel="external">Sign in again</a>
+    </div>
     <div id="app">
       <ui5-navigation-layout id="nl1">
-        <ui5-shellbar slot="header" notifications-count="3" show-notifications>
+        <!-- src/modules/user-session.js adds a "Sign Out" item when XSUAA sign-in is active -->
+        <ui5-shellbar id="app-shellbar" slot="header" notifications-count="3" show-notifications>
           <ui5-button icon="menu2" slot="startButton" id="startButton"></ui5-button>
           <ui5-shellbar-branding slot="branding">
             StoreSense AI
@@ -37,9 +47,8 @@
 
           <ui5-shellbar-item icon="sys-help" text="Help"></ui5-shellbar-item>
           <ui5-toggle-button icon="sap-icon://da" tooltip="Joule" slot="assistant"></ui5-toggle-button>
-          <ui5-avatar slot="profile">
-            <img src="/images/avatars/man_avatar_3.png" />
-          </ui5-avatar>
+          <!-- Initials and name of the signed-in user (GET /api/me) -->
+          <ui5-avatar slot="profile" id="user-avatar" icon="employee"></ui5-avatar>
         </ui5-shellbar>
 
         <ui5-side-navigation id="sn1" slot="sideContent">
@@ -55,11 +64,11 @@
     </div>
 
     <!-- Leaflet JS -->
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js" integrity="sha384-RLIyj5q1b5XJTn0tqUhucRZe40nFTocRP91R/NkRJHwAe4XxnTV77FXy/vGLiec2" crossorigin="anonymous"></script>
 
     <!-- Plotly JS -->
-    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js" integrity="sha384-Hl48Kq2HifOWdXEjMsKo6qxqvRLTYqIGbvlENBmkHAxZKIGCXv43H6W1jA671RzC" crossorigin="anonymous"></script>
 
     <script type="module" src="/src/main.js"></script>
   </body>

@@ -6,11 +6,64 @@ Defines request and response schemas for:
 - Train: Train forecasting models
 - Infer: Run inference with trained models
 - Evaluate: Evaluate model predictions
+
+File paths in the requests are confined to the regressor workspace
+(finding F22-02437): ``REGRESSOR_WORKSPACE`` when set, otherwise
+``api/artifacts``. Relative paths are resolved inside it; absolute paths,
+``..`` segments or symlinks that leave it are rejected with HTTP 422 before
+any handler runs. The production checkpoints under ``api/app/agent/input``
+are outside the workspace, so no API call can read or overwrite them.
 """
 
-from typing import List, Literal, Optional
+import os
+from pathlib import Path
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+from ..regressor.paths import ARTIFACTS_DIR
+
+
+def regressor_workspace() -> Path:
+    """Return the only directory the regressor routes may read and write.
+
+    Returns:
+        Path: ``REGRESSOR_WORKSPACE`` (resolved) when set, else ``api/artifacts``.
+    """
+    configured = (os.getenv("REGRESSOR_WORKSPACE") or "").strip()
+    return Path(configured).resolve() if configured else ARTIFACTS_DIR.resolve()
+
+
+def confine_to_workspace(value: str) -> str:
+    """Resolve a request path inside the regressor workspace.
+
+    Args:
+        value: Path from the request body, relative to the workspace (for
+            example ``"output/checkpoints"``) or absolute inside it.
+
+    Returns:
+        str: The absolute, symlink-free path inside the workspace.
+
+    Raises:
+        ValueError: The path is empty or points outside the workspace
+            (pydantic turns this into a 422 response).
+    """
+    if not value or not value.strip() or "\x00" in value:
+        raise ValueError("A path inside the regressor workspace is required")
+    workspace = regressor_workspace()
+    candidate = Path(value.strip())
+    resolved = (candidate if candidate.is_absolute() else workspace / candidate).resolve()
+    if resolved != workspace and not resolved.is_relative_to(workspace):
+        raise ValueError("Paths must stay inside the regressor workspace (REGRESSOR_WORKSPACE)")
+    return str(resolved)
+
+
+# A request path confined to the regressor workspace (optional fields).
+ConfinedPath = Annotated[str, AfterValidator(confine_to_workspace)]
+# Required or defaulted path fields. validate_default=True also confines the
+# field defaults (e.g. "output"), which pydantic would otherwise pass through
+# unvalidated (relative to the process directory).
+WorkspacePath = Annotated[ConfinedPath, Field(validate_default=True)]
 
 
 # =============================================================================
@@ -93,7 +146,7 @@ class GenerateRequest(BaseModel):
         default=False,
         description="Include CRM demographic features",
     )
-    output_path: str = Field(
+    output_path: WorkspacePath = Field(
         description="Output path for generated CSV file(s). If 'both' variant, will create model_a.csv and model_b.csv",
     )
 
@@ -116,14 +169,14 @@ class GenerateResponse(BaseModel):
 class TrainRequest(BaseModel):
     """Request schema for training forecasting models."""
 
-    model_b_path: str = Field(
+    model_b_path: WorkspacePath = Field(
         description="Path to Model B CSV file (full autoregressive features)",
     )
-    model_a_path: Optional[str] = Field(
+    model_a_path: Optional[ConfinedPath] = Field(
         default=None,
         description="Path to Model A CSV file (business levers for explainability)",
     )
-    output_dir: str = Field(
+    output_dir: WorkspacePath = Field(
         default="output",
         description="Output directory for checkpoints and predictions",
     )
@@ -166,18 +219,18 @@ class TrainResponse(BaseModel):
 class InferRequest(BaseModel):
     """Request schema for running inference."""
 
-    model_b_path: str = Field(
+    model_b_path: WorkspacePath = Field(
         description="Path to Model B CSV file with features for inference",
     )
-    model_a_path: Optional[str] = Field(
+    model_a_path: Optional[ConfinedPath] = Field(
         default=None,
         description="Path to Model A CSV file (required for explainability)",
     )
-    checkpoint_dir: str = Field(
+    checkpoint_dir: WorkspacePath = Field(
         default="output/checkpoints",
         description="Path to directory containing model checkpoints",
     )
-    output_dir: str = Field(
+    output_dir: WorkspacePath = Field(
         default="output_infer",
         description="Output directory for predictions",
     )
@@ -219,15 +272,15 @@ class InferResponse(BaseModel):
 class EvaluateRequest(BaseModel):
     """Request schema for evaluating predictions."""
 
-    predictions_bm_path: Optional[str] = Field(
+    predictions_bm_path: Optional[ConfinedPath] = Field(
         default=None,
         description="Path to B&M predictions CSV file",
     )
-    predictions_web_path: Optional[str] = Field(
+    predictions_web_path: Optional[ConfinedPath] = Field(
         default=None,
         description="Path to WEB predictions CSV file",
     )
-    output_dir: str = Field(
+    output_dir: WorkspacePath = Field(
         default="output",
         description="Output directory for evaluation results",
     )

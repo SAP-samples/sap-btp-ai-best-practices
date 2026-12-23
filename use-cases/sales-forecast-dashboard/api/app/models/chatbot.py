@@ -9,14 +9,27 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+# Longest accepted chat message, in characters.
+MAX_CHAT_MESSAGE_CHARS = 100_000
+# Session ids are UUIDs created by the API; accept only safe, short ids.
+SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+
 
 class ChatRequest(BaseModel):
     """Request to send a message to the chatbot."""
 
-    message: str = Field(..., description="User message to send to the agent")
+    # Bounds (finding F22-02423): a large generated scenario prompt is ~40,000
+    # characters, so 100,000 leaves headroom while refusing oversized bodies.
+    message: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_CHAT_MESSAGE_CHARS,
+        description="User message to send to the agent",
+    )
     session_id: Optional[str] = Field(
         None,
-        description="Session ID for conversation continuity. Creates new session if not provided.",
+        pattern=SESSION_ID_PATTERN,
+        description="Session ID for conversation continuity (1-64 letters, digits, '-' or '_'). Creates new session if not provided.",
     )
 
     model_config = {

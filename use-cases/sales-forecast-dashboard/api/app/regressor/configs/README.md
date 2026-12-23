@@ -1,6 +1,6 @@
 # Configuration Module
 
-This folder contains configuration dataclasses and factory functions for the Bob's Sales Forecasting regressor system. These configurations control model hyperparameters, feature selection, training pipeline settings, and inference behavior across both Model A (explainability) and Model B (production predictions).
+This folder contains configuration dataclasses and factory functions for the Sales Forecasting regressor system. These configurations control model hyperparameters, feature selection, training pipeline settings, and inference behavior across both Model A (explainability) and Model B (production predictions).
 
 ## Overview
 
@@ -349,7 +349,7 @@ model_config = ModelConfig(**config_dict)
 
 ## Relationship to Broader System
 
-The configuration module is part of the `/Users/I760054/Documents/programs/Bob_sales/forecasting/regressor/` package, which implements the complete forecasting pipeline:
+The configuration module is part of the `api/app/regressor/` package, which implements the complete forecasting pipeline:
 
 1. **Data Loading** (`io_utils`): Load raw sales, traffic, and store master data
 2. **Feature Engineering** (`features/`): Generate temporal, static, and dynamic features

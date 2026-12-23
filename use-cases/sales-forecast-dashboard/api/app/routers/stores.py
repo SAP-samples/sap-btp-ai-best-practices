@@ -3,14 +3,14 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..security import get_api_key
+from ..security import require_user
 from ..models.forecast import Store, StoresResponse
 from ..services.data_service import get_stores_data, get_store_by_id
 
 router = APIRouter(
     prefix="/stores",
     tags=["stores"],
-    dependencies=[Depends(get_api_key)],
+    dependencies=[Depends(require_user)],
 )
 
 

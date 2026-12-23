@@ -1,5 +1,5 @@
 """
-Bob's Forecasting Regressor Package.
+Forecasting Regressor Package.
 
 A comprehensive sales forecasting system using CatBoost models with:
 - Dual-model architecture (Model B for accuracy, Model A for explainability)

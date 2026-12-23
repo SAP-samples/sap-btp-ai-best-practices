@@ -20,8 +20,20 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Local caches (rebuilt from HANA on demand; may hold data from other datasets)
+.cache/
+
 # Test artifacts
 .pytest_cache/
 .coverage
 htmlcov/
 output/
+.env
+app/.env
+# Local service bindings (never uploaded; see docs/service-bindings.md)
+vcap-local.json
+.vcap-local.json.*
+# Unit tests are not needed at runtime
+tests/
+# Private source-data names (app/source_settings.py); never uploaded
+app/config/source_settings.local.json

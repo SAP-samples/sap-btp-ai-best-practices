@@ -19,8 +19,11 @@ Usage:
     python -m forecasting.agent.run --export-graph
 """
 from __future__ import annotations
-from dotenv import load_dotenv
-load_dotenv()
+
+from app.env import load_app_env
+
+# Load credentials from api/.env (no-op when the file is absent)
+load_app_env()
 
 import argparse
 import sys

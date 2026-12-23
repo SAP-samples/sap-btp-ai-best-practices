@@ -393,7 +393,7 @@ def simulate_new_store_opening(
         latitude: Latitude of new store location.
         longitude: Longitude of new store location.
         opening_date: Store opening date in YYYY-MM-DD format.
-        dma: DMA (market) for the new store (e.g., "CHICAGO").
+        dma: DMA (market) for the new store (e.g., "Berlin West").
         merchandising_sf: Optional square footage. If None, uses DMA median.
         is_outlet: Whether new store is an outlet. Default False.
         scenario_name: Scenario to modify. Default: active scenario.
@@ -407,10 +407,10 @@ def simulate_new_store_opening(
 
     Example:
         >>> simulate_new_store_opening(
-        ...     latitude=41.8781,
-        ...     longitude=-87.6298,
+        ...     latitude=52.5200,
+        ...     longitude=13.1900,
         ...     opening_date="2025-06-01",
-        ...     dma="CHICAGO"
+        ...     dma="Berlin West"
         ... )
         {"status": "simulated", "new_store": {...}, "network_impact": {...}}
     """

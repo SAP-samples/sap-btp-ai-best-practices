@@ -3,7 +3,7 @@ from pathlib import Path
 
 # We locate API root three levels up from api/app/regressor/.
 API_ROOT = Path(__file__).resolve().parents[2]
-# Repo root is two more levels up (sales-forecast-dashboard/api -> bob_dashboard)
+# Repo root is two more levels up (sales-forecast-dashboard/api -> project root)
 REPO_ROOT = API_ROOT.parents[1]
 DATA_DIR = REPO_ROOT / "data"
 ARTIFACTS_DIR = API_ROOT / "artifacts"

@@ -15,3 +15,18 @@ dist/
 api/app/data/stores.json
 api/app/data/dma_summary.json
 api/app/data/timeseries/*.json
+
+# Local service bindings and private settings (docs/service-bindings.md, docs/source-settings.md)
+vcap-local.json
+.vcap-local.json.*
+api/app/config/source_settings.local.json
+
+# Built UI staged into the Application Router by deploy.sh, router dependencies
+approuter/resources/
+approuter/node_modules/
+
+# Agent run outputs and caches
+api/app/agent/output/
+api/.cache/
+.DS_Store
+__pycache__/

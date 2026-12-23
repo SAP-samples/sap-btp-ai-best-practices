@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy to source_settings.local.json (git-ignored) only when your raw source files use other names than the defaults. Every key is optional; see app/source_settings.py.",
+  "master_tables_file": "master_tables.xlsx",
+  "awareness_company": "Sample Retailer",
+  "own_store_count_column": "Own Store within 20 Miles",
+  "budget_market_aliases": {
+    "MUENCHEN-SUED": "MUENCHEN SUED"
+  },
+  "budget_dma_market_city": {
+    "Frankfurt am Main Nord, HE": "Frankfurt am Main Nord",
+    "National": null
+  }
+}

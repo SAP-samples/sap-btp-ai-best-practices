@@ -1,4 +1,5 @@
 /* Scenario Maker UI5 Components */
+import { escapeHtml } from "../../utils/html.js";
 import "@ui5/webcomponents/dist/Panel.js";
 import "@ui5/webcomponents/dist/Card.js";
 import "@ui5/webcomponents/dist/CardHeader.js";
@@ -519,7 +520,8 @@ function displayValidationErrors() {
   container.innerHTML = state.validationErrors
     .map(error => {
       const isWarning = error.startsWith("Warning:");
-      return `<ui5-message-strip design="${isWarning ? "Warning" : "Negative"}" hide-close-button>${error}</ui5-message-strip>`;
+      // Messages can contain uploaded scenario values: escape them (finding F22-02433).
+      return `<ui5-message-strip design="${isWarning ? "Warning" : "Negative"}" hide-close-button>${escapeHtml(error)}</ui5-message-strip>`;
     })
     .join("");
 }
@@ -979,7 +981,9 @@ function populateFormFromScenario(scenario) {
   if (scenario.modifications && Array.isArray(scenario.modifications)) {
     scenario.modifications.forEach(mod => {
       const leverKey = mod.feature;
-      if (!state.levers[leverKey]) return;
+      // Only known levers (own properties): an uploaded "__proto__" or
+      // "constructor" key must never reach Object.prototype (finding F22-02411).
+      if (typeof leverKey !== "string" || !Object.hasOwn(state.levers, leverKey)) return;
 
       const leverState = state.levers[leverKey];
       leverState.enabled = true;
@@ -1018,10 +1022,21 @@ function populateFormFromScenario(scenario) {
   showToast(`Scenario "${scenario.scenario_name}" loaded successfully.`);
 }
 
+// Largest scenario JSON file accepted by the upload (bytes).
+const MAX_SCENARIO_FILE_BYTES = 512 * 1024;
+
 // Handle file upload
 function handleScenarioFileUpload(event) {
   const file = event.target.files[0];
   if (!file) return;
+
+  // Scenario files are small JSON documents; refuse large files before reading
+  // them into memory (finding F22-02420).
+  if (file.size > MAX_SCENARIO_FILE_BYTES) {
+    showToast(`Error: scenario files may be at most ${MAX_SCENARIO_FILE_BYTES / 1024} KB.`);
+    event.target.value = "";
+    return;
+  }
 
   const reader = new FileReader();
 
@@ -1080,15 +1095,16 @@ function submitScenario() {
 // Populate stores checkbox list
 async function loadStores() {
   try {
-    const response = await request("/api/stores");
+    const response = await request("/api/stores/");
     if (response && response.stores) {
       state.availableStores = response.stores;
       const container = document.getElementById("profit-centers-list");
       if (container) {
         // Build checkbox list items
         container.innerHTML = response.stores.map(store =>
-          `<div class="checkbox-list-item" data-id="${store.id}" data-searchtext="store ${store.id} ${(store.dma || '').toLowerCase()}">
-            <ui5-checkbox text="Store ${store.id} - ${store.dma || 'Unknown'}"></ui5-checkbox>
+          // Store and DMA values come from data: escape them (finding F22-02433).
+          `<div class="checkbox-list-item" data-id="${escapeHtml(store.id)}" data-searchtext="store ${escapeHtml(store.id)} ${escapeHtml((store.dma || '').toLowerCase())}">
+            <ui5-checkbox text="Store ${escapeHtml(store.id)} - ${escapeHtml(store.dma || 'Unknown')}"></ui5-checkbox>
           </div>`
         ).join('');
 
@@ -1108,7 +1124,7 @@ async function loadStores() {
 // Populate DMAs checkbox list
 async function loadDmas() {
   try {
-    const response = await request("/api/dma");
+    const response = await request("/api/dma/");
     if (response && response.dmas) {
       state.availableDmas = response.dmas;
       const container = document.getElementById("dmas-list");
@@ -1116,8 +1132,8 @@ async function loadDmas() {
         // Build checkbox list items
         container.innerHTML = response.dmas.map(dma => {
           const dmaName = dma.dma || dma;
-          return `<div class="checkbox-list-item" data-dma="${dmaName}" data-searchtext="${dmaName.toLowerCase()}">
-            <ui5-checkbox text="${dmaName}"></ui5-checkbox>
+          return `<div class="checkbox-list-item" data-dma="${escapeHtml(dmaName)}" data-searchtext="${escapeHtml(String(dmaName).toLowerCase())}">
+            <ui5-checkbox text="${escapeHtml(dmaName)}"></ui5-checkbox>
           </div>`;
         }).join('');
 

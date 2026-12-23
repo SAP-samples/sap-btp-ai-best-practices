@@ -49,12 +49,12 @@ const INITIAL_ZOOM = 5;
 // ============================================================================
 
 async function fetchDMAs() {
-  const response = await request("/api/dma");
+  const response = await request("/api/dma/");
   return response.dmas;
 }
 
 async function fetchStores() {
-  const response = await request("/api/stores");
+  const response = await request("/api/stores/");
   return response.stores;
 }
 

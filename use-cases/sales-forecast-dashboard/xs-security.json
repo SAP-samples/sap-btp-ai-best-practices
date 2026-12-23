@@ -1,0 +1,18 @@
+{
+  "xsappname": "sales-forecast-dashboard",
+  "tenant-mode": "dedicated",
+  "description": "sales-forecast-dashboard: sign-in and access role",
+  "scopes": [
+    { "name": "$XSAPPNAME.User", "description": "Access the application" }
+  ],
+  "role-templates": [
+    { "name": "User", "description": "Standard application user", "scope-references": ["$XSAPPNAME.User"] }
+  ],
+  "role-collections": [
+    { "name": "sales-forecast-dashboard_User", "description": "Users allowed to sign in to sales-forecast-dashboard", "role-template-references": ["$XSAPPNAME.User"] }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": ["https://*.__CF_APPS_DOMAIN__/**"]
+  }
+}

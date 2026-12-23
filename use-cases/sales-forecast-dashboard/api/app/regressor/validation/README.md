@@ -2,13 +2,13 @@
 
 ## Overview
 
-This module contains comprehensive runtime validation scripts for Bob's Sales Forecasting Model. The validation framework ensures data quality, feature engineering correctness, and prevents common ML pitfalls such as data leakage and target contamination throughout the forecasting pipeline.
+This module contains comprehensive runtime validation scripts for Sales Forecasting Model. The validation framework ensures data quality, feature engineering correctness, and prevents common ML pitfalls such as data leakage and target contamination throughout the forecasting pipeline.
 
 The validation scripts follow patterns established in `prototype/validate_runtime.py` and align with checkpoints defined in the parent `PROJECT_PLAN.md`. Each script performs rigorous checks across different stages of the model development lifecycle.
 
 ## Context: Model A vs Model B
 
-Bob's Sales Forecasting System maintains two model variants:
+Sales Forecasting System maintains two model variants:
 
 - **Model A (Actionable/Explainability)**: Contains only business-actionable levers and known-in-advance features. Used for SHAP analysis and stakeholder communication. Ensures that explanations focus on controllable factors rather than autoregressive patterns.
 

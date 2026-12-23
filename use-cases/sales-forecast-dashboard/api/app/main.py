@@ -1,16 +1,37 @@
+"""
+FastAPI entry point of the Sales Forecast Dashboard API.
+
+Authentication: every /api route except GET /api/health requires a signed-in
+user (app.security.require_user). In Cloud Foundry the SAP Application Router
+(approuter/) signs users in through XSUAA and forwards their JWT; locally,
+AUTH_MODE=local gives the fixed user "local-developer". See
+docs/user-authentication.md.
+
+Credentials (AI Core, HANA, XSUAA) come from Cloud Foundry service bindings;
+see docs/service-bindings.md.
+
+Run locally:
+    cd api && AUTH_MODE=local ../.venv/bin/uvicorn app.main:app --reload --port 8000
+"""
+
 import os
 import logging
-from dotenv import load_dotenv
 
-# Load environment variables
-load_dotenv()
+from .env import load_app_env
 
-from fastapi import FastAPI
+# Load environment variables from api/.env (no-op on Cloud Foundry, where the
+# manifest provides them). Must run before the routers import the agent/HANA code.
+load_app_env()
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from dotenv import load_dotenv
+from fastapi.responses import JSONResponse
 
 
-from .routers import dma, stores, timeseries, chatbot, regressor, admin
+from .routers import dma, stores, timeseries, chatbot, regressor, admin, user_session
+from .integrations.service_bindings import BindingConfigurationError
+from .public_access import PublicAccess, proxy_token
+from .security import AUTH_MODE_PUBLIC
 from .models.common import HealthResponse
 
 # Setup logging
@@ -19,11 +40,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Public showcase deployment (manifest-public.yaml, docs/public-access.md):
+# nobody signs in, the API docs are switched off and the PublicAccess
+# middleware (added at the end of this module) guards every request.
+PUBLIC_DEPLOYMENT = (os.getenv("AUTH_MODE") or "").strip().lower() == AUTH_MODE_PUBLIC
+
 # Create FastAPI app
 app = FastAPI(
     title="Sales Forecast Dashboard API",
     description="FastAPI server providing data endpoints for the Sales Forecast Dashboard",
     version="1.0.0",
+    docs_url=None if PUBLIC_DEPLOYMENT else "/docs",
+    redoc_url=None if PUBLIC_DEPLOYMENT else "/redoc",
+    openapi_url=None if PUBLIC_DEPLOYMENT else "/openapi.json",
 )
 
 # Define allowed origins for CORS
@@ -53,14 +82,68 @@ if os.getenv("APP_ENV") != "production":
         ]
     )
 
-# Add CORS middleware for cross-origin requests from UI
+# CORS (finding F22-02440). In Cloud Foundry the UI calls the API same-origin
+# through the Application Router, so CORS only matters for the Vite dev server
+# (localhost) calling the API directly. No cookies or credentials are ever sent
+# cross-origin, so credentials are off and methods/headers are explicit.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Requested-With", "X-CSRF-Token"],
 )
+
+
+@app.exception_handler(BindingConfigurationError)
+async def binding_error_handler(request: Request, error: BindingConfigurationError) -> JSONResponse:
+    """Answer 503 when a service binding (AI Core, HANA, XSUAA) is missing or invalid.
+
+    The message of a BindingConfigurationError never contains credential
+    values, so it is safe to return to the caller.
+
+    Args:
+        request: The failing request (only method and path are logged).
+        error: The binding error raised by app.integrations.service_bindings.
+
+    Returns:
+        JSONResponse: HTTP 503 with ``{"detail": <message>}``.
+    """
+    logger.error("Service binding unavailable for %s %s: %s", request.method, request.url.path, error)
+    return JSONResponse(status_code=503, content={"detail": str(error)})
+
+
+# Methods that change state; each one is written to the audit log.
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+@app.middleware("http")
+async def audit_writes(request: Request, call_next):
+    """Log one security_event line per state-changing call of an identified user.
+
+    The identity comes only from ``request.state.user``, which
+    :func:`app.security.require_user` sets after validating the caller; it is
+    never taken from a client header. Bodies, tokens and query strings are not
+    logged.
+
+    Args:
+        request: Incoming HTTP request.
+        call_next: Next ASGI handler in the chain.
+
+    Returns:
+        The response of the route, unchanged.
+    """
+    response = await call_next(request)
+    user = getattr(request.state, "user", None)
+    if request.method in WRITE_METHODS and user is not None:
+        logger.info(
+            "security_event action=api_write user=%s method=%s path=%s status=%s",
+            user.user_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+        )
+    return response
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -116,19 +199,31 @@ async def health() -> HealthResponse:
     return HealthResponse.healthy("sales-forecast-api", version="1.0.0")
 
 
-# Include routers
+# Include routers. Every router depends on require_user (signed-in user);
+# GET /api/health above stays open for the Cloud Foundry health check.
+app.include_router(user_session.router)
 app.include_router(dma.router, prefix="/api", tags=["dma"])
 app.include_router(stores.router, prefix="/api", tags=["stores"])
 app.include_router(timeseries.router, prefix="/api", tags=["timeseries"])
 app.include_router(chatbot.router, prefix="/api", tags=["chatbot"])
-app.include_router(chatbot.public_router, prefix="/api", tags=["chatbot"])
 app.include_router(regressor.router, prefix="/api", tags=["regressor"])
 app.include_router(admin.router, prefix="/api", tags=["admin"])
 
 
 @app.get("/")
 def read_root():
+    """Return a short welcome message (not under /api; no data)."""
     return {"message": "Welcome to the Sales Forecast Dashboard API!"}
+
+
+# Public showcase only. Added last, so it is the OUTERMOST middleware and runs
+# before CORS, auditing and routing: requests without the Application Router's
+# proxy credential get 403, operations outside PUBLIC_REQUESTS get 404.
+# proxy_token() raises BindingConfigurationError at import time without the
+# public-proxy binding, so the public API never starts unprotected. No route
+# accepts multipart uploads, so no upload_limits are passed.
+if PUBLIC_DEPLOYMENT:
+    app.add_middleware(PublicAccess, token=proxy_token())
 
 
 if __name__ == "__main__":

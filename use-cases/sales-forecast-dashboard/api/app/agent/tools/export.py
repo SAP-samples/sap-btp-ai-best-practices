@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import gc
 from datetime import datetime, date
+from app.agent.paths import unique_file_stamp
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -415,7 +416,7 @@ def export_baseline_forecasts(
     # Create output directory and file path early
     output_dir = Path(__file__).parent.parent / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = unique_file_stamp()  # unique per call (F22-02428)
     output_path = output_dir / f"baseline_forecasts_{timestamp}.csv"
 
     # Initialize statistics tracking

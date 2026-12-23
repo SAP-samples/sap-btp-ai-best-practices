@@ -24,16 +24,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from dotenv import load_dotenv
-
-# Load environment variables
-load_dotenv()
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from app.env import load_app_env
+
+# Load environment variables from api/.env
+load_app_env()
+
 from app.agent.hana_loader import (
     get_hana_connection,
+    get_hana_schema,
     query_to_dataframe,
     close_connection,
 )
@@ -420,7 +422,7 @@ def load_predictions_from_hana(
     Returns:
         DataFrame with predictions for the specified year and channel
     """
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
     table_name = "PREDICTIONS_BM" if channel == "B&M" else "PREDICTIONS_WEB"
 
     # WEB channel does not have traffic/conversion predictions
@@ -498,7 +500,7 @@ def load_profit_centers_from_hana() -> pd.DataFrame:
     Returns:
         DataFrame with store locations and metadata
     """
-    schema = os.getenv('HANA_SCHEMA', 'AICOE')
+    schema = get_hana_schema()
 
     query = f"""
         SELECT
@@ -1407,7 +1409,7 @@ def regenerate_data(
     logger.info("Connecting to HANA...")
     try:
         cc = get_hana_connection()
-        schema = os.getenv('HANA_SCHEMA', 'AICOE')
+        schema = get_hana_schema()
         logger.info(f"  Connected to {schema} schema")
     except Exception as e:
         logger.error(f"  Failed to connect to HANA: {e}")

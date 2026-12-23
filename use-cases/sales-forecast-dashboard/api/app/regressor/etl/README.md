@@ -6,7 +6,7 @@
 
 ## Overview
 
-This module provides the **single source of truth** for building the canonical training table used for Bob's sales forecasting models. It implements both Epic 3 (ETL pipeline) and Epic 4 (Feature Engineering) requirements from `PROJECT_PLAN.md` and follows specifications in `ENGINEERING_INSTRUCTIONS.md`.
+This module provides the **single source of truth** for building the canonical training table used for sales forecasting models. It implements both Epic 3 (ETL pipeline) and Epic 4 (Feature Engineering) requirements from `PROJECT_PLAN.md` and follows specifications in `ENGINEERING_INSTRUCTIONS.md`.
 
 The ETL module serves as the foundation for two model variants:
 - **Model A**: Actionable business levers only (for SHAP explainability)
@@ -173,7 +173,7 @@ label_logit_conversion = logit(conversion)  # Valid conversion
 ```
 
 **Rationale**:
-- WEB has no physical traffic (Features - Bob.md line 89)
+- WEB has no physical traffic (feature specification document line 89)
 - B&M stores without reliable traffic data excluded from Conversion Model training
 - B&M stores kept for Sales/AOV training even without traffic
 
@@ -800,8 +800,8 @@ Memory usage peaks at ~2-3GB for full 52-horizon table with all features.
 
 - **`ENGINEERING_INSTRUCTIONS.md`**: Section 4 (Canonical Training Table), Section 5 (Features)
 - **`PROJECT_PLAN.md`**: Epic 3 (ETL-01, ETL-02, ETL-03), Epic 4 (FE-01 through FE-08)
-- **`Features - Bob.md`**: Target variable specifications (lines 77-111)
-- **`Model - Bob.md`**: Step 2 - Canonical Training Table (lines 12-31)
+- **`feature specification document`**: Target variable specifications (lines 77-111)
+- **`model specification document`**: Step 2 - Canonical Training Table (lines 12-31)
 - **`schema.py`**: Full schema specification and validation functions
 - **`../features/`**: Feature engineering modules (dynamics, awareness, CRM, etc.)
 - **`../seasonality.py`**: DMA and WEB seasonality computation (Layer 0)

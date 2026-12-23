@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 from datetime import datetime
+from app.agent.paths import unique_file_stamp
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -64,7 +65,7 @@ def _ensure_output_dir() -> Path:
 
 def _generate_filename(plot_type: str, identifier: str = "") -> str:
     """Generate unique filename with timestamp."""
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = unique_file_stamp()  # unique per call (F22-02428)
     if identifier:
         return f"{plot_type}_{identifier}_{timestamp}.png"
     return f"{plot_type}_{timestamp}.png"

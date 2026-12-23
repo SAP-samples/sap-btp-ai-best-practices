@@ -1,0 +1,16 @@
+{
+  "name": "sales-forecast-dashboard-approuter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SAP Application Router: signs users in through SAP BTP XSUAA, serves the built UI (with SPA history fallback) and forwards /api calls to the FastAPI backend with the user's JWT.",
+  "scripts": {
+    "start": "node start.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@sap/approuter": "23.5.0"
+  }
+}

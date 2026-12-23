@@ -36,13 +36,14 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 import numpy as np
-from dotenv import load_dotenv
-
-# Load environment variables
-load_dotenv()
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+
+from app.env import load_app_env
+
+# Load environment variables from api/.env
+load_app_env()
 
 from app.agent.hana_loader import (
     get_hana_connection,

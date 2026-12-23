@@ -6,10 +6,13 @@ Provides estimation of:
 - Awareness changes expected from budget investments
 - Model quality metrics and available markets
 
-Data Sources (from data/ directory):
-- budget_marketing.xlsx: Monthly budget by DMA (2024, 2025 sheets)
-- Awareness_Consideration_2022-2025.xlsx: Weekly awareness by Market
-- BDF Data Model Master Tables.xlsx (YOUGOV_DMA_MAP sheet): Market mappings
+Data Sources (HANA tables, loaded through app.agent.hana_loader):
+- BUDGET_MARKETING: Monthly budget by DMA (market_city)
+- AWARENESS_CONSIDERATION: Weekly awareness by Market
+- YOUGOV_DMA_MAP: market_city -> Market mapping
+
+Fitted coefficients are cached in api/.cache/budget_awareness/coefficients.json,
+keyed by a fingerprint of those three tables (see _compute_data_hash).
 
 Model: LogLinearControl
     awareness_change = beta_0 + beta_1 * log(1 + budget) + beta_2 * awareness_current
@@ -30,7 +33,7 @@ import statsmodels.api as sm
 from langchain_core.tools import tool
 
 from app.agent.session import get_session
-from app.agent.paths import AGENT_INPUT_DIR
+from app.source_settings import get_source_settings
 from app.agent.hana_loader import (
     load_yougov_dma_map,
     load_awareness_consideration,
@@ -75,11 +78,6 @@ class MarketCoefficients:
 # Path and Cache Configuration
 # =============================================================================
 
-def _get_data_dir() -> Path:
-    """Get path to agent input data directory."""
-    return AGENT_INPUT_DIR
-
-
 def _get_cache_dir() -> Path:
     """Get path to cache directory for coefficients."""
     module_path = Path(__file__).parent.parent.parent.parent
@@ -110,10 +108,13 @@ def _prepare_monthly_panel() -> pd.DataFrame:
     - awareness_change: Target variable
     - log_budget: Log-transformed budget
     """
-    # Load data sources from HANA
+    # Load data sources from HANA. The loaders are lru_cached and return shared
+    # DataFrames, so work on copies: the steps below add columns in place.
     yougov_map = load_yougov_dma_map()
     budget_df = load_budget_data()
     awareness_df = load_awareness_consideration()
+    budget_df = budget_df.copy() if budget_df is not None else None
+    awareness_df = awareness_df.copy() if awareness_df is not None else None
 
     # Log and validate data loaded successfully
     logger.info(f"Loaded yougov_dma_map: {len(yougov_map) if yougov_map is not None else 0} rows")
@@ -134,16 +135,20 @@ def _prepare_monthly_panel() -> pd.DataFrame:
             company_col = col
             break
 
-    # Filter Bob's Discount Furniture if Company column exists
+    # Keep only the forecast retailer's awareness rows. The company label is
+    # data-specific and comes from app.source_settings ("Sample Retailer" in
+    # the anonymized demo data).
+    company_name = get_source_settings().awareness_company
     if company_col:
-        awareness_df = awareness_df[awareness_df[company_col] == "Bob's Discount Furniture"].copy()
+        awareness_df = awareness_df[awareness_df[company_col] == company_name].copy()
 
     logger.info(f"After company filter: {len(awareness_df)} rows")
 
     if awareness_df.empty:
         raise ValueError(
-            "No awareness data found for Bob's Discount Furniture. "
-            "Check AWARENESS_CONSIDERATION table has matching Company records."
+            f"No awareness data found for company '{company_name}'. "
+            "Check that the AWARENESS_CONSIDERATION table has matching Company records "
+            "or set awareness_company in the source settings (app/source_settings.py)."
         )
 
     # Map budget to Market via market_city
@@ -151,20 +156,10 @@ def _prepare_monthly_panel() -> pd.DataFrame:
     # Clean market_city: strip trailing commas and normalize to uppercase
     budget_df['market_city_upper'] = budget_df['market_city'].str.rstrip(',').str.upper()
 
-    # Manual mapping for budget market_city names that don't match YouGov naming conventions
-    budget_to_yougov_mapping = {
-        'BOSTON': 'BOSTON/NH',
-        'DAVENPORT': 'DAVENPORT - ROCK ISLAND - MOLINE',
-        'DES-MOINES-AMES': 'DES MOINES',
-        'FRESNO-VISALIA': 'FRESNO',
-        'GREEN BAY-APPLETON': 'GREEN BAY',
-        'GREENSBORO': 'GREENSBORO-HIGH POINT-WINSTON SALEM',
-        'HARTFORD & NEW HAVEN': 'HARTFORD/NEW HAVEN',
-        'NORFOLK': 'NORFOLK / NEWPORT NEWS',
-        'PORTLAND - AUBURN': 'PORTLAND',
-        'SPRINGFIELD-HOLYOKE': 'SPRINGFIELD',
-        'WASHINGTON': 'WASHINGTON DC',
-    }
+    # Budget market_city names that are spelled differently in YOUGOV_DMA_MAP.
+    # The aliases depend on the data source, so they come from
+    # app.source_settings ("budget_market_aliases"); empty by default.
+    budget_to_yougov_mapping = get_source_settings().budget_market_aliases
     budget_df['market_city_upper'] = budget_df['market_city_upper'].replace(budget_to_yougov_mapping)
 
     yougov_lookup = yougov_map[['market_city', 'market']].copy()
@@ -299,20 +294,38 @@ def _fit_all_markets() -> Dict[str, MarketCoefficients]:
 # =============================================================================
 
 def _compute_data_hash() -> str:
-    """Compute hash of source data files to detect changes."""
-    data_dir = _get_data_dir()
-    files = [
-        data_dir / "budget_marketing.xlsx",
-        data_dir / "Awareness_Consideration_2022-2025.xlsx",
-        data_dir / "BDF Data Model Master Tables.xlsx"
-    ]
+    """
+    Fingerprint the HANA data the budget-awareness fit reads.
+
+    Hashes the content of YOUGOV_DMA_MAP, BUDGET_MARKETING and
+    AWARENESS_CONSIDERATION (rows sorted, so row order does not matter) plus
+    the source settings that change the join (company filter and budget
+    aliases). Any data repair or reload therefore invalidates cached
+    coefficients.
+
+    Returns:
+        str: MD5 hex digest, or "" when the data cannot be loaded (an empty
+        hash never matches a cache file, so the caller refits).
+    """
+    try:
+        frames = [load_yougov_dma_map(), load_budget_data(), load_awareness_consideration()]
+    except Exception as exc:  # HANA unavailable: treat the cache as stale
+        logger.warning(f"Could not fingerprint budget-awareness data: {exc}")
+        return ""
 
     hasher = hashlib.md5()
-    for f in files:
-        if f.exists():
-            hasher.update(f.stat().st_mtime_ns.to_bytes(8, 'little'))
-            hasher.update(f.stat().st_size.to_bytes(8, 'little'))
-
+    for frame in frames:
+        if frame is None:
+            return ""
+        ordered = frame.reindex(sorted(frame.columns), axis=1)
+        ordered = ordered.sort_values(list(ordered.columns)).reset_index(drop=True)
+        hasher.update(",".join(ordered.columns).encode("utf-8"))
+        hasher.update(pd.util.hash_pandas_object(ordered, index=False).values.tobytes())
+    settings = get_source_settings()
+    hasher.update(json.dumps(
+        {"company": settings.awareness_company, "aliases": settings.budget_market_aliases},
+        sort_keys=True,
+    ).encode("utf-8"))
     return hasher.hexdigest()
 
 
@@ -399,7 +412,7 @@ def _get_market_for_dma(dma: str) -> Optional[str]:
     """
     Map a DMA (market_city) to its aggregate Market name.
 
-    The forecasting agent uses DMA values like "CHICAGO", "BALTIMORE".
+    The forecasting agent uses DMA values like "Essen Nord", "Berlin West".
     We need to map these to aggregate Market names used in awareness data.
     """
     coefficients = _get_coefficients()
@@ -482,8 +495,8 @@ def estimate_budget_for_awareness(
     Args:
         target_awareness: Desired awareness level (0-100 scale).
         current_awareness: Current awareness level (0-100 scale).
-        dma: DMA name (e.g., "BALTIMORE", "CHICAGO"). Uses active session's DMA if not provided.
-        market: Aggregate market name (e.g., "Baltimore"). Alternative to dma parameter.
+        dma: DMA name (e.g., "Essen Nord", "Berlin West"). Uses active session's DMA if not provided.
+        market: Aggregate market name (e.g., "Moers Mitte"). Alternative to dma parameter.
                 Takes precedence over dma if both provided.
 
     Returns:
@@ -501,7 +514,7 @@ def estimate_budget_for_awareness(
         - hint: Next steps guidance
 
     Example:
-        >>> estimate_budget_for_awareness(70.0, 60.0, dma="BALTIMORE")
+        >>> estimate_budget_for_awareness(70.0, 60.0, dma="Essen Nord")
         {"status": "estimated", "estimated_budget": 185000, ...}
     """
     session = get_session()
@@ -661,8 +674,8 @@ def estimate_awareness_from_budget(
     Args:
         budget_amount: Marketing budget in dollars (monthly).
         current_awareness: Current awareness level (0-100 scale).
-        dma: DMA name (e.g., "BALTIMORE", "CHICAGO"). Uses active session's DMA if not provided.
-        market: Aggregate market name (e.g., "Baltimore"). Alternative to dma parameter.
+        dma: DMA name (e.g., "Essen Nord", "Berlin West"). Uses active session's DMA if not provided.
+        market: Aggregate market name (e.g., "Moers Mitte"). Alternative to dma parameter.
 
     Returns:
         Dictionary containing:
@@ -678,7 +691,7 @@ def estimate_awareness_from_budget(
         - interpretation: Human-readable summary
 
     Example:
-        >>> estimate_awareness_from_budget(200000, 60.0, dma="BALTIMORE")
+        >>> estimate_awareness_from_budget(200000, 60.0, dma="Essen Nord")
         {"status": "estimated", "estimated_awareness_change": 3.5, ...}
     """
     session = get_session()
@@ -774,8 +787,9 @@ def refit_budget_awareness_model(
     """
     Refit the budget-to-awareness model using latest data.
 
-    Clears the cache and refits all market models. Use this if source data
-    (budget_marketing.xlsx or Awareness_Consideration_2022-2025.xlsx) has been updated.
+    Clears the cache and refits all market models. A change in the HANA
+    tables (BUDGET_MARKETING, AWARENESS_CONSIDERATION, YOUGOV_DMA_MAP) already
+    invalidates the cache; use force=True to refit anyway.
 
     Args:
         force: If True, always refit even if cache is valid. Default False.
@@ -866,7 +880,7 @@ def get_budget_awareness_info(
         >>> get_budget_awareness_info()
         {"status": "info", "available_markets": [...], "market_count": 35, ...}
 
-        >>> get_budget_awareness_info(market="Baltimore")
+        >>> get_budget_awareness_info(market="Moers Mitte")
         {"status": "info", "market_info": {"r_squared": 0.25, ...}}
     """
     coefficients = _get_coefficients()

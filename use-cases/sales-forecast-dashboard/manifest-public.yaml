@@ -1,0 +1,92 @@
+---
+# PUBLIC showcase deployment WITHOUT sign-in. Deployed with
+#   ./deploy.sh public
+# It keeps the original app names and URL (sales-forecast-dashboard-ui /
+# sales-forecast-dashboard-api); the private sign-in deployment is
+# manifest.yaml with the "-private" names. Decisions and risks:
+# docs/public-access.md (full parity with the private app, same HANA data).
+#
+# Same code and bindings as private EXCEPT XSUAA. Three layers protect the
+# API without putting any credential in the browser:
+#   1. approuter/public-guard.js  single-use tickets per API call (+ budgets)
+#   2. approuter/public-proxy.js  adds the proxy credential server-side
+#   3. api/app/public_access.py   403 without the credential, 404 outside the allowlist
+# The ((variables)) are filled by deploy.sh from services.json and api/.env.
+applications:
+  - name: sales-forecast-dashboard-api
+    path: api
+    buildpack: python_buildpack
+    stack: cflinuxfs5
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    memory: 1536M
+    disk_quota: 4G
+    instances: 1
+    health-check-type: http
+    health-check-http-endpoint: /api/health
+    routes:
+      - route: sales-forecast-dashboard-api.((apps_domain))
+    services:
+      - name: ((aicore_service))
+        binding_name: aicore        # selects this AI Core instance by name
+      - ((hana_service))            # user-provided service tagged "hana" (same data as private)
+      - ((public_proxy_service))    # proxy credential checked by app/public_access.py
+    env:
+      APP_ENV: production
+      # Fixed user "public" for every visitor; PublicAccess middleware on, API docs off.
+      AUTH_MODE: public
+      ALLOWED_ORIGIN: https://sales-forecast-dashboard-ui.((apps_domain))
+      # SAP AI Core resource group (not a secret; deploy.sh reads it from api/.env)
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      # Agent configuration
+      AGENT_PROVIDER: vertexai
+      AGENT_MODEL: gemini-2.5-flash
+      AGENT_TEMPERATURE: "0.2"
+      # Session management
+      MAX_SESSIONS: "5"
+      SESSION_TTL_HOURS: "24"
+      # Forecast inference cache
+      PRELOAD_FORECAST_MODELS: "true"
+      INFERENCE_PRELOAD_CHANNELS: "B&M"
+      # Monte Carlo traffic estimation settings
+      TRAFFIC_N_SIMULATIONS: "2000"
+      TRAFFIC_BATCH_SIZE: "200"
+      TRAFFIC_ESTIMATION_ENABLED: "true"
+      # SHAP explainability settings
+      SHAP_BATCH_SIZE: "500"
+      SHAP_ENABLED: "true"
+      COMPUTE_PER_HORIZON_SHAP: "false"
+
+  - name: sales-forecast-dashboard-ui
+    path: approuter
+    buildpack: nodejs_buildpack
+    stack: cflinuxfs5
+    command: npm start
+    memory: 256M
+    disk_quota: 512M
+    # Tickets and rate limits live in memory: keep ONE instance.
+    instances: 1
+    routes:
+      - route: sales-forecast-dashboard-ui.((apps_domain))
+    services:
+      - ((public_proxy_service))
+    env:
+      XS_APP_CONFIG: xs-app.public.json
+      PUBLIC_UI_ORIGIN: https://sales-forecast-dashboard-ui.((apps_domain))
+      # No user JWT exists; public-proxy.js adds the proxy credential instead.
+      # The name must match "destination" in approuter/xs-app.public.json.
+      destinations: >
+        [{"name": "sales-forecast-dashboard-api",
+          "url": "https://sales-forecast-dashboard-api.((apps_domain))",
+          "forwardAuthToken": false,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      # Long agent calls: the connection AND the request may last 15 minutes
+      # (the request timeout defaults to 5 minutes and would answer 408).
+      INCOMING_CONNECTION_TIMEOUT: 900000
+      INCOMING_REQUEST_TIMEOUT: 900000
+      # Extra security headers on every router response (finding F22-02424).
+      # The router already refuses framing by default (X-Frame-Options).
+      httpHeaders: >
+        [{"X-Content-Type-Options": "nosniff"},
+         {"Referrer-Policy": "strict-origin-when-cross-origin"},
+         {"Strict-Transport-Security": "max-age=31536000"}]

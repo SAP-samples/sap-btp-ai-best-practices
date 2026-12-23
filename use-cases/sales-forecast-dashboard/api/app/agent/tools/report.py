@@ -11,6 +11,7 @@ Per Agent_plan.md: Export Tools
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from app.agent.paths import unique_file_stamp
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1119,7 +1120,7 @@ def generate_report(
 
     # 9. Convert markdown to PDF and DOCX with embedded plots
     try:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = unique_file_stamp()  # unique per call (F22-02428)
         base_name = f"forecast_report_{timestamp}"
         output_dir = Path(__file__).parent.parent / "output"
 
