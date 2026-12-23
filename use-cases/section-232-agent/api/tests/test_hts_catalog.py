@@ -217,7 +217,7 @@ def test_refresh_hts_catalog_tables_pushes_catalog_and_code_map(monkeypatch):
     captured: list[dict] = []
 
     class _FakeHANAConnection:
-        def refresh_serving_table(self, *, frame, table, schema, primary_key, index_columns):
+        def refresh_serving_table(self, *, frame, table, schema, primary_key, index_columns, allow_empty=False):
             captured.append(
                 {
                     "table": table,
@@ -226,6 +226,7 @@ def test_refresh_hts_catalog_tables_pushes_catalog_and_code_map(monkeypatch):
                     "index_columns": tuple(index_columns),
                     "row_count": len(frame),
                     "columns": list(frame.columns),
+                    "allow_empty": allow_empty,
                 }
             )
             return {"table": table, "schema": schema, "row_count": len(frame)}
@@ -242,3 +243,6 @@ def test_refresh_hts_catalog_tables_pushes_catalog_and_code_map(monkeypatch):
     assert captured[1]["primary_key"] == "source_code"
     assert captured[0]["row_count"] > 0
     assert captured[1]["row_count"] == 1
+    # Only the code map may be cleared by an empty refresh.
+    assert captured[0]["allow_empty"] is False
+    assert captured[1]["allow_empty"] is True

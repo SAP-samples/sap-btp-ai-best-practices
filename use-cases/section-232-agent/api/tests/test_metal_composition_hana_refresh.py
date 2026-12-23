@@ -7,6 +7,7 @@ import pytest
 
 from app.services.metal_composition import hana_refresh as refresh_module
 from app.services.metal_composition.config import MetalCompositionSettings
+from app.services.metal_composition.serving_store import build_serving_frames_from_raw_df
 from app.services.metal_composition.hana_refresh import (
     MaterialMasterWorkbookLoadError,
     refresh_metal_composition_hana,
@@ -72,9 +73,29 @@ def test_refresh_wraps_workbook_load_errors(monkeypatch: pytest.MonkeyPatch, tmp
     class FailingWorkbookStore:
         @classmethod
         def from_settings(cls, refresh_settings: MetalCompositionSettings) -> "FailingWorkbookStore":
-            raise ValueError("No completed Material Master rows found in workbook")
+            # Raise the application's own validation error from app code, as
+            # the real workbook loader does for a sheet without completed rows.
+            build_serving_frames_from_raw_df(pd.DataFrame())
+            return cls()
 
     monkeypatch.setattr(refresh_module, "WorkbookStore", FailingWorkbookStore)
 
     with pytest.raises(MaterialMasterWorkbookLoadError, match="No completed Material Master rows"):
         refresh_metal_composition_hana(workbook_path, settings=_settings(tmp_path))
+
+
+def test_refresh_hides_parser_error_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A library error (here: raised outside app/) must not leak its text (finding #59)."""
+    workbook_path = tmp_path / "uploaded.xlsb"
+    workbook_path.write_bytes(b"invalid workbook")
+
+    class FailingWorkbookStore:
+        @classmethod
+        def from_settings(cls, refresh_settings: MetalCompositionSettings) -> "FailingWorkbookStore":
+            raise ValueError("/srv/private/path/workbook.xlsb: bad zip header")
+
+    monkeypatch.setattr(refresh_module, "WorkbookStore", FailingWorkbookStore)
+
+    with pytest.raises(MaterialMasterWorkbookLoadError) as raised:
+        refresh_metal_composition_hana(workbook_path, settings=_settings(tmp_path))
+    assert "/srv/private" not in str(raised.value)

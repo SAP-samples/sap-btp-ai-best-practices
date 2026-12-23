@@ -15,7 +15,10 @@ from app.models.metal_composition import (
     MetalCompositionResponse,
 )
 
+from .documents import DocumentValidationError
+from .limits import get_resource_limits
 from .serving_store import normalize_lookup_value
+from .ui_state import DocumentAssignmentLimitError
 
 if TYPE_CHECKING:
     from .service import MetalCompositionService
@@ -360,7 +363,18 @@ class MetalCompositionItemService:
     ) -> MetalCompositionItemDetail:
         service = self.service
         context = service._resolve_item_context(item_id)
-        validated_paths = service.document_store.validate_paths(document_paths)
+        # Duplicates are dropped (order kept) and the count is bounded, so one
+        # request cannot create thousands of assignments or PDF reads per job.
+        unique_paths = list(dict.fromkeys(str(path) for path in document_paths))
+        max_documents = get_resource_limits().max_documents_per_item
+        if len(unique_paths) > max_documents:
+            raise DocumentValidationError(f"At most {max_documents} documents can be assigned to one item.")
+        # Only documents stored in this item's own upload folder may be assigned.
+        validated_paths = service.document_store.validate_paths(
+            unique_paths,
+            dataset_scope=context.dataset_scope,
+            item_id=context.item_id,
+        )
         service.ui_state_store.replace_document_assignments(
             item_id,
             dataset_scope=context.dataset_scope,
@@ -380,23 +394,28 @@ class MetalCompositionItemService:
     ) -> MetalCompositionItemDetail:
         service = self.service
         context = service._resolve_item_context(item_id)
+        max_documents = get_resource_limits().max_documents_per_item
+        current_refs = service.ui_state_store.get_document_assignments(
+            context.item_id,
+            dataset_scope=context.dataset_scope,
+        )
+        if len(current_refs) >= max_documents:
+            raise DocumentValidationError(f"At most {max_documents} documents can be assigned to one item.")
         reference = service.document_store.save_uploaded_pdf(
             dataset_scope=context.dataset_scope,
             item_id=context.item_id,
             filename=filename,
             content=content,
         )
-        assigned_refs = service.ui_state_store.get_document_assignments(
-            context.item_id,
-            dataset_scope=context.dataset_scope,
-        )
-        merged_refs = [*assigned_refs]
-        stored_reference = service.document_store.to_stored_reference(reference)
-        if stored_reference not in merged_refs:
-            merged_refs.append(stored_reference)
-        service.ui_state_store.replace_document_assignments(
-            context.item_id,
-            dataset_scope=context.dataset_scope,
-            document_refs=merged_refs,
-        )
+        # Read, check the limit and append in one atomic store operation, so
+        # two concurrent uploads for this item cannot drop each other's PDF.
+        try:
+            service.ui_state_store.append_document_assignment(
+                context.item_id,
+                dataset_scope=context.dataset_scope,
+                document_ref=service.document_store.to_stored_reference(reference),
+                max_documents=max_documents,
+            )
+        except DocumentAssignmentLimitError as exc:
+            raise DocumentValidationError(str(exc)) from exc
         return self.get_item_detail(item_id)

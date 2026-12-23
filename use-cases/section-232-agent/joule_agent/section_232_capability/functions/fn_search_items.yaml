@@ -23,7 +23,7 @@ parameters:
     optional: true
 
 action_groups:
-  - condition: item_id != null && item_id.startsWith('mm:') && requested_action != null && requested_action.equalsIgnoreCase('analyze')
+  - condition: item_id != null && item_id.matches('mm:[0-9]{1,12}') && requested_action != null && requested_action.equalsIgnoreCase('analyze')
     actions:
       - type: dialog-function
         name: fn_start_item_analysis
@@ -31,7 +31,7 @@ action_groups:
           - name: item_id
             value: "<? item_id ?>"
 
-  - condition: item_id != null && item_id.startsWith('mm:') && (requested_action == null || !requested_action.equalsIgnoreCase('analyze'))
+  - condition: item_id != null && item_id.matches('mm:[0-9]{1,12}') && (requested_action == null || !requested_action.equalsIgnoreCase('analyze'))
     actions:
       - type: dialog-function
         name: fn_item_details
@@ -39,15 +39,24 @@ action_groups:
           - name: item_id
             value: "<? item_id ?>"
 
-  - condition: item_id == null || !item_id.startsWith('mm:')
+  # Slot values go into the query string unencoded, so only characters that
+  # cannot start a new parameter are accepted (finding #66).
+  - condition: "(item_id == null || !item_id.matches('mm:[0-9]{1,12}')) && !((product_code == null || product_code.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (pn_revised_standardized == null || pn_revised_standardized.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (new_part_description == null || new_part_description.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (part_description == null || part_description.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (priority == null || priority.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (business_segment == null || business_segment.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (limit == null || limit.toString().matches('[0-9]{0,3}')) && (has_documents == null || has_documents.toString().matches('(true|false)?')) && (is_classified == null || is_classified.toString().matches('(true|false)?')))"
+    actions:
+      - type: message
+        message:
+          type: text
+          content: "Please search with letters, digits, spaces and . , : / ( ) _ - only."
+
+  - condition: "(item_id == null || !item_id.matches('mm:[0-9]{1,12}')) && (product_code == null || product_code.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (pn_revised_standardized == null || pn_revised_standardized.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (new_part_description == null || new_part_description.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (part_description == null || part_description.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (priority == null || priority.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (business_segment == null || business_segment.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (limit == null || limit.toString().matches('[0-9]{0,3}')) && (has_documents == null || has_documents.toString().matches('(true|false)?')) && (is_classified == null || is_classified.toString().matches('(true|false)?'))"
     actions:
       - type: api-request
         system_alias: SECTION_232_API
         method: GET
-        path: "/api/metal-composition/items?product_code=<? product_code ?>&product_code_exact=true&pn_revised_standardized=<? pn_revised_standardized ?>&new_part_description=<? new_part_description ?>&part_description=<? part_description ?>&priority=<? priority ?>&business_segment=<? business_segment ?>&limit=<? limit == null || limit == '' ? (product_code == null || product_code == '' ? 20 : 500) : limit ?>&offset=0<? has_documents == null || has_documents == '' ? '' : '&has_documents=' + has_documents ?><? is_classified == null || is_classified == '' ? '' : '&is_classified=' + is_classified ?>"
+        path: "/api/metal-composition/items?product_code=<? product_code ?>&product_code_exact=true&pn_revised_standardized=<? pn_revised_standardized ?>&new_part_description=<? new_part_description ?>&part_description=<? part_description ?>&priority=<? priority ?>&business_segment=<? business_segment ?>&limit=<? limit == null || limit == '' ? (product_code == null || product_code == '' ? 20 : 500) : limit ?>&offset=0<? has_documents == null || has_documents == '' ? '' : '&has_documents=' + has_documents ?><? is_classified == null || is_classified == '' ? '' : '&is_classified=' + is_classified ?>&markdown_safe=true"
         result_variable: search_result
 
-  - condition: (item_id == null || !item_id.startsWith('mm:')) && search_result != null && search_result.status_code == 200 && search_result.body != null
+  - condition: (item_id == null || !item_id.matches('mm:[0-9]{1,12}')) && search_result != null && search_result.status_code == 200 && search_result.body != null
     actions:
       - type: message
         scripting_type: handlebars
@@ -63,7 +72,7 @@ action_groups:
             | Item ID | Product | PN | Segment | Documents | Classification |
             |---|---|---|---|---|---|
             {{#each search_result.body.items}}
-            | {{this.item_id}} | {{this.product_code}} | {{#if this.pn_revised_standardized}}{{this.pn_revised_standardized}}{{else}}-{{/if}} | {{#if this.business_segment}}{{this.business_segment}}{{else}}-{{/if}} | {{this.docs_status}} | {{this.classification_status}} |
+            | `{{this.item_id}}` | {{this.product_code}} | {{#if this.pn_revised_standardized}}{{this.pn_revised_standardized}}{{else}}-{{/if}} | {{#if this.business_segment}}{{this.business_segment}}{{else}}-{{/if}} | {{this.docs_status}} | {{this.classification_status}} |
             {{/each}}
 
             To choose a different result, use its **Item ID**:
@@ -75,7 +84,7 @@ action_groups:
             No matching items were found.
             {{/if}}
 
-  - condition: (item_id == null || !item_id.startsWith('mm:')) && search_result != null && search_result.status_code == 200 && search_result.body != null && search_result.body.items != null && search_result.body.items.size() > 0
+  - condition: (item_id == null || !item_id.matches('mm:[0-9]{1,12}')) && search_result != null && search_result.status_code == 200 && search_result.body != null && search_result.body.items != null && search_result.body.items.size() > 0
     actions:
       - type: set-variables
         variables:
@@ -93,7 +102,7 @@ action_groups:
               - title: "Analyze first"
                 value: "Start analysis for Material Master item ID {{first_item_id}}"
 
-  - condition: (item_id == null || !item_id.startsWith('mm:')) && (search_result == null || search_result.body == null || search_result.status_code != 200)
+  - condition: "(item_id == null || !item_id.matches('mm:[0-9]{1,12}')) && (product_code == null || product_code.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (pn_revised_standardized == null || pn_revised_standardized.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (new_part_description == null || new_part_description.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (part_description == null || part_description.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (priority == null || priority.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (business_segment == null || business_segment.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (limit == null || limit.toString().matches('[0-9]{0,3}')) && (has_documents == null || has_documents.toString().matches('(true|false)?')) && (is_classified == null || is_classified.toString().matches('(true|false)?')) && (search_result == null || search_result.body == null || search_result.status_code != 200)"
     actions:
       - type: message
         message:
@@ -103,4 +112,5 @@ action_groups:
             I could not reach the Section 232 API.
 
             Check that the Joule account has a destination named `Section-232-Agent`
-            and that it points to the deployed API with the `X-API-Key` header.
+            pointing to the private API with OAuth2UserTokenExchange, and that your
+            user has the `section-232-agent_User` Role Collection.

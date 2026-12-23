@@ -1,0 +1,32 @@
+# Direct dependencies of the API, with readable version ranges.
+#
+# Edit this file, then regenerate the fully pinned api/requirements.txt that
+# Cloud Foundry installs (Python 3.12 on Linux, see runtime.txt):
+#
+#   cd api
+#   uv pip compile requirements.in --python-version 3.12 --python-platform linux \
+#       --no-strip-extras -o requirements.txt
+#
+# Pinning every transitive package makes builds repeatable and stops a new,
+# possibly compromised release from being installed silently (finding #52).
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+httpx>=0.28.0
+requests>=2.32.0
+python-dotenv>=1.0.0
+python-multipart>=0.0.20
+sap-ai-sdk-gen[all]
+langgraph>=0.2.0
+langchain-core>=0.3.0
+pyxlsb>=1.0.10
+openpyxl>=3.1.5
+pandas>=2.2.0
+hdbcli>=2.21.27
+Pillow>=11.1.0
+pypdf>=5.0.0
+PyMuPDF>=1.24.0
+reportlab>=4.2.0
+tqdm>=4.66.0
+fastparquet
+numpy
+sap-xssec>=4.5.0

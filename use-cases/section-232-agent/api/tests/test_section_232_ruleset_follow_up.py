@@ -18,9 +18,11 @@ from app.models.metal_composition import (
 from app.services.metal_composition.config import MetalCompositionSettings
 from app.services.metal_composition.section_232_rule_interpreter import interpret_section_232_batch
 from app.services.metal_composition.section_232_rulesets import (
+    NO_ACTIVE_RULESET_VERSION,
     InMemorySection232RulesetStore,
     PersistedSection232RulesetStore,
     Section232DraftRuleCandidate,
+    Section232RulesetVersionConflictError,
 )
 from app.services.metal_composition.section_232_sources import (
     ExtractedSection232Source,
@@ -285,7 +287,9 @@ class _FailingPublishRulesetStore(InMemorySection232RulesetStore):
         *,
         published_by: str,
         accepted_rules_snapshot=None,
+        expected_base_version=None,
     ):
+        """Simulate a store failure; accepts the optimistic-concurrency keyword the service passes."""
         raise RuntimeError("publish exploded")
 
 
@@ -2218,3 +2222,245 @@ def test_section_232_later_published_review_preserves_source_filenames_for_carri
     rows_by_candidate_id = {row.candidate_id: row for row in workspace.rows}
 
     assert rows_by_candidate_id["carry-forward"].source_filenames == ["original-notice.pdf"]
+
+
+def test_persisted_review_records_validated_reviewer_and_time():
+    """REVIEWED_BY / REVIEWED_AT come from the request's validated user (audit_context)."""
+    from app.audit_context import reset_current_actor, set_current_actor
+
+    connection = _SQLiteHANAConnection()
+    service = _persisted_section_232_service(connection)
+    store = service.section_232_ruleset_store
+    batch = store.create_draft_batch(source_ids=["source-1"], source_filenames=["audit.pdf"])
+    store.replace_batch_candidates(
+        batch.batch_id,
+        [_candidate("candidate-audit", batch_id=batch.batch_id, hts_code="7407.10.30", rule_type="rate_schedule", metal_scope="copper")],
+    )
+    token = set_current_actor("jane.doe@example.com")
+    try:
+        store.review_candidate(batch.batch_id, "candidate-audit", decision="accepted")
+    finally:
+        reset_current_actor(token)
+
+    cursor = connection._connection.execute(
+        f'SELECT "REVIEWED_BY", "REVIEWED_AT" FROM "{store.draft_rules_table}" WHERE "CANDIDATE_ID" = ?',
+        ["candidate-audit"],
+    )
+    reviewed_by, reviewed_at = cursor.fetchone()
+    assert reviewed_by == "jane.doe@example.com"
+    assert reviewed_at
+
+
+# --- Optimistic versioning of published rulesets (CWE-362) ---------------------------
+
+_RACE_SERVICE_FACTORIES = [
+    pytest.param(_section_232_service, id="in-memory"),
+    pytest.param(lambda: _persisted_section_232_service(_SQLiteHANAConnection()), id="persisted"),
+]
+
+
+def _publish_rule_batch(service: MetalCompositionService, *, candidate_id: str, hts_code: str):
+    """Create, accept and publish a one-rule draft batch through the service.
+
+    Args:
+        service: Service under test.
+        candidate_id: Candidate id of the single rule.
+        hts_code: HTS code of the rule.
+
+    Returns:
+        The service publish response.
+    """
+    batch = _create_accepted_rule_batch(service, candidate_id=candidate_id, hts_code=hts_code)
+    return service.publish_section_232_draft_batch(batch_id=batch.batch_id, published_by="pytest")
+
+
+def _create_accepted_rule_batch(service: MetalCompositionService, *, candidate_id: str, hts_code: str):
+    """Create a pending draft batch with one accepted copper rate-schedule rule.
+
+    Args:
+        service: Service under test.
+        candidate_id: Candidate id of the single rule.
+        hts_code: HTS code of the rule.
+
+    Returns:
+        The pending draft batch.
+    """
+    store = service.section_232_ruleset_store
+    batch = store.create_draft_batch(source_ids=[f"source-{candidate_id}"], source_filenames=[f"{candidate_id}.pdf"])
+    store.replace_batch_candidates(
+        batch.batch_id,
+        [
+            _candidate(
+                candidate_id,
+                batch_id=batch.batch_id,
+                hts_code=hts_code,
+                rule_type="rate_schedule",
+                metal_scope="copper",
+                effective_from="2026-01-01",
+            )
+        ],
+    )
+    store.review_candidate(batch.batch_id, candidate_id, decision="accepted")
+    return batch
+
+
+def _run_after_next_active_rules_read(monkeypatch, store, interloper) -> None:
+    """Make the next ``list_active_rules`` call run ``interloper`` after it has read.
+
+    This deterministically reproduces the race: the victim operation has already read
+    the active rules (and their base version) when another request publishes a new
+    version, before the victim writes its own snapshot.
+
+    Args:
+        monkeypatch: pytest monkeypatch fixture.
+        store: Ruleset store whose method is wrapped (instance attribute).
+        interloper: Callable simulating the concurrent request; runs exactly once.
+    """
+    original = store.list_active_rules
+    fired = {"done": False}
+
+    def wrapped(*args, **kwargs):
+        rules = original(*args, **kwargs)
+        if not fired["done"]:
+            fired["done"] = True
+            interloper()
+        return rules
+
+    monkeypatch.setattr(store, "list_active_rules", wrapped)
+
+
+def _active_codes(service: MetalCompositionService) -> list[str]:
+    """Return the sorted HTS codes of the active published rules."""
+    return sorted(rule.hts_code for rule in service.section_232_ruleset_store.list_active_rules())
+
+
+@pytest.mark.parametrize("service_factory", _RACE_SERVICE_FACTORIES)
+def test_concurrent_deletes_cannot_restore_a_deleted_rule(service_factory, monkeypatch):
+    """Example 1: deletes of A and B both read v2; B must not publish v2-B and restore A."""
+    service = service_factory()
+    store = service.section_232_ruleset_store
+    _publish_rule_batch(service, candidate_id="rule-a", hts_code="7407.10.30")
+    _publish_rule_batch(service, candidate_id="rule-b", hts_code="7408.11.30")
+    assert store.get_active_ruleset_version() == "section232-v0002"
+
+    _run_after_next_active_rules_read(
+        monkeypatch,
+        store,
+        lambda: service.delete_section_232_published_hts_code(hts_code="7407.10.30", published_by="user-a"),
+    )
+    with pytest.raises(Section232RulesetVersionConflictError, match="expected section232-v0002, found section232-v0003"):
+        service.delete_section_232_published_hts_code(hts_code="7408.11.30", published_by="user-b")
+
+    # The concurrent delete of A stays effective and the rejected delete wrote nothing.
+    assert store.get_active_ruleset_version() == "section232-v0003"
+    assert _active_codes(service) == ["7408.11.30"]
+    assert store.get_delete_override("7408.11.30") is None
+
+    # Retrying after a reload succeeds and keeps A deleted.
+    retried = service.delete_section_232_published_hts_code(hts_code="7408.11.30", published_by="user-b")
+    assert retried.published_version == "section232-v0004"
+    assert _active_codes(service) == []
+
+
+@pytest.mark.parametrize("service_factory", _RACE_SERVICE_FACTORIES)
+def test_delete_cannot_clobber_a_concurrent_batch_publication(service_factory, monkeypatch):
+    """Example 2: a delete reads v1, a batch publish creates v2; the delete must not wipe v2's rules."""
+    service = service_factory()
+    store = service.section_232_ruleset_store
+    _publish_rule_batch(service, candidate_id="rule-a", hts_code="7407.10.30")
+    concurrent_batch = _create_accepted_rule_batch(service, candidate_id="rule-c", hts_code="7409.11.10")
+
+    _run_after_next_active_rules_read(
+        monkeypatch,
+        store,
+        lambda: service.publish_section_232_draft_batch(batch_id=concurrent_batch.batch_id, published_by="user-c"),
+    )
+    with pytest.raises(Section232RulesetVersionConflictError, match="reload and retry"):
+        service.delete_section_232_published_hts_code(hts_code="7407.10.30", published_by="user-a")
+
+    assert store.get_active_ruleset_version() == "section232-v0002"
+    assert _active_codes(service) == ["7407.10.30", "7409.11.10"]
+    assert store.get_delete_override("7407.10.30") is None
+
+
+def test_batch_publication_cannot_restore_a_concurrently_deleted_rule(monkeypatch):
+    """Batch path: the merge reads v2, a delete creates v3; publishing must not restore the deleted rule."""
+    service = _section_232_service()
+    store = service.section_232_ruleset_store
+    _publish_rule_batch(service, candidate_id="rule-a", hts_code="7407.10.30")
+    _publish_rule_batch(service, candidate_id="rule-b", hts_code="7408.11.30")
+    batch = _create_accepted_rule_batch(service, candidate_id="rule-c", hts_code="7409.11.10")
+
+    _run_after_next_active_rules_read(
+        monkeypatch,
+        store,
+        lambda: service.delete_section_232_published_hts_code(hts_code="7407.10.30", published_by="user-a"),
+    )
+    with pytest.raises(Section232RulesetVersionConflictError):
+        service.publish_section_232_draft_batch(batch_id=batch.batch_id, published_by="user-c")
+
+    assert store.get_active_ruleset_version() == "section232-v0003"
+    assert _active_codes(service) == ["7408.11.30"]
+    assert store.get_draft_batch(batch.batch_id).status == "pending_review"
+
+    retried = service.publish_section_232_draft_batch(batch_id=batch.batch_id, published_by="user-c")
+    assert retried.published_version == "section232-v0004"
+    assert _active_codes(service) == ["7408.11.30", "7409.11.10"]
+
+
+@pytest.mark.parametrize(
+    "store_factory",
+    [
+        pytest.param(InMemorySection232RulesetStore, id="in-memory"),
+        pytest.param(lambda: PersistedSection232RulesetStore(_settings(), connection=_SQLiteHANAConnection()), id="persisted"),
+    ],
+)
+def test_store_publish_checks_expected_base_version(store_factory):
+    """Store contract: None skips the check, a stale base is refused without side effects."""
+    store = store_factory()
+    first_batch = store.create_draft_batch(source_ids=["source-1"], source_filenames=["first.pdf"])
+    store.replace_batch_candidates(
+        first_batch.batch_id,
+        [_candidate("rule-a", batch_id=first_batch.batch_id, hts_code="7407.10.30", rule_type="include", metal_scope="copper")],
+    )
+    store.review_candidate(first_batch.batch_id, "rule-a", decision="accepted")
+    first = store.publish_batch(
+        first_batch.batch_id,
+        published_by="pytest",
+        expected_base_version=NO_ACTIVE_RULESET_VERSION,
+    )
+    accepted_rules = list(first.accepted_rules)
+
+    with pytest.raises(Section232RulesetVersionConflictError) as conflict:
+        store.publish_snapshot(
+            published_by="pytest",
+            accepted_rules_snapshot=accepted_rules,
+            expected_base_version=NO_ACTIVE_RULESET_VERSION,
+        )
+    assert isinstance(conflict.value, ValueError)
+    assert str(conflict.value) == (
+        "The published ruleset changed (expected none, found section232-v0001); reload and retry."
+    )
+    assert store.get_active_ruleset_version() == "section232-v0001"
+
+    second_batch = store.create_draft_batch(source_ids=["source-2"], source_filenames=["second.pdf"])
+    store.replace_batch_candidates(
+        second_batch.batch_id,
+        [_candidate("rule-b", batch_id=second_batch.batch_id, hts_code="7408.11.30", rule_type="include", metal_scope="copper")],
+    )
+    store.review_candidate(second_batch.batch_id, "rule-b", decision="accepted")
+    with pytest.raises(Section232RulesetVersionConflictError):
+        store.publish_batch(second_batch.batch_id, published_by="pytest", expected_base_version="section232-v0000")
+    assert store.get_draft_batch(second_batch.batch_id).status == "pending_review"
+    assert store.get_active_ruleset_version() == "section232-v0001"
+
+    # Matching base version and the legacy None both publish normally.
+    assert store.publish_snapshot(
+        published_by="pytest",
+        accepted_rules_snapshot=accepted_rules,
+        expected_base_version="section232-v0001",
+    ).version == "section232-v0002"
+    assert store.publish_snapshot(published_by="pytest", accepted_rules_snapshot=accepted_rules).version == (
+        "section232-v0003"
+    )
+

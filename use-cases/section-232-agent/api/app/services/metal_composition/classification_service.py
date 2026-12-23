@@ -18,6 +18,9 @@ from app.models.metal_composition import (
 )
 
 from .workflow import DiagramPayload
+from app.errors import client_error_message
+
+from .job_ownership import JobOwnershipGuard
 from .timing import finish_timing, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -191,7 +194,7 @@ class MetalCompositionClassificationService:
                     "status": "failed",
                     "product_code": request.product_code,
                     "document_mode": request.document_mode,
-                    "error": str(exc),
+                    "error": client_error_message(exc, action="Classification", log=logger),
                 },
                 existing_timing=None,
                 phases=phases,
@@ -232,7 +235,7 @@ class MetalCompositionClassificationService:
                     results[index] = MetalCompositionResponse(
                         status="failed",
                         product_code=items[index].product_code,
-                        error=str(exc),
+                        error=client_error_message(exc, action="Classification", log=logger),
                     )
 
         return [result for result in results if result is not None]
@@ -261,30 +264,31 @@ class MetalCompositionClassificationService:
                 include_token_usage=include_token_usage,
             )
             result = self.predict(predict_input)
-        if owner_job_id is not None and not service.classification_job_store.is_item_owned_by_job(
-            context.item_id,
-            context.dataset_scope,
-            owner_job_id,
-        ):
-            logger.info(
-                "classify_item: skipping snapshot for superseded item %s owned by newer job",
-                context.item_id,
-            )
-            return ItemClassificationResponse(
-                item_id=context.item_id,
-                last_classified_at=None,
-                result=result,
-            )
+        # For background jobs the ownership check and the snapshot write are
+        # one atomic step in the store (finding #60), so a job superseded in
+        # the meantime cannot overwrite the newer job's result.
         snapshot = service.ui_state_store.save_classification_snapshot(
             context.item_id,
             dataset_scope=context.dataset_scope,
             result=result,
+            owner_guard=self._owner_guard(owner_job_id),
         )
+        if snapshot is None:
+            logger.info(
+                "classify_item: skipping snapshot for superseded item %s owned by newer job",
+                context.item_id,
+            )
         return ItemClassificationResponse(
             item_id=context.item_id,
-            last_classified_at=snapshot.last_classified_at,
+            last_classified_at=snapshot.last_classified_at if snapshot is not None else None,
             result=result,
         )
+
+    def _owner_guard(self, owner_job_id: Optional[str]) -> Optional[JobOwnershipGuard]:
+        """Return the ownership guard for ``owner_job_id``, or ``None`` for direct calls."""
+        if owner_job_id is None:
+            return None
+        return self.service.classification_job_store.ownership_guard(owner_job_id)
 
     def classify_items(
         self,
@@ -322,7 +326,7 @@ class MetalCompositionClassificationService:
                     result=MetalCompositionResponse(
                         status="failed",
                         product_code=item_id,
-                        error=str(exc),
+                        error=client_error_message(exc, action="Classification", log=logger),
                     ),
                 )
 
@@ -350,7 +354,7 @@ class MetalCompositionClassificationService:
                     result=MetalCompositionResponse(
                         status="failed",
                         product_code=item_id,
-                        error=str(exc),
+                        error=client_error_message(exc, action="Classification", log=logger),
                     ),
                 )
 
@@ -360,18 +364,12 @@ class MetalCompositionClassificationService:
         for batch_index, result in enumerate(batch_results):
             original_index = batch_indexes[batch_index]
             context = resolved_contexts[original_index]
-            if owner_job_id is not None and not service.classification_job_store.is_item_owned_by_job(
+            snapshot = service.ui_state_store.save_classification_snapshot(
                 context.item_id,
-                context.dataset_scope,
-                owner_job_id,
-            ):
-                snapshot = None
-            else:
-                snapshot = service.ui_state_store.save_classification_snapshot(
-                    context.item_id,
-                    dataset_scope=context.dataset_scope,
-                    result=result,
-                )
+                dataset_scope=context.dataset_scope,
+                result=result,
+                owner_guard=self._owner_guard(owner_job_id),
+            )
             ordered_results[original_index] = ItemClassificationResponse(
                 item_id=context.item_id,
                 last_classified_at=snapshot.last_classified_at if snapshot is not None else None,

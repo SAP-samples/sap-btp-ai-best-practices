@@ -28,12 +28,15 @@ import "@ui5/webcomponents/dist/Icon.js";
 /* App Modules */
 import { handleNavigation } from "./modules/navigation.js";
 import { pageRouter } from "./modules/router.js";
+import { initSession } from "./modules/session.js";
 import { afterRenderFrame } from "./utils/render.js";
 
 document.addEventListener("DOMContentLoaded", async () => {
   try {
     await pageRouter.init(".content");
     handleNavigation();
+    // Identity, Sign Out and the session-expired banner (not awaited before routing).
+    initSession();
     await afterRenderFrame(2);
 
     const app = document.getElementById("app");

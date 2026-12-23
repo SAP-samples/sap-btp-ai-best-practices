@@ -3,7 +3,7 @@ action_groups:
       - type: api-request
         system_alias: SECTION_232_API
         method: GET
-        path: /api/metal-composition/section-232/sources
+        path: /api/metal-composition/section-232/sources?markdown_safe=true
         result_variable: sources_result
 
       - type: message

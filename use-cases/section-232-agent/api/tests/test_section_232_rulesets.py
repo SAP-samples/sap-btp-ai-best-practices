@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import date
+from dataclasses import replace as dataclass_replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -12,10 +13,13 @@ from app.services.metal_composition.section_232_rules_engine import (
     build_section_232_ruleset_assessment,
     evaluate_section_232_ruleset,
 )
+from app.services.metal_composition import section_232_rulesets as section_232_rulesets_module
 from app.services.metal_composition.section_232_rulesets import (
     InMemorySection232RulesetStore,
     PersistedSection232RulesetStore,
     Section232DraftRuleCandidate,
+    project_active_eligible_codes,
+    project_current_rules_by_hts_code,
 )
 
 
@@ -1175,3 +1179,113 @@ def test_inverted_effective_range_is_rejected():
 
     with pytest.raises(ValueError, match="invalid effective range"):
         store.replace_batch_candidates(batch.batch_id, [candidate])
+
+
+# --- Effective-date aware projection (one rule per HTS code) -------------------------
+
+
+def _scoped_rules_for_one_code(*, today: date) -> list[Section232DraftRuleCandidate]:
+    """Return two rules for 7308.90: an older aluminum include effective now and a
+    newer steel include that only becomes effective in 30 days."""
+    current_aluminum = dataclass_replace(
+        _candidate(
+            "aluminum-current",
+            hts_code="7308.90",
+            rule_type="include",
+            coverage_effect="include",
+            metal_scope="aluminum",
+            effective_from=(today - timedelta(days=30)).isoformat(),
+        ),
+        review_decision="accepted",
+        processed_at="2026-01-10T10:00:00Z",
+    )
+    future_steel = dataclass_replace(
+        _candidate(
+            "steel-future",
+            batch_id="batch-2",
+            hts_code="7308.90",
+            rule_type="include",
+            coverage_effect="include",
+            metal_scope="steel",
+            effective_from=(today + timedelta(days=30)).isoformat(),
+        ),
+        review_decision="accepted",
+        processed_at="2026-06-10T10:00:00Z",
+    )
+    return [current_aluminum, future_steel]
+
+
+def test_projection_prefers_newest_rule_effective_on_evaluation_date():
+    """A newer rule that starts in the future must not hide the rule effective today."""
+    today = date(2026, 12, 23)
+    rules = _scoped_rules_for_one_code(today=today)
+
+    projected_today = project_current_rules_by_hts_code(rules, on_date=today)
+    projected_later = project_current_rules_by_hts_code(rules, on_date=today + timedelta(days=60))
+
+    assert [rule.candidate_id for rule in projected_today] == ["aluminum-current"]
+    assert [rule.candidate_id for rule in projected_later] == ["steel-future"]
+    assert project_active_eligible_codes(rules, on_date=today) == ["7308.90"]
+
+
+def test_projection_falls_back_to_newest_rule_when_none_is_effective():
+    """With no rule effective on the date, the previous newest-rule behaviour is kept."""
+    today = date(2026, 12, 23)
+    rules = _scoped_rules_for_one_code(today=today)
+
+    projected = project_current_rules_by_hts_code(rules, on_date=today - timedelta(days=365))
+
+    assert [rule.candidate_id for rule in projected] == ["steel-future"]
+
+
+@pytest.mark.parametrize(
+    ("store_factory"),
+    [
+        pytest.param(InMemorySection232RulesetStore, id="in-memory"),
+        pytest.param(
+            lambda: PersistedSection232RulesetStore(
+                _persisted_settings(),
+                connection=_SQLiteHANAConnection(),
+            ),
+            id="persisted",
+        ),
+    ],
+)
+def test_store_keeps_code_eligible_when_newer_scoped_rule_is_future_dated(store_factory, monkeypatch):
+    """Regression for the scoped-rule projection finding (CWE-682).
+
+    The active snapshot holds two rules for 7308.90 (an aluminum include effective now
+    and a newer steel include effective in 30 days). Publishing normally refuses two
+    rules per code, so the duplicate check is bypassed only to seed that snapshot shape.
+    Before the fix the projection kept the newest (future) rule, so the code yielded
+    no_matching_rule today and disappeared from the eligible list.
+    """
+    store = store_factory()
+    today = datetime.now(timezone.utc).date()
+    monkeypatch.setattr(
+        section_232_rulesets_module,
+        "_resolve_publish_candidates",
+        lambda **kwargs: list(kwargs["accepted_rules_snapshot"]),
+    )
+    store.publish_snapshot(
+        published_by="pytest",
+        accepted_rules_snapshot=_scoped_rules_for_one_code(today=today),
+    )
+
+    assert [rule.candidate_id for rule in store.list_active_rules()] == ["aluminum-current"]
+    assert store.list_active_eligible_codes(on_date=today) == ["7308.90"]
+    # A later evaluation date projects the steel rule that is effective by then.
+    assert store.list_active_eligible_codes(on_date=today + timedelta(days=60)) == ["7308.90"]
+    assert [rule.candidate_id for rule in store.list_active_rules(on_date=today + timedelta(days=60))] == [
+        "steel-future"
+    ]
+
+    legal_result = evaluate_section_232_ruleset(
+        selected_code="7308.90.30",
+        on_date=today,
+        ruleset_store=store,
+        top_level_grams={},
+    )
+    assert legal_result["reason"] == "matched_rule"
+    assert legal_result["decision"] == "subject"
+    assert legal_result["matched_rule_type"] == "include"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date
 from typing import Any, Dict, Optional
 
@@ -310,6 +311,27 @@ def legal_coverage_established(legal_result: Dict[str, Any]) -> bool:
     )
 
 
+# Relative tolerance when checking that the metal grams do not exceed the total.
+_METAL_WEIGHT_SUM_TOLERANCE = 1e-6
+
+
+def _weight_data_is_consistent(total_weight_grams: float, metal_grams: list[float]) -> bool:
+    """Return whether weights can be used for the 15% exemption.
+
+    Inputs are the total item weight and the grams of each affected metal.
+    The data is consistent when every value is finite, no metal weight is
+    negative, the total is not negative and, if a total is known, the summed
+    metal weight does not exceed it. A missing total (0) is consistent here;
+    the caller reports it separately as ``missing_total_weight``.
+    """
+    values = [total_weight_grams, *metal_grams]
+    if any(not math.isfinite(value) or value < 0.0 for value in values):
+        return False
+    if total_weight_grams > 0.0:
+        return sum(metal_grams) <= total_weight_grams * (1.0 + _METAL_WEIGHT_SUM_TOLERANCE)
+    return True
+
+
 def apply_section_232_weight_override(
     *,
     final_composition: Dict[str, Any],
@@ -327,13 +349,15 @@ def apply_section_232_weight_override(
     base_decision = _normalize_text(updated.get("decision")).lower() or "needs_review"
     total_weight_grams = _normalize_float(final_composition.get("total_weight_grams"))
     top_level_grams = dict(final_composition.get("top_level_grams") or {})
-    affected_metal_weight_grams = sum(
+    metal_grams = [
         _normalize_float(top_level_grams.get(metal, 0.0))
         for metal in _SECTION_232_AFFECTED_METALS
-    )
+    ]
+    affected_metal_weight_grams = sum(metal_grams)
+    weight_data_valid = _weight_data_is_consistent(total_weight_grams, metal_grams)
     affected_metal_share = (
         affected_metal_weight_grams / total_weight_grams
-        if total_weight_grams > 0.0
+        if weight_data_valid and total_weight_grams > 0.0
         else None
     )
     metal_share_certainty = _normalize_metal_share_certainty(diagram_output)
@@ -356,6 +380,16 @@ def apply_section_232_weight_override(
 
     if base_decision == "not_subject":
         diagnostics["reason"] = "base_not_subject"
+        return updated, diagnostics
+
+    if not weight_data_valid:
+        # Negative, non-finite or over-100% metal weights cannot justify the
+        # exemption; keep the ruleset decision and ask a human to check.
+        diagnostics["reason"] = "invalid_weight_data"
+        diagnostics["needs_human_review"] = True
+        diagnostics["total_weight_grams"] = None
+        diagnostics["affected_metal_weight_grams"] = None
+        updated["needs_human_review"] = True
         return updated, diagnostics
 
     if total_weight_grams <= 0.0:
@@ -412,13 +446,15 @@ def build_skipped_weight_override(
 ) -> Dict[str, Any]:
     total_weight_grams = _normalize_float(final_composition.get("total_weight_grams"))
     top_level_grams = dict(final_composition.get("top_level_grams") or {})
-    affected_metal_weight_grams = sum(
+    metal_grams = [
         _normalize_float(top_level_grams.get(metal, 0.0))
         for metal in _SECTION_232_AFFECTED_METALS
-    )
+    ]
+    affected_metal_weight_grams = sum(metal_grams)
+    weight_data_valid = _weight_data_is_consistent(total_weight_grams, metal_grams)
     affected_metal_share = (
         affected_metal_weight_grams / total_weight_grams
-        if total_weight_grams > 0.0
+        if weight_data_valid and total_weight_grams > 0.0
         else None
     )
     return {

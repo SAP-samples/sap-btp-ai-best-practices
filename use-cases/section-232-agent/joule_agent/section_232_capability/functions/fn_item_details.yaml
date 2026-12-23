@@ -3,7 +3,7 @@ parameters:
     optional: false
 
 action_groups:
-  - condition: item_id != null && !item_id.startsWith('mm:')
+  - condition: "item_id != null && !item_id.matches('mm:[0-9]{1,12}')"
     actions:
       - type: dialog-function
         name: fn_search_items
@@ -11,12 +11,12 @@ action_groups:
           - name: product_code
             value: "<? item_id ?>"
 
-  - condition: item_id != null && item_id.startsWith('mm:')
+  - condition: "item_id != null && item_id.matches('mm:[0-9]{1,12}')"
     actions:
       - type: api-request
         system_alias: SECTION_232_API
         method: GET
-        path: /api/metal-composition/items/<? item_id ?>
+        path: /api/metal-composition/items/<? item_id ?>?markdown_safe=true
         result_variable: detail_result
 
       - type: message
@@ -94,7 +94,7 @@ action_groups:
             No stored analysis is available for this item.
             {{/if}}
 
-  - condition: item_id != null && item_id.startsWith('mm:') && detail_result != null && detail_result.status_code == 200
+  - condition: item_id != null && item_id.matches('mm:[0-9]{1,12}') && detail_result != null && detail_result.status_code == 200
     actions:
       - type: message
         scripting_type: handlebars

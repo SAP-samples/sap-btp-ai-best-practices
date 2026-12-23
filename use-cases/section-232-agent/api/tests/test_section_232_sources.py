@@ -139,7 +139,7 @@ def test_extract_section_232_pdf_preserves_plain_text_when_layout_extraction_fai
     assert extracted.full_text == "[Page 1]\nPlain Section 232 notice text for HTS 7308.90.95."
     assert extracted.page_texts[0]["text"] == "Plain Section 232 notice text for HTS 7308.90.95."
     assert extracted.page_texts[0]["layout_aware_text"] == "Plain Section 232 notice text for HTS 7308.90.95."
-    assert extracted.warnings == ["Failed to extract layout-aware text for page 1: layout extraction unavailable"]
+    assert extracted.warnings == ["Failed to extract layout-aware text for page 1 (RuntimeError)."]
 
 def test_section_232_retrieval_matches_10_digit_candidate_to_8_digit_family():
     fixture_path = ROOT / "data" / "section232_eligible" / "2025-15819.pdf"

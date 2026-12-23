@@ -9,7 +9,7 @@ action_groups:
       - type: api-request
         system_alias: SECTION_232_API
         method: GET
-        path: /api/metal-composition/section-232/ruleset-summary
+        path: /api/metal-composition/section-232/ruleset-summary?markdown_safe=true
         result_variable: ruleset_result
 
       - type: message

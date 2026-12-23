@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -14,12 +15,18 @@ from app.models.metal_composition import (
 from app.utils.hana import HANAConnection
 
 from .config import MetalCompositionSettings
+from .job_ownership import JobOwnershipGuard
+from .limits import get_resource_limits
 from .persistence_common import (
     ensure_index,
     fetch_rows,
     qualified_table as _qualified_table,
 )
 from .timing import utc_now_iso
+
+
+class DocumentAssignmentLimitError(ValueError):
+    """Raised when appending a document would exceed the per-item maximum."""
 
 
 @dataclass(frozen=True)
@@ -58,6 +65,34 @@ class InMemoryMetalCompositionUIStateStore:
         self._document_history: List[tuple[str, str, str, str, List[StoredDocumentReference]]] = []
         self._classification_history: List[PersistedClassificationSnapshot] = []
         self._app_settings = PersistedAppSettings()
+        # Serializes read-modify-write of one item's assignments.
+        self._assignment_lock = threading.Lock()
+
+    def append_document_assignment(
+        self,
+        item_id: str,
+        *,
+        dataset_scope: str,
+        document_ref: StoredDocumentReference,
+        max_documents: int,
+    ) -> List[StoredDocumentReference]:
+        """Add one document to the item's assignments in a single locked step.
+
+        Returns the assignments after the append (unchanged when the document
+        is already assigned). Raises ``DocumentAssignmentLimitError`` when the
+        item already has ``max_documents`` documents.
+        """
+        with self._assignment_lock:
+            current = self.get_document_assignments(item_id, dataset_scope=dataset_scope)
+            if document_ref in current:
+                return current
+            if len(current) >= max_documents:
+                raise DocumentAssignmentLimitError(
+                    f"At most {max_documents} documents can be assigned to one item."
+                )
+            return self.replace_document_assignments(
+                item_id, dataset_scope=dataset_scope, document_refs=[*current, document_ref]
+            )
 
     def replace_document_assignments(
         self,
@@ -112,7 +147,31 @@ class InMemoryMetalCompositionUIStateStore:
         dataset_scope: str,
         result: MetalCompositionResponse,
         last_classified_at: Optional[str] = None,
+        owner_guard: Optional[JobOwnershipGuard] = None,
+    ) -> Optional[PersistedClassificationSnapshot]:
+        """Append a classification snapshot to the in-memory history.
+
+        Inputs: item key, classification result, optional timestamp and an
+        optional ownership guard of the background job that produced it.
+        With a guard, the ownership check and the append run while the job
+        store's lock is held. Returns the stored snapshot, or ``None`` when
+        the job no longer owns the item.
+        """
+        if owner_guard is not None:
+            with owner_guard.held():
+                if not owner_guard.is_owned(item_id, dataset_scope):
+                    return None
+                return self._append_snapshot(item_id, dataset_scope, result, last_classified_at)
+        return self._append_snapshot(item_id, dataset_scope, result, last_classified_at)
+
+    def _append_snapshot(
+        self,
+        item_id: str,
+        dataset_scope: str,
+        result: MetalCompositionResponse,
+        last_classified_at: Optional[str],
     ) -> PersistedClassificationSnapshot:
+        """Build the snapshot record and append it; returns the record."""
         payload_dict = result.model_dump(mode="json")
         snapshot = PersistedClassificationSnapshot(
             item_id=item_id,
@@ -203,6 +262,9 @@ class MetalCompositionUIStateStore:
         self.document_assignments_table = settings.ui_state_document_assignments_table
         self.app_settings_table = settings.ui_state_app_settings_table
         self.classification_history_table = settings.ui_state_classification_history_table
+        # Serializes assignment read-modify-write within this process; the
+        # row locks below cover other app instances.
+        self._assignment_lock = threading.Lock()
         self._initialize()
 
     def _initialize(self) -> None:
@@ -273,6 +335,63 @@ class MetalCompositionUIStateStore:
         dataset_scope: str,
         document_refs: Sequence[StoredDocumentReference],
     ) -> List[StoredDocumentReference]:
+        """Replace the item's assignments with ``document_refs``.
+
+        The new revision is inserted and older revisions are deleted in one
+        transaction, so readers never see the item without assignments.
+        Returns the stored assignments.
+        """
+        with self.connection.transaction():
+            self._write_assignment_revision(item_id, dataset_scope, document_refs)
+        return self.get_document_assignments(item_id, dataset_scope=dataset_scope)
+
+    def append_document_assignment(
+        self,
+        item_id: str,
+        *,
+        dataset_scope: str,
+        document_ref: StoredDocumentReference,
+        max_documents: int,
+    ) -> List[StoredDocumentReference]:
+        """Add one document to the item's assignments in a single transaction.
+
+        The item's current assignment rows are read ``FOR UPDATE``, so a
+        second upload for the same item (in this or another app instance)
+        waits instead of writing a revision that drops this document
+        (finding #70). Returns the assignments after the append. Raises
+        ``DocumentAssignmentLimitError`` when the item already has
+        ``max_documents`` documents.
+        """
+        with self._assignment_lock, self.connection.transaction():
+            self._fetch_rows(
+                f"""
+                SELECT "ENTRY_ID"
+                FROM {_qualified_table(self.document_assignments_table, self.schema)}
+                WHERE "ITEM_ID" = ? AND "DATASET_SCOPE" = ?
+                FOR UPDATE
+                """,
+                [item_id, dataset_scope],
+            )
+            current = self.get_document_assignments(item_id, dataset_scope=dataset_scope)
+            if document_ref not in current:
+                if len(current) >= max_documents:
+                    raise DocumentAssignmentLimitError(
+                        f"At most {max_documents} documents can be assigned to one item."
+                    )
+                self._write_assignment_revision(item_id, dataset_scope, [*current, document_ref])
+        return self.get_document_assignments(item_id, dataset_scope=dataset_scope)
+
+    def _write_assignment_revision(
+        self,
+        item_id: str,
+        dataset_scope: str,
+        document_refs: Sequence[StoredDocumentReference],
+    ) -> None:
+        """Insert a new assignment revision and delete the older ones.
+
+        An empty ``document_refs`` writes a "cleared" marker row. Must run
+        inside ``self.connection.transaction()``.
+        """
         updated_at = utc_now_iso()
         revision_id = str(uuid.uuid4())
         rows: List[List[object]] = []
@@ -315,7 +434,14 @@ class MetalCompositionUIStateStore:
             """,
             rows,
         )
-        return self.get_document_assignments(item_id, dataset_scope=dataset_scope)
+        # Only the latest revision is read; drop older ones so the table stays bounded.
+        self.connection.execute(
+            f"""
+            DELETE FROM {_qualified_table(self.document_assignments_table, self.schema)}
+            WHERE "ITEM_ID" = ? AND "DATASET_SCOPE" = ? AND "REVISION_ID" <> ?
+            """,
+            [item_id, dataset_scope, revision_id],
+        )
 
     def get_document_assignments(self, item_id: str, *, dataset_scope: str) -> List[StoredDocumentReference]:
         rows = self._fetch_rows(
@@ -440,7 +566,22 @@ class MetalCompositionUIStateStore:
         dataset_scope: str,
         result: MetalCompositionResponse,
         last_classified_at: Optional[str] = None,
-    ) -> PersistedClassificationSnapshot:
+        owner_guard: Optional[JobOwnershipGuard] = None,
+    ) -> Optional[PersistedClassificationSnapshot]:
+        """Insert a classification snapshot into the HANA history table.
+
+        Inputs: item key, classification result, optional timestamp and an
+        optional ownership guard of the background job that produced it.
+
+        With a guard, the ownership row is read ``FOR UPDATE`` in the same
+        transaction as the insert and the pruning of old snapshots. A newer
+        job that supersedes this one deletes that row, so it waits for this
+        transaction; and if the newer job got there first, the row names the
+        other job and nothing is written.
+
+        Returns the latest snapshot after the insert, or ``None`` when the
+        job no longer owns the item.
+        """
         classified_at = last_classified_at or utc_now_iso()
         payload_dict = result.model_dump(mode="json")
         payload_json = json.dumps(payload_dict, sort_keys=True)
@@ -450,6 +591,48 @@ class MetalCompositionUIStateStore:
             else None
         )
         timing_json = json.dumps(payload_dict.get("timing") or {}, sort_keys=True)
+        with self.connection.transaction():
+            if owner_guard is not None and not self._lock_ownership(owner_guard, item_id, dataset_scope):
+                return None
+            self._insert_snapshot_row(
+                item_id,
+                dataset_scope,
+                [payload_json, agent_outputs_json, timing_json, result.status, classified_at],
+            )
+            self._prune_classification_history(item_id, dataset_scope=dataset_scope)
+        snapshot = self.get_classification_snapshot(item_id, dataset_scope=dataset_scope)
+        if snapshot is None:
+            raise RuntimeError(f"Unable to load classification snapshot for {item_id}")
+        return snapshot
+
+    def _lock_ownership(self, owner_guard: JobOwnershipGuard, item_id: str, dataset_scope: str) -> bool:
+        """Lock the item's ownership row and return whether the guard's job owns it.
+
+        Must run inside ``self.connection.transaction()``. Without a HANA
+        ownership table (in-memory job store) it falls back to the guard's
+        own check under its lock, which is not atomic with this insert.
+        """
+        if owner_guard.ownership_table_sql is None:
+            with owner_guard.held():
+                return owner_guard.is_owned(item_id, dataset_scope)
+        rows = self._fetch_rows(
+            f"""
+            SELECT "JOB_ID"
+            FROM {owner_guard.ownership_table_sql}
+            WHERE "ITEM_ID" = ? AND "DATASET_SCOPE" = ?
+            FOR UPDATE
+            """,
+            [item_id, dataset_scope],
+        )
+        return bool(rows) and str(rows[0]["job_id"]) == owner_guard.job_id
+
+    def _insert_snapshot_row(self, item_id: str, dataset_scope: str, values: List[object]) -> None:
+        """Insert one history row.
+
+        ``values`` holds payload JSON, agent outputs JSON, timing JSON, status
+        and the classification timestamp, in that order.
+        """
+        payload_json, agent_outputs_json, timing_json, status, classified_at = values
         self.connection.execute(
             f"""
             INSERT INTO {_qualified_table(self.classification_history_table, self.schema)} (
@@ -464,15 +647,44 @@ class MetalCompositionUIStateStore:
                 payload_json,
                 agent_outputs_json,
                 timing_json,
-                result.status,
+                status,
                 classified_at,
                 utc_now_iso(),
             ],
         )
-        snapshot = self.get_classification_snapshot(item_id, dataset_scope=dataset_scope)
-        if snapshot is None:
-            raise RuntimeError(f"Unable to load classification snapshot for {item_id}")
-        return snapshot
+
+    def _prune_classification_history(self, item_id: str, *, dataset_scope: str) -> None:
+        """Keep only the newest ``classification_history_keep`` snapshots of one item.
+
+        Only the latest snapshot is ever read, so older rows (each holding a
+        large PAYLOAD_JSON) would otherwise grow without bound and slow down
+        every item detail and save.
+
+        Args:
+            item_id: Item id.
+            dataset_scope: Dataset scope of the item.
+        """
+        keep = get_resource_limits().classification_history_keep
+        rows = self._fetch_rows(
+            f"""
+            SELECT "HISTORY_ID"
+            FROM {_qualified_table(self.classification_history_table, self.schema)}
+            WHERE "ITEM_ID" = ? AND "DATASET_SCOPE" = ?
+            ORDER BY "LAST_CLASSIFIED_AT" DESC, "RECORDED_AT" DESC, "HISTORY_ID" DESC
+            """,
+            [item_id, dataset_scope],
+        )
+        stale_ids = [str(row["history_id"]) for row in rows[keep:]]
+        if not stale_ids:
+            return
+        placeholders = ", ".join("?" for _ in stale_ids)
+        self.connection.execute(
+            f"""
+            DELETE FROM {_qualified_table(self.classification_history_table, self.schema)}
+            WHERE "ITEM_ID" = ? AND "DATASET_SCOPE" = ? AND "HISTORY_ID" IN ({placeholders})
+            """,
+            [item_id, dataset_scope, *stale_ids],
+        )
 
     def get_classification_snapshot(
         self,
@@ -487,6 +699,7 @@ class MetalCompositionUIStateStore:
             FROM {_qualified_table(self.classification_history_table, self.schema)}
             WHERE "ITEM_ID" = ? AND "DATASET_SCOPE" = ?
             ORDER BY "LAST_CLASSIFIED_AT" DESC, "RECORDED_AT" DESC, "HISTORY_ID" DESC
+            LIMIT 1
             """,
             [item_id, dataset_scope],
         )

@@ -3,11 +3,20 @@ parameters:
     optional: false
 
 action_groups:
-  - actions:
+  # Only identifier characters reach the URI path (finding #66).
+  - condition: "job_id == null || !job_id.matches('[A-Za-z0-9-]{1,64}')"
+    actions:
+      - type: message
+        message:
+          type: text
+          content: "Please give the job ID exactly as it was shown when the analysis was submitted."
+
+  - condition: "job_id != null && job_id.matches('[A-Za-z0-9-]{1,64}')"
+    actions:
       - type: api-request
         system_alias: SECTION_232_API
         method: GET
-        path: /api/metal-composition/classification-jobs/<? job_id ?>
+        path: /api/metal-composition/classification-jobs/<? job_id ?>?markdown_safe=true
         result_variable: job_result
 
       - type: message

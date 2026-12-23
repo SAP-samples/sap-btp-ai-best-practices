@@ -1,0 +1,42 @@
+{
+  "target": {
+    "api": "https://api.cf.eu10-005.hana.ondemand.com",
+    "org": "ai4u-dev",
+    "space": "build"
+  },
+  "services": {
+    "aicore": {
+      "name": "ai-core-internal-ai4u",
+      "label": "aicore",
+      "key": "section-232-agent-local-aicore",
+      "local": true
+    },
+    "hana": {
+      "name": "section-232-agent-hana",
+      "label": "user-provided",
+      "tags": [
+        "hana"
+      ],
+      "local": true
+    },
+    "xsuaa": {
+      "name": "section-232-agent-xsuaa",
+      "label": "xsuaa",
+      "local": false,
+      "deployments": [
+        "private"
+      ]
+    },
+    "public-proxy": {
+      "name": "section-232-agent-public-proxy",
+      "label": "user-provided",
+      "tags": [
+        "section-232-agent-public-proxy"
+      ],
+      "local": false,
+      "deployments": [
+        "public"
+      ]
+    }
+  }
+}

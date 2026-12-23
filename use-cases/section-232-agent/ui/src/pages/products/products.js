@@ -17,6 +17,9 @@ import { buildQuery, pollClassificationJob, request } from "../../services/api.j
 import { pageRouter } from "../../modules/router.js";
 import { escapeHtml } from "../../utils/html.js";
 
+/** Cancels job polling when the page is opened again (see pollClassificationJob). */
+let jobPolling = new AbortController();
+
 const PAGE_SIZE = 25;
 const DEFAULT_FILTERS = Object.freeze({
   priority: "",
@@ -357,7 +360,7 @@ async function runBatchClassification() {
       document_mode: documentMode
     });
     showMessage("Prediction started. Waiting for the background job to finish.", "Information");
-    const job = await pollClassificationJob(response.job_id);
+    const job = await pollClassificationJob(response.job_id, { signal: jobPolling.signal });
     const failed = job.failed_count || 0;
     const completed = job.completed_count || 0;
     state.selectedIds.clear();
@@ -368,6 +371,8 @@ async function runBatchClassification() {
     showMessage(`Prediction finished. ${completed} completed, ${failed} failed.`, failed ? "Critical" : "Positive");
     await loadItems();
   } catch (error) {
+    // The user opened the page again; the new visit shows its own state.
+    if (error?.name === "AbortError") return;
     const missingDocumentItems = extractMissingDocumentsFromError(error);
     if (error.status === 409 && missingDocumentItems.length) {
       openMissingDocumentsDialog(missingDocumentItems);
@@ -478,6 +483,9 @@ function bindEvents() {
 }
 
 export default async function initProductsPage() {
+  // Stop polling jobs started from an earlier visit of this page.
+  jobPolling.abort();
+  jobPolling = new AbortController();
   state.selectedIds.clear();
   state.selectedItemMeta.clear();
   state.missingDocumentItems = [];

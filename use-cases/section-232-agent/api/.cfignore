@@ -1,8 +1,14 @@
-.DS_Store
+# Files never uploaded with "cf push" of the API app (path: api).
+# Secrets: credentials come from service bindings, never from files.
+.env
+.env.*
+vcap-local.json
+# Local caches, uploads and tooling
 .cache/
-.pytest_cache/
+data/documents/
 tests/
-scripts/
 __pycache__/
-*.py[cod]
-
+*.pyc
+.pytest_cache/
+venv/
+.venv/

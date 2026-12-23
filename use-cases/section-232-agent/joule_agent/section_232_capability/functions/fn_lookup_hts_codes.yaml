@@ -5,11 +5,21 @@ parameters:
     optional: true
 
 action_groups:
-  - actions:
+  # Slot values go into the query string unencoded, so only characters that
+  # cannot start a new parameter are accepted (finding #66).
+  - condition: "!((query == null || query.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (limit == null || limit.toString().matches('[0-9]{0,3}')))"
+    actions:
+      - type: message
+        message:
+          type: text
+          content: "Please search with letters, digits, spaces and . , : / ( ) _ - only."
+
+  - condition: "(query == null || query.matches('[A-Za-z0-9 .,:/()_-]{0,80}')) && (limit == null || limit.toString().matches('[0-9]{0,3}'))"
+    actions:
       - type: api-request
         system_alias: SECTION_232_API
         method: GET
-        path: "/api/metal-composition/section-232/eligible-hts-codes/details?query=<? query ?>&limit=<? limit == null || limit == '' ? 20 : limit ?>&offset=0"
+        path: "/api/metal-composition/section-232/eligible-hts-codes/details?query=<? query ?>&limit=<? limit == null || limit == '' ? 20 : limit ?>&offset=0&markdown_safe=true"
         result_variable: hts_result
 
       - type: message
@@ -26,13 +36,13 @@ action_groups:
             | HTS code | Description | Chapter |
             |---|---|---|
             {{#each hts_result.body.items}}
-            | {{this.code}} | {{#if this.description}}{{this.description}}{{else}}-{{/if}} | {{#if this.chapter_number}}{{this.chapter_number}}{{else}}-{{/if}} |
+            | `{{this.code}}` | {{#if this.description}}{{this.description}}{{else}}-{{/if}} | {{#if this.chapter_number}}{{this.chapter_number}}{{else}}-{{/if}} |
             {{/each}}
             {{else}}
             No eligible HTS codes matched the query.
             {{/if}}
 
-  - condition: hts_result.body.items != null && hts_result.body.items.size() > 0
+  - condition: hts_result != null && hts_result.body != null && hts_result.body.items != null && hts_result.body.items.size() > 0
     actions:
       - type: set-variables
         variables:

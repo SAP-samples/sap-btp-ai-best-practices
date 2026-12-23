@@ -1,0 +1,10 @@
+.venv
+venv/
+__pycache__
+.DS_Store
+*.pyc
+# Local service bindings (secrets) never leave the laptop.
+vcap-local.json
+.vcap-local.json.*
+.env
+node_modules/

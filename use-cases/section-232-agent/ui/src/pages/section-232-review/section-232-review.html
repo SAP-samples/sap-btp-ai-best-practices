@@ -8,11 +8,9 @@
     <div class="section-232-review-hero-actions">
       <ui5-tag id="section-232-review-mode-tag" design="Information">Workspace</ui5-tag>
       <div class="section-232-review-publish-controls" id="section-232-review-publish-controls">
-        <ui5-label for="section-232-review-published-by-input">Published by</ui5-label>
-        <ui5-input
-          id="section-232-review-published-by-input"
-          placeholder="Enter a name or app id"
-        ></ui5-input>
+        <!-- The API records the signed-in user as publisher; this only displays it. -->
+        <ui5-label>Published as</ui5-label>
+        <ui5-text id="section-232-review-published-by">-</ui5-text>
       </div>
       <ui5-button id="section-232-review-publish-button" design="Emphasized">Publish accepted</ui5-button>
       <ui5-button id="section-232-review-back-button" design="Transparent" icon="nav-back">Back to settings</ui5-button>

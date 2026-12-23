@@ -1,28 +1,72 @@
+# PRIVATE deployment: SAP BTP sign-in (XSUAA) through the Application Router.
+# Deployed with: ./deploy.sh private   (see docs/user-authentication.md)
+#
+# Credentials are NOT in this file or in any environment variable: AI Core,
+# HANA and XSUAA come from the service bindings below (docs/service-bindings.md).
+# The public showcase without sign-in is manifest-public.yaml.
 ---
 applications:
-  - name: section-232-agent-api
+  - name: section-232-agent-private-api
     path: api
+    stack: cflinuxfs5
     buildpack: python_buildpack
     command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     memory: 1024M
+    health-check-type: http
+    health-check-http-endpoint: /api/health
     routes:
-      - route: section-232-agent-backend.cfapps.eu10-004.hana.ondemand.com
+      - route: section-232-agent-private-backend.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - name: ai-core-internal-ai4u
+        binding_name: aicore
+      - section-232-agent-hana
+      - section-232-agent-xsuaa
     env:
-      ALLOWED_ORIGIN: https://section-232-agent.cfapps.eu10-004.hana.ondemand.com
-      API_BASE_URL: https://section-232-agent-backend.cfapps.eu10-004.hana.ondemand.com
       APP_ENV: production
-      API_KEY: ((api_key))
+      # Validate the user JWT forwarded by the Application Router. Fails closed.
+      AUTH_MODE: xsuaa
+      AICORE_RESOURCE_GROUP: default
+      # Non-secret workflow settings (formerly read from the uploaded api/.env).
+      METAL_COMPOSITION_DATA_SOURCE: hana
       METAL_COMPOSITION_HTS_K_CANDIDATES: 5
       METAL_COMPOSITION_BATCH_MAX_CONCURRENCY: 25
       METAL_COMPOSITION_CLASSIFICATION_JOB_WORKER_MAX_CONCURRENCY: 1
-  - name: section-232-agent-ui
-    path: ui
+      METAL_COMPOSITION_IMAGE_MAX_DIMENSION: 5120
+      METAL_COMPOSITION_IMAGE_MAX_BYTES: 262144
+      METAL_COMPOSITION_PDF_IMAGE_MAX_DIMENSION: 5120
+      METAL_COMPOSITION_MAX_DIAGRAM_IMAGES: 10
+      METAL_COMPOSITION_DIAGRAM_MODEL_NAME: gpt-5.4
+      METAL_COMPOSITION_HTS_FACT_PROFILE_MODEL_NAME: gpt-4.1
+      METAL_COMPOSITION_HANA_TREE_ROUTER_MODEL_NAME: gpt-4.1
+  - name: section-232-agent-private-ui
+    # SAP Application Router: signs users in, serves the built UI
+    # (deploy.sh copies ui/dist into approuter/resources) and forwards /api/*
+    # to the API with the user's JWT.
+    path: approuter
+    stack: cflinuxfs5
     buildpack: nodejs_buildpack
-    command: npm run build && npx vite preview --host 0.0.0.0 --port $PORT
-    memory: 512M
+    command: npm start
+    memory: 256M
     routes:
-      - route: section-232-agent.cfapps.eu10-004.hana.ondemand.com
+      - route: section-232-agent-private.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - section-232-agent-xsuaa
     env:
-      VITE_API_BASE_URL: https://section-232-agent-backend.cfapps.eu10-004.hana.ondemand.com
-      VITE_APP_HOST: section-232-agent.cfapps.eu10-004.hana.ondemand.com
-      VITE_API_KEY: ((api_key))
+      # Routes with XSUAA sign-in (xs-app.public.json is the public showcase).
+      XS_APP_CONFIG: xs-app.json
+      # forwardAuthToken: send the signed-in user's JWT to the API.
+      # timeout (ms): long LLM calls (Section 232 source processing).
+      destinations: >
+        [{"name": "section-232-agent-api",
+          "url": "https://section-232-agent-private-backend.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": true,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000
+      # Security headers on every UI response (UI5 Web Components need inline styles).
+      httpHeaders: >
+        [{"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"},
+         {"Strict-Transport-Security": "max-age=31536000; includeSubDomains"},
+         {"X-Content-Type-Options": "nosniff"},
+         {"X-Frame-Options": "DENY"},
+         {"Referrer-Policy": "no-referrer"}]

@@ -14,6 +14,7 @@ import pandas as pd
 from app.utils.hana import HANAConnection
 
 from .config import MetalCompositionSettings
+from .limits import get_resource_limits
 from .hts_catalog import CODE_MAP_COLUMNS
 from .persistence_common import qualified_table as _qualified_table
 from .timing import utc_now_iso
@@ -107,8 +108,23 @@ def decode_catalog_upload(filename: str, content: bytes) -> str:
 
 
 def validate_catalog_source_text(filename: str, content_text: str) -> None:
+    """Validate an uploaded HTS catalog CSV (row count, required columns, rows).
+
+    Args:
+        filename: Uploaded file name.
+        content_text: Decoded CSV text.
+
+    Raises:
+        ValueError: Too many rows, missing columns or no HTS rows.
+    """
     normalized_filename = normalize_hts_catalog_filename(filename, content_text=content_text)
-    frame = pd.read_csv(io.StringIO(content_text))
+    max_rows = get_resource_limits().hts_catalog_max_rows_per_file
+    # Cheap line count before parsing; quoted multi-line cells only make it larger.
+    if content_text.count("\n") > max_rows + 1:
+        raise ValueError(f"{normalized_filename} has more than {max_rows} rows.")
+    frame = pd.read_csv(io.StringIO(content_text), nrows=max_rows + 1)
+    if len(frame) > max_rows:
+        raise ValueError(f"{normalized_filename} has more than {max_rows} rows.")
     required_columns = (
         REQUIRED_CODE_MAP_COLUMNS
         if normalized_filename == CODE_MAP_FILENAME

@@ -427,14 +427,12 @@ def _client_with_service(
     raise_server_exceptions: bool = True,
 ) -> TestClient:
     app.dependency_overrides[get_metal_composition_service] = lambda: service
-    os.environ["API_KEY"] = "test-api-key"
     return TestClient(app, raise_server_exceptions=raise_server_exceptions)
 
 def _drain_job(client: TestClient, service: MetalCompositionService, job_id: str) -> dict:
     service.drain_classification_jobs()
     response = client.get(
         f"/api/metal-composition/classification-jobs/{job_id}",
-        headers={"X-API-Key": "test-api-key"},
     )
     assert response.status_code == 200
     return response.json()
@@ -573,7 +571,6 @@ def _process_section_232_batch(
     response = client.post(
         endpoint,
         files=[("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf"))],
-        headers={"X-API-Key": "test-api-key"},
     )
     assert response.status_code == 201
     return response.json()
@@ -584,7 +581,6 @@ def test_section_232_source_upload_rejects_non_pdf():
         response = client.post(
             "/api/metal-composition/section-232/sources",
             files=[("files", ("not-a-pdf.txt", b"plain text", "text/plain"))],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 422
@@ -607,7 +603,6 @@ def test_section_232_source_upload_aliases_draft_batch_process_without_publishin
                 ("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf")),
                 ("files", ("copy.pdf", fixture_path.read_bytes(), "application/pdf")),
             ],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 201
@@ -628,7 +623,6 @@ def test_section_232_source_upload_aliases_draft_batch_process_without_publishin
 
         summary_response = client.get(
             "/api/metal-composition/section-232/ruleset-summary",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert summary_response.status_code == 200
         assert summary_response.json()["eligible_hts_code_count"] == 0
@@ -636,7 +630,6 @@ def test_section_232_source_upload_aliases_draft_batch_process_without_publishin
 
         eligible_response = client.get(
             "/api/metal-composition/section-232/eligible-hts-codes",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert eligible_response.status_code == 200
         assert eligible_response.json() == {"total": 0, "codes": []}
@@ -663,7 +656,6 @@ def test_section_232_source_upload_can_include_token_usage(tmp_path):
             "/api/metal-composition/section-232/sources",
             data={"include_token_usage": "true"},
             files=[("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf"))],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 201
@@ -706,7 +698,6 @@ def test_section_232_draft_batch_process_omits_token_usage_by_default(tmp_path):
         response = client.post(
             "/api/metal-composition/section-232/draft-batches/process",
             files=[("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf"))],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 201
@@ -737,7 +728,6 @@ def test_cancel_section_232_draft_batch_removes_pending_upload_without_changing_
 
         cancel_response = client.delete(
             f"/api/metal-composition/section-232/draft-batches/{batch_id}",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert cancel_response.status_code == 200
@@ -752,20 +742,17 @@ def test_cancel_section_232_draft_batch_removes_pending_upload_without_changing_
 
         stale_review_response = client.get(
             f"/api/metal-composition/section-232/draft-batches/{batch_id}/rules",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert stale_review_response.status_code == 404
 
         source_listing = client.get(
             "/api/metal-composition/section-232/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert source_listing.status_code == 200
         assert source_listing.json()["items"] == []
 
         eligible_response = client.get(
             "/api/metal-composition/section-232/eligible-hts-codes",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert eligible_response.status_code == 200
         assert eligible_response.json() == {
@@ -787,13 +774,11 @@ def test_cancel_section_232_draft_batch_returns_404_or_409_for_unavailable_batch
     try:
         missing_response = client.delete(
             "/api/metal-composition/section-232/draft-batches/not-a-batch",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert missing_response.status_code == 404
 
         published_response = client.delete(
             f"/api/metal-composition/section-232/draft-batches/{published_batch.batch_id}",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert published_response.status_code == 409
         assert "already published" in published_response.json()["detail"]
@@ -817,7 +802,6 @@ def test_section_232_source_upload_processes_unrecognized_scope_phrasing_without
         response = client.post(
             "/api/metal-composition/section-232/sources",
             files=[("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf"))],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 201
@@ -850,7 +834,6 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
 
         review_rows = client.get(
             f"/api/metal-composition/section-232/draft-batches/{first_batch_id}/rules",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert review_rows.status_code == 200
@@ -862,7 +845,6 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
         review_response = client.patch(
             f"/api/metal-composition/section-232/draft-batches/{first_batch_id}/rules/{first_candidate_id}",
             json={"decision": "accepted"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert review_response.status_code == 200
@@ -871,7 +853,6 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
         first_publish_response = client.post(
             f"/api/metal-composition/section-232/draft-batches/{first_batch_id}/publish",
             json={"published_by": "pytest"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert first_publish_response.status_code == 200
@@ -881,7 +862,6 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
 
         stale_review_rows = client.get(
             f"/api/metal-composition/section-232/draft-batches/{first_batch_id}/rules",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert stale_review_rows.status_code == 404
 
@@ -897,14 +877,12 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
         second_review_response = client.patch(
             f"/api/metal-composition/section-232/draft-batches/{second_batch_id}/rules/{second_candidate_id}",
             json={"decision": "accepted"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert second_review_response.status_code == 200
 
         second_publish_response = client.post(
             f"/api/metal-composition/section-232/draft-batches/{second_batch_id}/publish",
             json={"published_by": "pytest"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert second_publish_response.status_code == 200
         publish_payload = second_publish_response.json()
@@ -917,7 +895,6 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
 
         summary_response = client.get(
             "/api/metal-composition/section-232/ruleset-summary",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert summary_response.status_code == 200
@@ -925,14 +902,12 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
 
         source_listing = client.get(
             "/api/metal-composition/section-232/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert source_listing.status_code == 200
         assert source_listing.json()["eligible_hts_code_count"] == 2
 
         eligible_response = client.get(
             "/api/metal-composition/section-232/eligible-hts-codes",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert eligible_response.status_code == 200
         assert eligible_response.json() == {
@@ -943,7 +918,6 @@ def test_process_review_publish_section_232_batch_preserves_prior_active_rules_a
         details_response = client.get(
             "/api/metal-composition/section-232/eligible-hts-codes/details",
             params={"query": "valve"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert details_response.status_code == 200
         details_payload = details_response.json()
@@ -976,7 +950,6 @@ def test_process_section_232_draft_batch_keeps_suspect_rows_when_interpretation_
         response = client.post(
             "/api/metal-composition/section-232/draft-batches/process",
             files=[("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf"))],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 201
@@ -988,14 +961,12 @@ def test_process_section_232_draft_batch_keeps_suspect_rows_when_interpretation_
 
         sources_response = client.get(
             "/api/metal-composition/section-232/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert sources_response.status_code == 200
         assert len(sources_response.json()["items"]) == 1
 
         summary_response = client.get(
             "/api/metal-composition/section-232/ruleset-summary",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert summary_response.status_code == 200
         assert summary_response.json()["pending_draft_batch_count"] == 1
@@ -1070,7 +1041,6 @@ def test_bulk_review_section_232_draft_rules_updates_multiple_candidates():
                 "candidate_ids": ["candidate-include", "candidate-remove"],
                 "decision": "accepted",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1113,14 +1083,12 @@ def test_publish_section_232_batch_replaces_same_code_rows_across_scopes(tmp_pat
         review_response = client.patch(
             f"/api/metal-composition/section-232/draft-batches/{first_batch_id}/rules/{first_candidate_id}",
             json={"decision": "accepted"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert review_response.status_code == 200
 
         first_publish_response = client.post(
             f"/api/metal-composition/section-232/draft-batches/{first_batch_id}/publish",
             json={"published_by": "pytest"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert first_publish_response.status_code == 200
 
@@ -1137,14 +1105,12 @@ def test_publish_section_232_batch_replaces_same_code_rows_across_scopes(tmp_pat
         second_review_response = client.patch(
             f"/api/metal-composition/section-232/draft-batches/{second_batch_id}/rules/{second_candidate_id}",
             json={"decision": "accepted"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert second_review_response.status_code == 200
 
         second_publish_response = client.post(
             f"/api/metal-composition/section-232/draft-batches/{second_batch_id}/publish",
             json={"published_by": "pytest"},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert second_publish_response.status_code == 200
         publish_payload = second_publish_response.json()
@@ -1154,7 +1120,6 @@ def test_publish_section_232_batch_replaces_same_code_rows_across_scopes(tmp_pat
 
         review_response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0002",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert review_response.status_code == 200
         review_payload = review_response.json()
@@ -1194,7 +1159,6 @@ def test_section_232_source_listing_returns_reverse_chronological_order():
     try:
         response = client.get(
             "/api/metal-composition/section-232/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1217,7 +1181,6 @@ def test_section_232_process_failure_still_creates_reviewable_suspect_batch(tmp_
         response = client.post(
             "/api/metal-composition/section-232/draft-batches/process",
             files=[("files", (fixture_path.name, fixture_path.read_bytes(), "application/pdf"))],
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 201
@@ -1227,7 +1190,6 @@ def test_section_232_process_failure_still_creates_reviewable_suspect_batch(tmp_
 
         summary_response = client.get(
             "/api/metal-composition/section-232/ruleset-summary",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert summary_response.status_code == 200
         assert summary_response.json()["pending_draft_batch_count"] == 1
@@ -1243,7 +1205,6 @@ def test_section_232_direct_eligible_hts_code_update_route_is_removed():
                 "codes": ["7616.99.51.60", "7308.90.95", "7616.99.51.60"],
                 "update_mode": "append",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert update_response.status_code == 405
@@ -1319,7 +1280,6 @@ def test_bulk_review_section_232_draft_rules_supports_workspace_wide_select_all(
                 "excluded_candidate_ids": ["candidate-rate"],
                 "decision": "rejected",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1356,7 +1316,6 @@ def test_section_232_review_rows_use_managed_catalog_lookup_for_catalog_warning(
 
         review_rows = client.get(
             f"/api/metal-composition/section-232/draft-batches/{process_payload['batch']['batch_id']}/rules",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert review_rows.status_code == 200
         review_payload = review_rows.json()
@@ -1484,7 +1443,6 @@ def test_get_section_232_review_workspace_for_draft_batch():
     try:
         response = client.get(
             f"/api/metal-composition/section-232/review?batch_id={batch.batch_id}",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1635,7 +1593,6 @@ def test_get_section_232_review_workspace_for_draft_batch_returns_only_requested
     try:
         response = client.get(
             f"/api/metal-composition/section-232/review?batch_id={batch.batch_id}&limit=1&offset=1",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1695,7 +1652,6 @@ def test_publish_section_232_draft_batch_reports_duplicate_hts_codes_in_conflict
         response = client.post(
             f"/api/metal-composition/section-232/draft-batches/{batch.batch_id}/publish",
             json={"published_by": "pytest"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 409
@@ -1711,11 +1667,9 @@ def test_get_section_232_review_workspace_rejects_missing_or_mixed_query_args():
     try:
         missing = client.get(
             "/api/metal-composition/section-232/review",
-            headers={"X-API-Key": "test-api-key"},
         )
         mixed = client.get(
             "/api/metal-composition/section-232/review?batch_id=batch-1&version=section232-v0001",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert missing.status_code == 422
@@ -1736,7 +1690,6 @@ def test_get_section_232_review_workspace_for_published_ruleset():
     try:
         response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0001",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1775,11 +1728,9 @@ def test_get_section_232_review_workspace_filters_hts_query_before_pagination():
     try:
         dotted_response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0002&hts_query=3403.99&limit=1&offset=0",
-            headers={"X-API-Key": "test-api-key"},
         )
         digits_response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0002&hts_query=340399&limit=1&offset=0",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert dotted_response.status_code == 200
@@ -1845,7 +1796,6 @@ def test_get_section_232_review_workspace_collapses_published_rows_and_returns_h
     try:
         response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0002&hts_query=3403.99",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1876,7 +1826,6 @@ def test_get_section_232_review_workspace_preserves_published_row_source_filenam
     try:
         response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0001",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1949,7 +1898,6 @@ def test_delete_section_232_draft_hts_code_endpoint_removes_matching_candidates(
     try:
         response = client.delete(
             f"/api/metal-composition/section-232/draft-batches/{batch.batch_id}/hts-codes/74071030",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1977,7 +1925,6 @@ def test_delete_section_232_published_hts_code_endpoint_creates_new_version():
         response = client.post(
             "/api/metal-composition/section-232/published/hts-codes/7407.10.30/delete",
             json={"published_by": "auditor"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -1995,7 +1942,6 @@ def test_delete_section_232_published_hts_code_endpoint_creates_new_version():
         }
         review_response = client.get(
             "/api/metal-composition/section-232/review?version=section232-v0002",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert review_response.status_code == 200
         assert review_response.json()["rows"] == []
@@ -2007,7 +1953,6 @@ def test_get_section_232_review_workspace_returns_404_for_missing_batch_id():
     try:
         response = client.get(
             "/api/metal-composition/section-232/review?batch_id=missing",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 404
@@ -2020,7 +1965,6 @@ def test_get_section_232_review_workspace_returns_404_for_missing_version():
     try:
         response = client.get(
             "/api/metal-composition/section-232/review?version=missing",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 404
@@ -2043,7 +1987,6 @@ def test_section_232_direct_classification_requires_active_published_ruleset():
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "exact",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -2080,7 +2023,6 @@ def test_section_232_direct_classification_uses_published_ruleset_metadata():
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "exact",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -2188,7 +2130,6 @@ def test_section_232_direct_classification_applies_weight_override_for_exact_and
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "exact",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
         estimated_response = client.post(
             "/api/metal-composition/section-232/classify",
@@ -2202,7 +2143,6 @@ def test_section_232_direct_classification_applies_weight_override_for_exact_and
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "estimated",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert exact_response.status_code == 200
@@ -2242,7 +2182,6 @@ def test_section_232_direct_classification_uses_family_rule_then_weight_exemptio
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "exact",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -2278,7 +2217,6 @@ def test_section_232_direct_classification_uses_published_parent_family_match():
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "exact",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -2300,7 +2238,6 @@ def test_section_232_direct_classification_validates_request_body():
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "exact",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
         invalid_certainty = client.post(
             "/api/metal-composition/section-232/classify",
@@ -2314,7 +2251,6 @@ def test_section_232_direct_classification_validates_request_body():
                 "total_weight_grams": 100.0,
                 "metal_share_certainty": "approximate",
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert missing_top_level.status_code == 422
@@ -2343,7 +2279,6 @@ def test_section_232_direct_classification_defaults_certainty_to_exact():
                 },
                 "total_weight_grams": 100.0
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -2437,7 +2372,6 @@ def test_section_232_reset_clears_sources_pending_drafts_and_published_rulesets(
     try:
         reset_response = client.post(
             "/api/metal-composition/section-232/reset",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert reset_response.status_code == 200
@@ -2452,7 +2386,6 @@ def test_section_232_reset_clears_sources_pending_drafts_and_published_rulesets(
 
         source_listing = client.get(
             "/api/metal-composition/section-232/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert source_listing.status_code == 200
         assert source_listing.json() == {
@@ -2463,7 +2396,6 @@ def test_section_232_reset_clears_sources_pending_drafts_and_published_rulesets(
 
         summary_response = client.get(
             "/api/metal-composition/section-232/ruleset-summary",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert summary_response.status_code == 200
         assert summary_response.json() == {
@@ -2476,7 +2408,6 @@ def test_section_232_reset_clears_sources_pending_drafts_and_published_rulesets(
 
         eligible_response = client.get(
             "/api/metal-composition/section-232/eligible-hts-codes",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert eligible_response.status_code == 200
         assert eligible_response.json() == {"total": 0, "codes": []}
@@ -2527,7 +2458,6 @@ def test_hts_catalog_source_endpoints_upload_refresh_and_replace_by_filename(mon
     try:
         initial_listing = client.get(
             "/api/metal-composition/hts-catalog/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert initial_listing.status_code == 200
         initial_payload = initial_listing.json()
@@ -2545,7 +2475,6 @@ def test_hts_catalog_source_endpoints_upload_refresh_and_replace_by_filename(mon
                     ),
                 )
             ],
-            headers={"X-API-Key": "test-api-key"},
         )
         assert upload_response.status_code == 201
         upload_payload = upload_response.json()
@@ -2572,7 +2501,6 @@ def test_hts_catalog_source_endpoints_upload_refresh_and_replace_by_filename(mon
                     ),
                 )
             ],
-            headers={"X-API-Key": "test-api-key"},
         )
         assert replace_response.status_code == 201
         replace_payload = replace_response.json()
@@ -2616,7 +2544,6 @@ def test_hts_catalog_source_upload_infers_chapter_from_official_hts_csv(monkeypa
                     ),
                 )
             ],
-            headers={"X-API-Key": "test-api-key"},
         )
         assert upload_response.status_code == 201
         upload_payload = upload_response.json()
@@ -2644,7 +2571,6 @@ def test_hts_catalog_source_upload_infers_chapter_from_official_hts_csv(monkeypa
                     ),
                 )
             ],
-            headers={"X-API-Key": "test-api-key"},
         )
         assert replace_response.status_code == 201
         replace_payload = replace_response.json()
@@ -2660,7 +2586,6 @@ def test_hts_catalog_source_upload_rejects_invalid_files_without_mutating_state(
     try:
         initial_listing = client.get(
             "/api/metal-composition/hts-catalog/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         initial_payload = initial_listing.json()
 
@@ -2672,7 +2597,6 @@ def test_hts_catalog_source_upload_rejects_invalid_files_without_mutating_state(
         invalid_response = client.post(
             "/api/metal-composition/hts-catalog/sources",
             files=[("files", ("bad.csv", b"wrong,columns\n1,2\n", "text/csv"))],
-            headers={"X-API-Key": "test-api-key"},
         )
         assert invalid_response.status_code == 422
         assert "chapterNN.csv or hts_code_map.csv" in invalid_response.json()["detail"]
@@ -2680,14 +2604,12 @@ def test_hts_catalog_source_upload_rejects_invalid_files_without_mutating_state(
         invalid_schema_response = client.post(
             "/api/metal-composition/hts-catalog/sources",
             files=[("files", ("chapter86.csv", b"wrong,columns\n1,2\n", "text/csv"))],
-            headers={"X-API-Key": "test-api-key"},
         )
         assert invalid_schema_response.status_code == 422
         assert "missing required columns" in invalid_schema_response.json()["detail"]
 
         post_listing = client.get(
             "/api/metal-composition/hts-catalog/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert post_listing.status_code == 200
         assert post_listing.json()["summary"]["loaded_chapters"] == initial_payload["summary"]["loaded_chapters"]
@@ -2720,14 +2642,12 @@ def test_hts_catalog_source_delete_removes_chapter_and_refreshes_catalog(monkeyp
     try:
         initial_listing = client.get(
             "/api/metal-composition/hts-catalog/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert initial_listing.status_code == 200
         assert 72 in initial_listing.json()["summary"]["loaded_chapters"]
 
         delete_response = client.delete(
             "/api/metal-composition/hts-catalog/sources/chapter72.csv",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert delete_response.status_code == 200
         delete_payload = delete_response.json()
@@ -2742,7 +2662,6 @@ def test_hts_catalog_source_delete_removes_chapter_and_refreshes_catalog(monkeyp
 
         post_listing = client.get(
             "/api/metal-composition/hts-catalog/sources",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert post_listing.status_code == 200
         assert all(item["filename"] != "chapter72.csv" for item in post_listing.json()["items"])
@@ -2770,7 +2689,6 @@ def test_hts_catalog_source_delete_rejects_removing_last_remaining_chapter(monke
 
         delete_response = client.delete(
             "/api/metal-composition/hts-catalog/sources/chapter86.csv",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert delete_response.status_code == 422
         assert "At least one HTS chapter CSV must remain" in delete_response.json()["detail"]
@@ -2948,7 +2866,6 @@ def test_items_endpoint_supports_boolean_filters(tmp_path):
         response = client.get(
             "/api/metal-composition/items",
             params={"has_documents": "true", "is_classified": "true"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 200
@@ -2967,7 +2884,6 @@ def test_items_endpoint_supports_exact_product_code_filter(tmp_path):
         exact_response = client.get(
             "/api/metal-composition/items",
             params={"product_code": "dup-232", "product_code_exact": "true"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert exact_response.status_code == 200
@@ -2979,7 +2895,6 @@ def test_items_endpoint_supports_exact_product_code_filter(tmp_path):
         contains_response = client.get(
             "/api/metal-composition/items",
             params={"product_code": "DUP-232"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert contains_response.status_code == 200
@@ -2988,7 +2903,6 @@ def test_items_endpoint_supports_exact_product_code_filter(tmp_path):
         missing_response = client.get(
             "/api/metal-composition/items",
             params={"product_code": "missing-232", "product_code_exact": "true"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert missing_response.status_code == 200
@@ -2998,15 +2912,67 @@ def test_items_endpoint_supports_exact_product_code_filter(tmp_path):
 
 def test_document_upload_endpoint_returns_not_found_for_unknown_item(tmp_path):
     client = _client_with_service(_make_ui_service(tmp_path))
+    pdf_bytes = _write_text_pdf(tmp_path / "manual.pdf", "Manual").read_bytes()
     try:
         upload_response = client.post(
             "/api/metal-composition/items/manual:missing/documents/upload",
-            files={"file": ("manual.pdf", b"%PDF-1.4 uploaded", "application/pdf")},
-            headers={"X-API-Key": "test-api-key"},
+            files={"file": ("manual.pdf", pdf_bytes, "application/pdf")},
         )
 
         assert upload_response.status_code == 404
     finally:
+        app.dependency_overrides.clear()
+
+
+def test_document_upload_rejects_corrupt_oversized_and_long_pdfs(tmp_path, monkeypatch):
+    """Item PDF uploads are bounded in bytes (413) and validated as PDFs within page limits (422)."""
+    from app.services.metal_composition import limits as limits_module
+
+    client = _client_with_service(_make_ui_service(tmp_path))
+    path = "/api/metal-composition/items/mm:1001/documents/upload"
+    try:
+        corrupt = client.post(path, files={"file": ("bad.pdf", b"%PDF-1.4 not really", "application/pdf")})
+        assert corrupt.status_code == 422
+
+        long_pdf = _write_text_pdf(tmp_path / "long.pdf", "p1", "p2", "p3").read_bytes()
+        monkeypatch.setenv("METAL_COMPOSITION_MAX_PDF_PAGES_PER_DOCUMENT", "2")
+        monkeypatch.setenv("METAL_COMPOSITION_MAX_UPLOAD_PDF_BYTES", str(len(long_pdf) + 10))
+        limits_module.get_resource_limits.cache_clear()
+        too_many_pages = client.post(path, files={"file": ("long.pdf", long_pdf, "application/pdf")})
+        assert too_many_pages.status_code == 422
+        assert "more than 2 pages" in too_many_pages.json()["detail"]
+
+        monkeypatch.setenv("METAL_COMPOSITION_MAX_UPLOAD_PDF_BYTES", "64")
+        limits_module.get_resource_limits.cache_clear()
+        too_large = client.post(path, files={"file": ("long.pdf", long_pdf, "application/pdf")})
+        assert too_large.status_code == 413
+    finally:
+        limits_module.get_resource_limits.cache_clear()
+        app.dependency_overrides.clear()
+
+
+def test_section_232_and_hts_uploads_are_bounded(tmp_path, monkeypatch):
+    """Multi-file uploads refuse too many files (422) and oversized files (413)."""
+    from app.services.metal_composition import limits as limits_module
+
+    client = _client_with_service(_make_ui_service(tmp_path))
+    pdf_bytes = _write_text_pdf(tmp_path / "s.pdf", "Section 232").read_bytes()
+    try:
+        monkeypatch.setenv("METAL_COMPOSITION_SECTION232_MAX_UPLOAD_FILES", "1")
+        monkeypatch.setenv("METAL_COMPOSITION_HTS_CATALOG_MAX_UPLOAD_BYTES", "8")
+        limits_module.get_resource_limits.cache_clear()
+        too_many = client.post(
+            "/api/metal-composition/section-232/draft-batches/process",
+            files=[("files", ("a.pdf", pdf_bytes, "application/pdf")), ("files", ("b.pdf", pdf_bytes, "application/pdf"))],
+        )
+        assert too_many.status_code == 422
+        oversized_csv = client.post(
+            "/api/metal-composition/hts-catalog/sources",
+            files={"files": ("chapter_72.csv", b"HTS Number,Description\n7208,Steel\n", "text/csv")},
+        )
+        assert oversized_csv.status_code == 413
+    finally:
+        limits_module.get_resource_limits.cache_clear()
         app.dependency_overrides.clear()
 
 def test_item_classification_endpoints_persist_results(tmp_path):
@@ -3017,7 +2983,6 @@ def test_item_classification_endpoints_persist_results(tmp_path):
     try:
         classify_response = client.post(
             "/api/metal-composition/items/mm:1001/classify",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert classify_response.status_code == 202
         classify_body = classify_response.json()
@@ -3030,7 +2995,6 @@ def test_item_classification_endpoints_persist_results(tmp_path):
 
         detail_response = client.get(
             "/api/metal-composition/items/mm:1001",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert detail_response.status_code == 200
         detail_body = detail_response.json()
@@ -3040,7 +3004,6 @@ def test_item_classification_endpoints_persist_results(tmp_path):
         batch_response = client.post(
             "/api/metal-composition/items/classify-batch",
             json={"item_ids": ["mm:1001", "mm:1002"]},
-            headers={"X-API-Key": "test-api-key"},
         )
         assert batch_response.status_code == 202
         body = batch_response.json()
@@ -3060,7 +3023,6 @@ def test_item_predict_endpoint_text_only_submits_without_pdfs(tmp_path):
         response = client.post(
             "/api/metal-composition/items/predict",
             json={"item_id": "mm:1002"},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 202
@@ -3069,7 +3031,6 @@ def test_item_predict_endpoint_text_only_submits_without_pdfs(tmp_path):
         _drain_job(client, service, body["job_id"])
         detail_response = client.get(
             "/api/metal-composition/items/mm:1002",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert detail_response.status_code == 200
         assert detail_response.json()["latest_classification"]["document_mode"] == "text_only"
@@ -3087,7 +3048,6 @@ def test_item_predict_endpoint_accepts_token_usage_diagnostic_flag(tmp_path):
                 "document_mode": "text_only",
                 "include_token_usage": True,
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 202
@@ -3097,7 +3057,6 @@ def test_item_predict_endpoint_accepts_token_usage_diagnostic_flag(tmp_path):
         _drain_job(client, service, body["job_id"])
         detail_response = client.get(
             "/api/metal-composition/items/mm:1002",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert detail_response.status_code == 200
         token_usage = detail_response.json()["latest_classification"]["token_usage"]
@@ -3118,7 +3077,6 @@ def test_item_predict_batch_endpoint_persists_document_mode(tmp_path):
                 "document_mode": "with_documents",
                 "include_token_usage": True,
             },
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 202
@@ -3129,7 +3087,6 @@ def test_item_predict_batch_endpoint_persists_document_mode(tmp_path):
         _drain_job(client, service, body["job_id"])
         detail_response = client.get(
             "/api/metal-composition/items/mm:1001",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert detail_response.json()["latest_classification"]["document_mode"] == "with_documents"
         assert detail_response.json()["latest_classification"]["token_usage"]["total_tokens"] == 260
@@ -3141,11 +3098,9 @@ def test_deprecated_product_code_predict_routes_are_removed(tmp_path):
     try:
         single_response = client.post(
             "/api/metal-composition" + "/predict",
-            headers={"X-API-Key": "test-api-key"},
         )
         batch_response = client.post(
             "/api/metal-composition" + "/predict" + "/batch",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert single_response.status_code == 404
@@ -3160,11 +3115,9 @@ def test_item_classification_endpoint_reruns_overlapping_job(tmp_path):
     try:
         first_response = client.post(
             "/api/metal-composition/items/mm:1001/classify",
-            headers={"X-API-Key": "test-api-key"},
         )
         second_response = client.post(
             "/api/metal-composition/items/mm:1001/classify",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert first_response.status_code == 202
@@ -3189,12 +3142,10 @@ def test_batch_classification_endpoint_reruns_overlapping_job(tmp_path):
         first_response = client.post(
             "/api/metal-composition/items/classify-batch",
             json={"item_ids": ["mm:1001"]},
-            headers={"X-API-Key": "test-api-key"},
         )
         second_response = client.post(
             "/api/metal-composition/items/classify-batch",
             json={"item_ids": ["mm:1001"]},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert first_response.status_code == 202
@@ -3216,7 +3167,6 @@ def test_export_report_endpoint_rejects_missing_snapshot(tmp_path):
     try:
         response = client.get(
             "/api/metal-composition/items/mm:1001/export-report",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 409
@@ -3236,7 +3186,6 @@ def test_export_report_endpoint_rejects_failed_snapshot(tmp_path):
     try:
         response = client.get(
             "/api/metal-composition/items/mm:1001/export-report",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 409
@@ -3252,11 +3201,9 @@ def test_item_classification_uses_source_row_id_for_duplicate_product_codes(tmp_
     try:
         first_response = client.post(
             "/api/metal-composition/items/mm:2001/classify",
-            headers={"X-API-Key": "test-api-key"},
         )
         second_response = client.post(
             "/api/metal-composition/items/mm:2002/classify",
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert first_response.status_code == 202
@@ -3268,11 +3215,9 @@ def test_item_classification_uses_source_row_id_for_duplicate_product_codes(tmp_
 
         first_detail = client.get(
             "/api/metal-composition/items/mm:2001",
-            headers={"X-API-Key": "test-api-key"},
         )
         second_detail = client.get(
             "/api/metal-composition/items/mm:2002",
-            headers={"X-API-Key": "test-api-key"},
         )
         assert first_detail.status_code == 200
         assert second_detail.status_code == 200
@@ -3292,7 +3237,6 @@ def test_batch_item_classification_uses_source_row_id_for_duplicate_product_code
         response = client.post(
             "/api/metal-composition/items/classify-batch",
             json={"item_ids": ["mm:2001", "mm:2002"]},
-            headers={"X-API-Key": "test-api-key"},
         )
 
         assert response.status_code == 202
@@ -3300,8 +3244,8 @@ def test_batch_item_classification_uses_source_row_id_for_duplicate_product_code
         assert body["total_count"] == 2
         job_status = _drain_job(client, service, body["job_id"])
         assert job_status["status"] == "completed"
-        detail_one = client.get("/api/metal-composition/items/mm:2001", headers={"X-API-Key": "test-api-key"})
-        detail_two = client.get("/api/metal-composition/items/mm:2002", headers={"X-API-Key": "test-api-key"})
+        detail_one = client.get("/api/metal-composition/items/mm:2001")
+        detail_two = client.get("/api/metal-composition/items/mm:2002")
         assert detail_one.json()["latest_classification"]["selected_source"]["source_row_id"] == 2001
         assert detail_two.json()["latest_classification"]["selected_source"]["source_row_id"] == 2002
     finally:

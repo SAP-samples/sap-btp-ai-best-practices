@@ -1,0 +1,4 @@
+# Files never uploaded with "cf push" of the approuter app (path: approuter).
+node_modules/
+default-env.json
+tests/

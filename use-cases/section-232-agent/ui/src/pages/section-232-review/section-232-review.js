@@ -8,7 +8,7 @@ import "@ui5/webcomponents/dist/TextArea.js";
 import "@ui5/webcomponents/dist/Title.js";
 
 import { pageRouter } from "../../modules/router.js";
-import { buildQuery, request } from "../../services/api.js";
+import { buildQuery, fetchCurrentUser, request } from "../../services/api.js";
 import {
   SECTION_232_REVIEW_PAGE_SIZE,
   buildSection232DraftBulkReviewPayload,
@@ -24,10 +24,8 @@ import {
   toggleSection232DraftSelection
 } from "./section-232-review_state.js";
 import {
-  clearPersistedPublishedBy,
-  clearPersistedSettingsDraftBatch,
-  persistPublishedBy,
-  readPersistedPublishedBy
+  clearLegacyPublishedBy,
+  clearPersistedSettingsDraftBatch
 } from "./section-232-review_persistence.js";
 import { trimText } from "./section-232-review_shared.js";
 import { renderSection232ReviewView } from "./section-232-review_view.js";
@@ -94,11 +92,6 @@ function resetWorkspaceState(
   if (!(preserveDetailSelection && sameWorkspace)) {
     state.detailCandidateId = "";
   }
-  state.publishedBy = route?.mode === "draft"
-    ? sameWorkspace
-      ? state.publishedBy
-      : readPersistedPublishedBy(route.batchId)
-    : "";
   applyMessage(message, messageDesign);
 }
 
@@ -170,7 +163,7 @@ async function reviewDraftRule(candidateId, decision) {
   const batchId = getDraftBatchId();
   if (!batchId || state.route.mode !== "draft" || state.loading || state.mutationInFlight) return;
   if (!trimText(state.publishedBy)) {
-    applyMessage("Enter Published by before reviewing draft rows.", "Information");
+    applyMessage("Your user could not be loaded. Reload the page to sign in again.", "Information");
     render();
     return;
   }
@@ -208,7 +201,7 @@ async function reviewSelectedRows(decision) {
   const selectedCount = getDraftSelectionCount();
   if (!batchId || state.route.mode !== "draft" || state.loading || state.mutationInFlight || !selectedCount) return;
   if (!trimText(state.publishedBy)) {
-    applyMessage("Enter Published by before reviewing draft rows.", "Information");
+    applyMessage("Your user could not be loaded. Reload the page to sign in again.", "Information");
     render();
     return;
   }
@@ -287,7 +280,7 @@ async function deletePublishedHtsCode(htsCode) {
   const normalizedCode = trimText(htsCode);
   if (!normalizedCode || state.route.mode !== "published" || state.loading || state.mutationInFlight) return;
   if (!trimText(state.publishedBy)) {
-    applyMessage("Enter Published by before deleting a published HTS code.", "Information");
+    applyMessage("Your user could not be loaded. Reload the page to sign in again.", "Information");
     render();
     return;
   }
@@ -301,7 +294,7 @@ async function deletePublishedHtsCode(htsCode) {
     const response = await request(
       `/api/metal-composition/section-232/published/hts-codes/${encodeURIComponent(normalizedCode)}/delete`,
       "POST",
-      { published_by: trimText(state.publishedBy) }
+      null
     );
     const publishedVersion = trimText(response?.published_version);
     if (!publishedVersion) {
@@ -341,13 +334,12 @@ async function publishDraftBatch() {
     const response = await request(
       `/api/metal-composition/section-232/draft-batches/${encodeURIComponent(batchId)}/publish`,
       "POST",
-      { published_by: trimText(state.publishedBy) }
+      null
     );
     const publishedVersion = trimText(response?.published_version);
     if (!publishedVersion) {
       throw new Error("Publish succeeded but no published version was returned.");
     }
-    clearPersistedPublishedBy(batchId);
     clearPersistedSettingsDraftBatch(batchId);
     state.mutationInFlight = false;
     pageRouter.navigate(`/settings/section-232/review?version=${encodeURIComponent(publishedVersion)}`);
@@ -508,13 +500,6 @@ function bindEvents() {
   document.getElementById("section-232-review-publish-button")?.addEventListener("click", () => {
     publishDraftBatch();
   });
-  document.getElementById("section-232-review-published-by-input")?.addEventListener("input", (event) => {
-    state.publishedBy = event.target?.value ?? "";
-    if (state.route.mode === "draft") {
-      persistPublishedBy(getDraftBatchId(), state.publishedBy);
-    }
-    render();
-  });
 
   document.getElementById("section-232-review-accept-selected")?.addEventListener("click", () => {
     reviewSelectedRows("accepted");
@@ -572,10 +557,30 @@ function bindEvents() {
   });
 }
 
+/**
+ * Load the signed-in user shown as the publisher.
+ *
+ * The API records the validated user as PUBLISHED_BY / REVIEWED_BY on its
+ * own; the name here is only displayed and enables the review actions.
+ */
+async function loadPublisher() {
+  try {
+    const user = await fetchCurrentUser();
+    state.publishedBy = trimText(user?.display_name || user?.user_id);
+  } catch (error) {
+    console.error("Could not load the signed-in user:", error);
+    state.publishedBy = "";
+  }
+  render();
+}
+
 export default function init(ctx) {
   const initialRoute = parseSection232ReviewRoute(ctx?.querystring || window.location.search);
   resetWorkspaceState(initialRoute, { loading: initialRoute.isValid });
+  // Older builds stored a typed "Published by" name in localStorage; remove it.
+  clearLegacyPublishedBy();
   bindEvents();
   render();
+  loadPublisher();
   loadWorkspace(initialRoute, { offset: 0 });
 }

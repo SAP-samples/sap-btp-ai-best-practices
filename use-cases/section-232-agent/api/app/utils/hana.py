@@ -1,15 +1,23 @@
-"""SAP HANA utilities used by the API."""
+"""SAP HANA utilities used by the API.
+
+Credentials come from the Cloud Foundry service binding tagged ``hana``
+(``VCAP_SERVICES``, or the gitignored ``vcap-local.json`` on a laptop), read
+through :func:`app.integrations.service_bindings.get_hana_credentials`. Every
+connection uses TLS with server certificate validation; a binding that tries
+to disable either is rejected. See docs/service-bindings.md.
+"""
 
 from __future__ import annotations
 
 import logging
-import os
 import threading
+import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
 
 import pandas as pd
-from dotenv import load_dotenv
+
+from ..integrations.service_bindings import HANACredentials, get_hana_credentials
 
 
 logger = logging.getLogger(__name__)
@@ -67,22 +75,17 @@ class HANAConnection:
     cursor operations on the same hdbcli connection.
     """
 
-    def __init__(self) -> None:
-        load_dotenv()
+    def __init__(self, credentials: HANACredentials | None = None) -> None:
+        """Prepare a lazily connecting HANA handle.
 
-        self.address = os.getenv("HANA_ADDRESS")
-        self.port = os.getenv("HANA_PORT", "443")
-        self.user = os.getenv("HANA_USER")
-        self.password = os.getenv("HANA_PASSWORD")
-        self.encrypt = os.getenv("HANA_ENCRYPT", "True").strip().lower() == "true"
-
+        Args:
+            credentials: Optional explicit credentials (tests). When omitted,
+                the ``hana`` service binding is read on the first connect, so
+                constructing stores never fails when HANA is not bound.
+        """
+        self._credentials = credentials
         self._local = threading.local()
         self._dbapi = None
-
-        if not all([self.address, self.port, self.user, self.password]):
-            logger.warning(
-                "HANA credentials missing in .env file (HANA_ADDRESS, HANA_PORT, HANA_USER, HANA_PASSWORD)"
-            )
 
     @property
     def connection(self) -> Any:
@@ -104,22 +107,41 @@ class HANAConnection:
             self._dbapi = dbapi
         return self._dbapi
 
+    def connect_kwargs(self) -> Dict[str, Any]:
+        """Build hdbcli ``connect`` arguments from the HANA binding.
+
+        Returns:
+            Keyword arguments with TLS and certificate validation enforced,
+            ``currentSchema`` when the binding sets ``schema`` and
+            ``sslTrustStore`` when it carries a certificate.
+
+        Raises:
+            BindingConfigurationError: HANA is not bound or the binding is invalid.
+        """
+        credentials = self._credentials or get_hana_credentials()
+        kwargs: Dict[str, Any] = {
+            "address": credentials.host,
+            "port": credentials.port,
+            "user": credentials.user,
+            "password": credentials.password,
+            "encrypt": True,
+            "sslValidateCertificate": True,
+        }
+        if credentials.schema:
+            kwargs["currentSchema"] = credentials.schema
+        if credentials.certificate:
+            kwargs["sslTrustStore"] = credentials.certificate
+        return kwargs
+
     def connect(self):
+        """Return the current thread's connection, opening it on first use."""
         if self.connection is not None:
             return self.connection
 
-        if not all([self.address, self.port, self.user, self.password]):
-            raise ValueError("HANA credentials missing")
-
+        kwargs = self.connect_kwargs()
         dbapi = self._require_dbapi()
-        logger.info("Connecting to HANA at %s:%s", self.address, self.port)
-        connection = dbapi.connect(
-            address=self.address,
-            port=int(self.port),
-            user=self.user,
-            password=self.password,
-            encrypt=self.encrypt,
-        )
+        logger.info("Connecting to HANA at %s:%s", kwargs["address"], kwargs["port"])
+        connection = dbapi.connect(**kwargs)
         set_autocommit = getattr(connection, "setautocommit", None)
         if callable(set_autocommit):
             # Job submission and ownership updates rely on multi-statement
@@ -227,6 +249,45 @@ class HANAConnection:
         except Exception:
             return False
 
+    def current_schema(self) -> str:
+        """Return the schema that unqualified table names resolve to.
+
+        That is the binding's ``schema`` (set as ``currentSchema``) or, when
+        the binding has none, the login user's own schema. CLI scripts print
+        it so the operator sees where data will be written. Errors propagate.
+        """
+        with self.cursor() as cursor:
+            cursor.execute("SELECT CURRENT_SCHEMA FROM DUMMY")
+            row = cursor.fetchone()
+        return str(row[0]) if row else ""
+
+    def catalog_has_table(self, table: str, *, schema: Optional[str] = None) -> bool:
+        """Return whether ``table`` exists, according to the HANA catalog.
+
+        Unlike :meth:`table_exists`, which answers ``False`` for any error,
+        this looks the table up in ``SYS.TABLES`` and lets connection, login
+        and permission errors propagate. Callers can therefore tell "the
+        table is not there yet" (an empty workspace) from "HANA cannot be
+        used" (wrong credentials, missing binding, network).
+
+        Inputs: the table name and an optional schema; without a schema the
+        connection's current schema (the binding's ``schema``, or the login
+        user's own schema) is used. Returns ``True`` or ``False``.
+        """
+        with self.cursor() as cursor:
+            if schema:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM SYS.TABLES WHERE SCHEMA_NAME = ? AND TABLE_NAME = ?",
+                    [schema, table],
+                )
+            else:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM SYS.TABLES WHERE SCHEMA_NAME = CURRENT_SCHEMA AND TABLE_NAME = ?",
+                    [table],
+                )
+            row = cursor.fetchone()
+        return bool(row and int(row[0]) > 0)
+
     def table_columns(self, table: str, *, schema: Optional[str] = None) -> List[str]:
         with self.cursor() as cursor:
             cursor.execute(f"SELECT * FROM {_qualified_table(table, schema)} WHERE 1 = 0")
@@ -333,6 +394,38 @@ class HANAConnection:
         except Exception as exc:  # noqa: BLE001
             logger.info("Skipping HANA index creation for %s: %s", index_name, exc)
 
+    def _count_rows(self, table: str, *, schema: Optional[str]) -> int:
+        """Return ``SELECT COUNT(*)`` of ``table`` without loading its rows."""
+        with self.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) FROM {_qualified_table(table, schema)}")
+            return int(cursor.fetchone()[0])
+
+    def _add_missing_columns(
+        self,
+        table: str,
+        *,
+        schema: Optional[str],
+        frame: pd.DataFrame,
+    ) -> List[str]:
+        """Add the frame's columns that ``table`` does not have yet.
+
+        New columns are nullable, so existing rows stay valid. Columns that
+        exist only in the table are kept and receive NULL on refresh. Returns
+        the names of the added columns. Runs DDL, so it must be called
+        outside a transaction (HANA commits DDL immediately).
+        """
+        existing = {column.upper() for column in self.table_columns(table, schema=schema)}
+        added: List[str] = []
+        for column in frame.columns:
+            if str(column).upper() in existing:
+                continue
+            self.execute(
+                f"ALTER TABLE {_qualified_table(table, schema)} "
+                f"ADD ({_quote_identifier(column)} {_hana_type_for_series(column, frame[column])})"
+            )
+            added.append(str(column))
+        return added
+
     def refresh_serving_table(
         self,
         *,
@@ -341,38 +434,66 @@ class HANAConnection:
         schema: Optional[str],
         primary_key: str,
         index_columns: Sequence[str],
+        allow_empty: bool = False,
     ) -> Dict[str, Any]:
+        """Replace all rows of ``table`` with ``frame`` in one transaction.
+
+        Steps:
+        1. Load the frame into a staging table with a unique name, so two
+           refreshes never share or drop each other's staging data, and check
+           its row count.
+        2. Create the target table if it is missing, or add new columns to it
+           (DDL, committed on its own; it never removes data).
+        3. ``DELETE`` plus ``INSERT ... SELECT`` from staging in a single
+           transaction. If anything fails, the transaction is rolled back and
+           readers keep the previous rows; the table is never dropped.
+
+        Inputs: the rows, target table and schema, the primary key column and
+        the columns to index. With ``allow_empty=True`` an empty frame clears
+        the table (when it exists) instead of being rejected, so removing all
+        rows from a source also removes them from HANA.
+
+        Returns ``{"table", "schema", "row_count"}``. Raises ``ValueError`` for
+        an empty frame without ``allow_empty`` and re-raises database errors.
+        """
         if frame.empty:
-            raise ValueError("Cannot refresh HANA serving table with an empty frame")
+            if not allow_empty:
+                raise ValueError("Cannot refresh HANA serving table with an empty frame")
+            if self.table_exists(table, schema=schema):
+                with self.transaction():
+                    self.execute(f"DELETE FROM {_qualified_table(table, schema)}")
+            return {"table": table, "schema": schema, "row_count": 0}
 
-        stage_table = f"{table}__STAGING"
-        self._drop_table_if_exists(stage_table, schema=schema)
-        self._create_column_table(stage_table, schema=schema, frame=frame, primary_key=primary_key)
-        self._insert_dataframe(stage_table, schema=schema, frame=frame)
-
-        stage_count = int(self.fetch_dataframe(stage_table, schema=schema).shape[0])
-        if stage_count != len(frame):
-            raise RuntimeError(
-                f"Staging load validation failed for HANA table {stage_table}: "
-                f"expected {len(frame)} rows, got {stage_count}"
-            )
-
-        if not self.table_exists(table, schema=schema):
-            self._create_column_table(table, schema=schema, frame=frame, primary_key=primary_key)
-
+        stage_table = f"{table}__STG_{uuid.uuid4().hex[:12].upper()}"
         try:
-            self.execute(f"DELETE FROM {_qualified_table(table, schema)}")
-            self.execute(
-                f"INSERT INTO {_qualified_table(table, schema)} "
-                f"SELECT * FROM {_qualified_table(stage_table, schema)}"
-            )
-        except Exception:
-            self._drop_table_if_exists(table, schema=schema)
-            self._create_column_table(table, schema=schema, frame=frame, primary_key=primary_key)
-            self._insert_dataframe(table, schema=schema, frame=frame)
+            self._create_column_table(stage_table, schema=schema, frame=frame, primary_key=primary_key)
+            self._insert_dataframe(stage_table, schema=schema, frame=frame)
+
+            stage_count = self._count_rows(stage_table, schema=schema)
+            if stage_count != len(frame):
+                raise RuntimeError(
+                    f"Staging load validation failed for HANA table {stage_table}: "
+                    f"expected {len(frame)} rows, got {stage_count}"
+                )
+
+            if not self.table_exists(table, schema=schema):
+                self._create_column_table(table, schema=schema, frame=frame, primary_key=primary_key)
+            else:
+                added = self._add_missing_columns(table, schema=schema, frame=frame)
+                if added:
+                    logger.info("Added %d new column(s) to HANA table %s", len(added), table)
+
+            columns_sql = ", ".join(_quote_identifier(column) for column in frame.columns)
+            with self.transaction():
+                self.execute(f"DELETE FROM {_qualified_table(table, schema)}")
+                self.execute(
+                    f"INSERT INTO {_qualified_table(table, schema)} ({columns_sql}) "
+                    f"SELECT {columns_sql} FROM {_qualified_table(stage_table, schema)}"
+                )
+        finally:
+            self._drop_table_if_exists(stage_table, schema=schema)
 
         self._ensure_index(table, schema=schema, columns=index_columns)
-        self._drop_table_if_exists(stage_table, schema=schema)
         return {
             "table": table,
             "schema": schema,

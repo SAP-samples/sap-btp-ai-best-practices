@@ -6,8 +6,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
-
+from ....integrations.ai_core import get_genai_proxy_client, get_openai_client
 from ..config import MetalCompositionSettings
 from .normalize import _extract_json_payload, _response_text
 from .token_usage import TokenUsageRecorder, normalize_token_usage
@@ -41,19 +40,31 @@ class _WrappedResponse:
 
 
 class LLMClient:
-    """Thin wrapper around Gen AI Hub LLM invocation."""
+    """Thin wrapper around Gen AI Hub LLM invocation.
+
+    Every provider client (OpenAI native and LangChain, Google GenAI, Bedrock)
+    is built with the process-wide proxy client from
+    :func:`app.integrations.ai_core.get_genai_proxy_client`, which is
+    authenticated with the ``aicore`` service binding. No ``AICORE_*``
+    environment variable or ``.env`` file is read for credentials.
+    """
 
     def __init__(self, settings: MetalCompositionSettings) -> None:
+        """Store the workflow settings (model names, reasoning budgets)."""
         self.settings = settings
 
-    def load_runtime_env(self) -> None:
-        load_dotenv(self.settings.api_env_path, override=False)
-
     def make_openai_chat(self, model_name: str):
-        self.load_runtime_env()
+        """Return a LangChain ``ChatOpenAI`` routed through the bound AI Core.
+
+        Args:
+            model_name: Gen AI Hub model name, e.g. ``gpt-4.1``.
+
+        Returns:
+            ChatOpenAI instance using the shared proxy client.
+        """
         from gen_ai_hub.proxy.langchain.openai import ChatOpenAI
 
-        return ChatOpenAI(proxy_model_name=model_name)
+        return ChatOpenAI(proxy_model_name=model_name, proxy_client=get_genai_proxy_client())
 
     def invoke_json_chat(
         self,
@@ -89,8 +100,6 @@ class LLMClient:
         task: Optional[str] = None,
         usage_recorder: Optional[TokenUsageRecorder] = None,
     ):
-        self.load_runtime_env()
-
         normalized_model_name = model_name.strip().lower()
         is_gpt5 = normalized_model_name.startswith("gpt-5")
         is_anthropic = normalized_model_name.startswith("anthropic--")
@@ -118,7 +127,7 @@ class LLMClient:
                 usage_recorder=usage_recorder,
             )
 
-        from gen_ai_hub.proxy.native.openai import chat
+        chat = get_openai_client().chat
 
         kwargs: Dict[str, Any] = {"model": model_name, "messages": messages}
         if is_gpt5:
@@ -180,11 +189,9 @@ class LLMClient:
         task: Optional[str] = None,
         usage_recorder: Optional[TokenUsageRecorder] = None,
     ):
-        from gen_ai_hub.proxy.core.proxy_clients import get_proxy_client
         from gen_ai_hub.proxy.native.google_genai.clients import Client
 
-        proxy_client = get_proxy_client("gen-ai-hub")
-        client = Client(proxy_client=proxy_client)
+        client = Client(proxy_client=get_genai_proxy_client())
         contents, system_instruction = self._convert_messages_for_google_genai(messages)
 
         kwargs: Dict[str, Any] = {
@@ -220,7 +227,7 @@ class LLMClient:
     ):
         from gen_ai_hub.proxy.native.amazon.clients import Session
 
-        bedrock = Session().client(model_name=model_name)
+        bedrock = Session().client(model_name=model_name, proxy_client=get_genai_proxy_client())
         bedrock_messages, system_prompt = self._convert_messages_for_bedrock(messages)
 
         inference_config: Dict[str, Any] = {}

@@ -102,7 +102,7 @@ function renderSummary({ route = {}, workspace = null, paging = {}, publishedBy 
   const subtitle = document.getElementById("section-232-review-subtitle");
   const modeTag = document.getElementById("section-232-review-mode-tag");
   const publishControls = document.getElementById("section-232-review-publish-controls");
-  const publishedByInput = document.getElementById("section-232-review-published-by-input");
+  const publishedByText = document.getElementById("section-232-review-published-by");
   const refreshButton = document.getElementById("section-232-review-refresh-button");
   const publishButton = document.getElementById("section-232-review-publish-button");
   const acceptedCount = Number(workspace?.batch?.accepted_count || 0);
@@ -117,9 +117,8 @@ function renderSummary({ route = {}, workspace = null, paging = {}, publishedBy 
   if (publishControls) {
     publishControls.style.display = "";
   }
-  if (publishedByInput) {
-    publishedByInput.value = publishedBy;
-    publishedByInput.disabled = loading || mutationInFlight;
+  if (publishedByText) {
+    publishedByText.textContent = publishedBy || "-";
   }
   if (refreshButton) {
     refreshButton.disabled = loading || mutationInFlight;

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.utils import hana as hana_module
+from app.integrations.service_bindings import BindingConfigurationError, HANACredentials
 from app.utils.hana import HANAConnection
 
 
@@ -30,11 +31,9 @@ class _FakeHANAConnection:
 
 
 def _configured_connection(monkeypatch: pytest.MonkeyPatch, fake_connection: _FakeHANAConnection) -> HANAConnection:
-    connection = HANAConnection()
-    connection.address = "hana.example.invalid"
-    connection.port = "30015"
-    connection.user = "pytest"
-    connection.password = "secret"
+    connection = HANAConnection(
+        HANACredentials(host="hana.example.invalid", port=30015, user="pytest", password="secret")
+    )
 
     fake_dbapi = SimpleNamespace(connect=lambda **kwargs: fake_connection)
     monkeypatch.setattr(hana_module.HANAConnection, "_require_dbapi", lambda self: fake_dbapi)
@@ -79,3 +78,21 @@ def test_hana_connection_nested_transaction_rolls_back_and_recovers(monkeypatch:
     assert fake_connection.commit_calls == 1
     assert fake_connection.rollback_calls == 1
     assert connection._transaction_depth == 0
+
+
+def test_hana_connection_always_validates_tls_certificate() -> None:
+    """Connections enforce TLS and certificate validation and use the binding schema."""
+    connection = HANAConnection(
+        HANACredentials(host="hana.example.invalid", port=443, user="u", password="p", schema="APP")
+    )
+    kwargs = connection.connect_kwargs()
+    assert kwargs["encrypt"] is True
+    assert kwargs["sslValidateCertificate"] is True
+    assert kwargs["currentSchema"] == "APP"
+
+
+def test_hana_connection_without_binding_raises_binding_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a hana binding the first connect fails with a value-free binding error."""
+    monkeypatch.setenv("VCAP_SERVICES", "")
+    with pytest.raises(BindingConfigurationError):
+        HANAConnection().connect()

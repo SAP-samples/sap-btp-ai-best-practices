@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -17,6 +17,7 @@ from app.utils.hana import HANAConnection
 
 from .config import MetalCompositionSettings
 from .hts_catalog import canonicalize_hts_code
+from .limits import get_resource_limits
 from .persistence_common import qualified_table as _qualified_table
 from .timing import utc_now_iso, utc_now_iso_after
 
@@ -227,6 +228,19 @@ def _normalize_eligible_hts_codes(codes: Sequence[str]) -> List[str]:
 
 
 def extract_section_232_pdf(content: bytes) -> ExtractedSection232Source:
+    """Extract page texts and HTS mentions from a Section 232 source PDF.
+
+    The stored full text is bounded by ``section232_max_source_text_chars``
+    (page count and size are checked at upload time).
+
+    Args:
+        content: PDF bytes.
+
+    Returns:
+        ExtractedSection232Source with page texts, full text and HTS mentions.
+    """
+    max_text_chars = get_resource_limits().section232_max_source_text_chars
+    full_text_chars = 0
     warnings: List[str] = []
     page_texts: List[Dict[str, Any]] = []
     full_text_parts: List[str] = []
@@ -242,7 +256,7 @@ def extract_section_232_pdf(content: bytes) -> ExtractedSection232Source:
             full_text="",
             page_texts=[],
             hts_mentions=[],
-            warnings=[f"Failed to read PDF: {exc}"],
+            warnings=[f"Failed to read PDF ({type(exc).__name__})."],
         )
 
     for page_index, page in enumerate(reader.pages, start=1):
@@ -250,12 +264,12 @@ def extract_section_232_pdf(content: bytes) -> ExtractedSection232Source:
             text = _extract_page_text(page)
         except Exception as exc:  # noqa: BLE001
             text = ""
-            warnings.append(f"Failed to extract text for page {page_index}: {exc}")
+            warnings.append(f"Failed to extract text for page {page_index} ({type(exc).__name__}).")
         try:
             layout_aware_text = _extract_page_text(page, layout_aware=True)
         except Exception as exc:  # noqa: BLE001
             layout_aware_text = ""
-            warnings.append(f"Failed to extract layout-aware text for page {page_index}: {exc}")
+            warnings.append(f"Failed to extract layout-aware text for page {page_index} ({type(exc).__name__}).")
         normalized_layout_text = layout_aware_text or text
         plain_occurrences = _extract_hts_occurrences_from_text(
             text,
@@ -292,8 +306,12 @@ def extract_section_232_pdf(content: bytes) -> ExtractedSection232Source:
                 "hts_occurrences": page_occurrences,
             }
         )
-        if normalized_layout_text:
-            full_text_parts.append(f"[Page {page_index}]\n{normalized_layout_text}")
+        if normalized_layout_text and full_text_chars < max_text_chars:
+            part = f"[Page {page_index}]\n{normalized_layout_text}"[: max_text_chars - full_text_chars]
+            full_text_parts.append(part)
+            full_text_chars += len(part)
+            if full_text_chars >= max_text_chars:
+                warnings.append(f"Extracted text truncated at {max_text_chars} characters.")
 
     extraction_status = "completed"
     if warnings and full_text_parts:
@@ -470,9 +488,16 @@ def retrieve_section_232_snippets(
     for snippet in ranked:
         if snippet.source_id not in used_sources and len(used_sources) >= max_sources:
             continue
+        remaining = max_prompt_chars - total_chars
+        if remaining <= 0:
+            break
+        if len(snippet.text) > remaining:
+            # Never exceed the prompt budget: the first (best) snippet is
+            # truncated instead of being taken whole; later ones are skipped.
+            if selected:
+                continue
+            snippet = replace(snippet, text=snippet.text[:remaining])
         snippet_chars = len(snippet.text)
-        if selected and total_chars + snippet_chars > max_prompt_chars:
-            continue
         selected.append(snippet)
         used_sources.add(snippet.source_id)
         total_chars += snippet_chars

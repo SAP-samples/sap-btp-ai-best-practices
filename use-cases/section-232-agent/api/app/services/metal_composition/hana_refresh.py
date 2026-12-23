@@ -6,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict
 
+from app.errors import is_client_safe
+
 from .config import MetalCompositionSettings, get_settings
 from .serving_store import HanaServingStore, WorkbookStore
 
@@ -47,12 +49,22 @@ def refresh_metal_composition_hana(
     try:
         workbook_store = WorkbookStore.from_settings(refresh_settings)
     except Exception as exc:  # noqa: BLE001 - normalize workbook/parser failures for API callers
-        raise MaterialMasterWorkbookLoadError(f"Failed to load Material Master workbook: {exc}") from exc
+        # Our own validation messages ("No completed Material Master rows ...")
+        # are kept. Parser text can contain server paths, so it is replaced by
+        # a fixed message; the cause is logged by the caller (finding #59).
+        if is_client_safe(exc):
+            raise MaterialMasterWorkbookLoadError(
+                f"Failed to load Material Master workbook: {exc}"
+            ) from exc
+        raise MaterialMasterWorkbookLoadError(
+            "The Material Master workbook could not be read. Check that it is a valid workbook "
+            "with the expected sheet and columns."
+        ) from exc
 
     try:
         refresh_result = HanaServingStore(refresh_settings).refresh_from_store(workbook_store)
     except Exception as exc:  # noqa: BLE001 - normalize HANA driver failures for API callers
-        raise MaterialMasterHanaRefreshError(f"Failed to refresh HANA serving table: {exc}") from exc
+        raise MaterialMasterHanaRefreshError("Failed to refresh the HANA serving table.") from exc
 
     return {
         "status": "completed",

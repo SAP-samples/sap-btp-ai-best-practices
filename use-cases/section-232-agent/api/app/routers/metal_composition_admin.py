@@ -12,15 +12,19 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
+from ..errors import new_error_id
 from ..models.metal_composition import ClassificationResetResponse, MaterialMasterHanaRefreshResponse
-from ..security import get_api_key
+from ..rate_limit import limit_uploads
+from ..security import require_user
 from ..services.metal_composition.config import MetalCompositionSettings, get_settings
+from ..services.metal_composition.limits import get_resource_limits
 from ..services.metal_composition.hana_refresh import (
     MaterialMasterHanaRefreshError,
     MaterialMasterWorkbookLoadError,
     refresh_metal_composition_hana,
 )
 from ..services.metal_composition.service import get_metal_composition_service
+from .upload_guards import read_upload_limited, validate_workbook_archive
 from ..services.metal_composition.workbook_format import (
     is_supported_material_master_workbook,
     supported_material_master_workbook_description,
@@ -29,7 +33,8 @@ from ..services.metal_composition.workbook_format import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(get_api_key)])
+# Every route requires a signed-in user ($XSAPPNAME.User); see app/security.py.
+router = APIRouter(dependencies=[Depends(require_user)])
 _REFRESH_LOCK = Lock()
 
 
@@ -71,12 +76,22 @@ def reset_classification_state_after_material_master_refresh() -> Classification
     return get_metal_composition_service().reset_classifications()
 
 
-@router.post("/material-master/refresh-hana", response_model=MaterialMasterHanaRefreshResponse)
+@router.post(
+    "/material-master/refresh-hana",
+    response_model=MaterialMasterHanaRefreshResponse,
+    dependencies=[Depends(limit_uploads)],
+)
 async def refresh_material_master_hana(
     file: UploadFile = File(...),
     source_path: Optional[str] = Form(None),
 ) -> MaterialMasterHanaRefreshResponse:
-    """Upload a Material Master workbook and refresh the configured HANA serving table."""
+    """Upload a Material Master workbook and refresh the configured HANA serving table.
+
+    The upload is bounded (size and uncompressed zip size), stored under a
+    random name only for the duration of the refresh, and deleted afterwards,
+    so repeated refreshes never accumulate files. The response never contains
+    server file paths.
+    """
 
     filename = file.filename or "material-master.xlsb"
     if not is_supported_material_master_workbook(filename):
@@ -88,10 +103,13 @@ async def refresh_material_master_hana(
     if not _REFRESH_LOCK.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A Material Master HANA refresh is already running.")
 
+    stored_path: Optional[Path] = None
     try:
-        content = await file.read()
+        limits = get_resource_limits()
+        content = await read_upload_limited(file, limits.material_master_max_upload_bytes, label="workbook")
         if not content:
             raise HTTPException(status_code=422, detail="Uploaded Material Master file is empty.")
+        validate_workbook_archive(content, filename, limits)
 
         settings = get_settings()
         try:
@@ -107,13 +125,19 @@ async def refresh_material_master_hana(
                 settings=settings,
             )
             reset_payload = await asyncio.to_thread(reset_classification_state_after_material_master_refresh)
-        except (FileNotFoundError, MaterialMasterWorkbookLoadError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except MaterialMasterWorkbookLoadError as exc:
+            error_id = new_error_id()
+            logger.warning("Material Master workbook rejected (error_id=%s)", error_id, exc_info=exc.__cause__ or exc)
+            raise HTTPException(status_code=422, detail=f"{exc} (error id {error_id})") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=422, detail="The uploaded Material Master workbook was not found.") from exc
         except MaterialMasterHanaRefreshError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            error_id = new_error_id()
+            logger.error("Material Master HANA refresh failed (error_id=%s)", error_id, exc_info=exc.__cause__ or exc)
+            raise HTTPException(status_code=503, detail=f"{exc} (error id {error_id})") from exc
         except OSError as exc:
             logger.exception("Failed to store uploaded Material Master workbook")
-            raise HTTPException(status_code=500, detail=f"Failed to store uploaded Material Master workbook: {exc}") from exc
+            raise HTTPException(status_code=500, detail="Failed to store the uploaded Material Master workbook.") from exc
         except Exception as exc:  # noqa: BLE001 - keep admin API errors bounded
             logger.exception("Unexpected Material Master HANA refresh failure")
             raise HTTPException(status_code=500, detail="Failed to refresh Material Master HANA table.") from exc
@@ -124,7 +148,6 @@ async def refresh_material_master_hana(
             uploaded_filename=filename,
             uploaded_size_bytes=len(content),
             source_path=source_path,
-            stored_workbook_path=str(stored_path),
             sheet_name=str(refresh_payload["sheet_name"]),
             hana_schema=str(refresh_payload["hana_schema"]),
             hana_table=str(refresh_payload["hana_table"]),
@@ -136,4 +159,6 @@ async def refresh_material_master_hana(
             service_cache_invalidated=True,
         )
     finally:
+        if stored_path is not None:
+            stored_path.unlink(missing_ok=True)
         _REFRESH_LOCK.release()

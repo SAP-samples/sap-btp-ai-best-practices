@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import types
 from pathlib import Path
 
 import fitz
+import pytest
 
 from app.services.metal_composition.config import MetalCompositionSettings
 from app.services.metal_composition.workflow.diagrams import analyze_diagrams
@@ -43,8 +45,34 @@ def _sample_settings(**overrides) -> MetalCompositionSettings:
     )
 
 
-def _load_repo_pdf_bytes(relative_path: str) -> bytes:
-    return (ROOT / relative_path).read_bytes()
+# Environment variables that point to real sample PDFs on the developer's
+# machine. Real product documents are never committed, so the tests that
+# need them are skipped when the variable is unset or the file is missing.
+DRAWING_PDF_ENV_VAR = "METAL_COMPOSITION_TEST_DRAWING_PDF"
+MANUAL_PDF_ENV_VAR = "METAL_COMPOSITION_TEST_MANUAL_PDF"
+
+
+def _load_sample_pdf_bytes(env_var: str) -> bytes:
+    """Read a local sample PDF whose path is given by an environment variable.
+
+    Args:
+        env_var: Name of the variable holding the PDF path, e.g.
+            ``METAL_COMPOSITION_TEST_DRAWING_PDF``.
+
+    Returns:
+        The raw PDF bytes.
+
+    Raises:
+        pytest.skip.Exception: When the variable is unset or the file does
+            not exist, so the calling test is reported as skipped.
+    """
+    raw_path = os.environ.get(env_var, "").strip()
+    if not raw_path:
+        pytest.skip(f"{env_var} is not set (path to a local sample PDF)")
+    path = Path(raw_path).expanduser()
+    if not path.is_file():
+        pytest.skip(f"{env_var} points to a missing file")
+    return path.read_bytes()
 
 
 def _build_test_pdf_bytes(page_count: int) -> bytes:
@@ -87,7 +115,7 @@ class _RoutingOnlyLLM:
 
     def invoke_native_chat_completion(self, **kwargs):
         self.calls.append(kwargs)
-        content_blocks = kwargs["messages"][0]["content"]
+        content_blocks = kwargs["messages"][-1]["content"]
         decisions = []
         page_blocks = [
             block["text"]
@@ -142,7 +170,7 @@ class _BatchRoutingLLM:
     def invoke_native_chat_completion(self, **kwargs):
         self.calls.append(kwargs)
         decisions = []
-        for block in kwargs["messages"][0]["content"]:
+        for block in kwargs["messages"][-1]["content"]:
             if block.get("type") != "text":
                 continue
             text = block.get("text", "")
@@ -170,15 +198,14 @@ class _BatchRoutingLLM:
         )
 
 
-def test_materialize_diagram_sources_routes_m59104_cover_and_drawing():
+def test_materialize_diagram_sources_routes_drawing_cover_and_drawing_page():
+    """A two-page drawing (cover + drawing) skips the cover and analyzes the drawing as an image."""
     llm = _RoutingOnlyLLM(route_by_page={1: "skip", 2: "image_analysis"})
     payload = DiagramPayload(
-        filename="m59104.pdf",
+        filename="sample_drawing.pdf",
         content_type="application/pdf",
-        data=_load_repo_pdf_bytes(
-            "data/new_data/OneDrive_1_3-18-2026/AW Parts/103258LF/103258LF_2D/m59104.pdf"
-        ),
-        source_filename="m59104.pdf",
+        data=_load_sample_pdf_bytes(DRAWING_PDF_ENV_VAR),
+        source_filename="sample_drawing.pdf",
     )
 
     materialized = materialize_diagram_sources([payload], _sample_settings(), llm)
@@ -190,19 +217,18 @@ def test_materialize_diagram_sources_routes_m59104_cover_and_drawing():
     assert materialized.routing_summary["ambiguous_pages"] == 0
     assert materialized.routing_summary["llm_fallback_attempted_pages"] == 2
     assert materialized.routing_summary["llm_fallback_resolved_pages"] == 2
-    assert materialized.image_pages[0].source_filename == "m59104.pdf"
+    assert materialized.image_pages[0].source_filename == "sample_drawing.pdf"
     assert materialized.image_pages[0].page_number == 2
 
 
-def test_materialize_diagram_sources_routes_p58671_manual_pages_to_text():
+def test_materialize_diagram_sources_routes_manual_pages_to_text():
+    """An 18-page product manual is routed entirely to text analysis."""
     llm = _RoutingOnlyLLM(route_by_page={6: "text_analysis", 7: "text_analysis", 12: "text_analysis", 13: "text_analysis", 18: "text_analysis"})
     payload = DiagramPayload(
-        filename="P58671_rev_11.pdf",
+        filename="sample_manual.pdf",
         content_type="application/pdf",
-        data=_load_repo_pdf_bytes(
-            "data/new_data/OneDrive_1_3-18-2026/AW Parts/103258LF/103258LF_2D/P58671_rev_11.pdf"
-        ),
-        source_filename="P58671_rev_11.pdf",
+        data=_load_sample_pdf_bytes(MANUAL_PDF_ENV_VAR),
+        source_filename="sample_manual.pdf",
     )
 
     materialized = materialize_diagram_sources([payload], _sample_settings(), llm)
@@ -213,18 +239,16 @@ def test_materialize_diagram_sources_routes_p58671_manual_pages_to_text():
     assert materialized.routing_summary["ambiguous_pages"] == 0
     assert materialized.routing_summary["llm_fallback_attempted_pages"] == 5
     assert materialized.routing_summary["llm_fallback_resolved_pages"] == 5
-    assert all(page.source_filename == "P58671_rev_11.pdf" for page in materialized.text_pages)
+    assert all(page.source_filename == "sample_manual.pdf" for page in materialized.text_pages)
 
 
 def test_materialize_diagram_sources_passes_usage_recorder_to_fallback_llm():
     llm = _RoutingOnlyLLM(route_by_page={1: "skip", 2: "image_analysis"})
     payload = DiagramPayload(
-        filename="m59104.pdf",
+        filename="sample_drawing.pdf",
         content_type="application/pdf",
-        data=_load_repo_pdf_bytes(
-            "data/new_data/OneDrive_1_3-18-2026/AW Parts/103258LF/103258LF_2D/m59104.pdf"
-        ),
-        source_filename="m59104.pdf",
+        data=_load_sample_pdf_bytes(DRAWING_PDF_ENV_VAR),
+        source_filename="sample_drawing.pdf",
     )
     usage_recorder = TokenUsageRecorder()
 
@@ -279,7 +303,7 @@ def test_materialize_diagram_sources_batches_fallback_requests_to_15_images(monk
     materialized = materialize_diagram_sources([payload], _sample_settings(), llm)
 
     assert len(llm.calls) == 2
-    assert [sum(1 for block in call["messages"][0]["content"] if block.get("type") == "image_url") for call in llm.calls] == [15, 1]
+    assert [sum(1 for block in call["messages"][-1]["content"] if block.get("type") == "image_url") for call in llm.calls] == [15, 1]
     assert materialized.routing_summary["llm_fallback_attempted_pages"] == 16
     assert materialized.routing_summary["llm_fallback_resolved_pages"] == 16
     assert len(materialized.image_pages) == 16
@@ -472,7 +496,7 @@ def test_build_mixed_diagram_batches_respects_configured_image_cap_when_lower():
 
 def test_page_routing_prompt_biases_covers_to_skip_and_uncertain_pages_to_image():
     prompt = _build_page_routing_prompt(
-        source_filename="m59104.pdf",
+        source_filename="sample_drawing.pdf",
         page_number=1,
         native_signals={"word_count": 3},
         preview_signals={"edge_density": 0.1},
@@ -554,7 +578,7 @@ def test_analyze_diagrams_builds_mixed_prompt_and_omits_skipped_pages(monkeypatc
         llm,
     )
 
-    content = captured["messages"][0]["content"]
+    content = captured["messages"][-1]["content"]
     text_blocks = [block["text"] for block in content if block.get("type") == "text"]
     assert any("Source label: P2 | drawing.pdf page 2" in text for text in text_blocks)
     assert any("Source text: P3 | manual.pdf page 3" in text for text in text_blocks)
@@ -762,7 +786,7 @@ def test_analyze_diagrams_runs_base_batches_in_parallel(monkeypatch):
             time.sleep(0.05)
             source_label = next(
                 block["text"]
-                for block in kwargs["messages"][0]["content"]
+                for block in kwargs["messages"][-1]["content"]
                 if block.get("type") == "text" and block["text"].startswith("Source label:")
             )
             return types.SimpleNamespace(

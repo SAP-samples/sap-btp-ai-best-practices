@@ -54,7 +54,13 @@ from .section_232_rules_engine import (
     legal_coverage_established,
 )
 from .section_232_sources import extract_section_232_pdf
-from .section_232_rulesets import project_current_rules_by_hts_code
+from .section_232_rulesets import (
+    NO_ACTIVE_RULESET_VERSION,
+    project_current_rules_by_hts_code,
+    require_expected_base_version,
+)
+from app.errors import client_error_message
+
 from .timing import utc_now_iso
 from .workflow.token_usage import TokenUsageRecorder
 
@@ -90,6 +96,22 @@ def _filter_section_232_candidates_by_hts_query(
 
 def _page_section_232_candidates(candidates: Sequence[Any], *, limit: int, offset: int) -> List[Any]:
     return list(candidates)[offset : offset + limit]
+
+
+def _read_publication_base_version(ruleset_store: Any) -> str:
+    """Return the active ruleset version a new snapshot will be based on.
+
+    Must be called *before* the active rules are read: if another publication lands
+    between the two reads, the store sees a newer active version than this base and
+    rejects the write (a safe retry) instead of overwriting rules it never saw.
+
+    Args:
+        ruleset_store: Section 232 ruleset store.
+
+    Returns:
+        The active version, or ``NO_ACTIVE_RULESET_VERSION`` when nothing is published.
+    """
+    return ruleset_store.get_active_ruleset_version() or NO_ACTIVE_RULESET_VERSION
 
 
 class MetalCompositionSection232Service:
@@ -616,6 +638,9 @@ class MetalCompositionSection232Service:
             ]
             if not accepted_candidates:
                 raise ValueError(f"draft batch {batch_id} has no accepted candidates")
+            # Optimistic concurrency: the merge below reads the active rules, so record the
+            # version they belong to and let the store refuse the write if it moved on.
+            base_version = _read_publication_base_version(service.section_232_ruleset_store)
             try:
                 merged_candidates = service._build_section_232_publish_snapshot(
                     accepted_candidates=accepted_candidates,
@@ -637,6 +662,7 @@ class MetalCompositionSection232Service:
                 batch_id,
                 published_by=published_by,
                 accepted_rules_snapshot=merged_candidates,
+                expected_base_version=base_version,
             )
         return Section232PublishDraftBatchResponse(
             published_version=published.version,
@@ -654,6 +680,9 @@ class MetalCompositionSection232Service:
         normalized_hts_code = canonicalize_hts_code(hts_code)
         if not normalized_hts_code:
             raise ValueError(f"invalid hts_code: {hts_code!r}")
+        # Optimistic concurrency: remember the version the remaining rules are derived
+        # from so a concurrent delete or publish cannot be overwritten by this snapshot.
+        base_version = _read_publication_base_version(service.section_232_ruleset_store)
         active_rules = [
             dataclass_replace(candidate, review_decision="accepted")
             for candidate in service.section_232_ruleset_store.list_active_rules()
@@ -672,6 +701,13 @@ class MetalCompositionSection232Service:
         ruleset_connection = service._ruleset_store_connection()
         transaction = ruleset_connection.transaction() if ruleset_connection is not None else nullcontext()
         with transaction:
+            # Fail fast before writing the delete override: stores without a shared
+            # transaction (in-memory) cannot roll the override back. publish_snapshot
+            # repeats the check atomically under the store lock.
+            require_expected_base_version(
+                expected_base_version=base_version,
+                active_version=service.section_232_ruleset_store.get_active_ruleset_version(),
+            )
             service.section_232_ruleset_store.create_delete_override(
                 hts_code=normalized_hts_code,
                 deleted_by=published_by,
@@ -679,6 +715,7 @@ class MetalCompositionSection232Service:
             published = service.section_232_ruleset_store.publish_snapshot(
                 published_by=published_by,
                 accepted_rules_snapshot=remaining_rules,
+                expected_base_version=base_version,
             )
         return Section232PublishedRuleDeleteResponse(
             deleted_hts_code=normalized_hts_code,
@@ -929,7 +966,7 @@ class MetalCompositionSection232Service:
             service.hts_catalog_source_store.set_refresh_state(
                 status="failed",
                 last_refresh_at=now,
-                last_refresh_error=str(exc),
+                last_refresh_error=client_error_message(exc, action="HTS catalog refresh", log=logger),
             )
             raise
 
@@ -992,7 +1029,7 @@ class MetalCompositionSection232Service:
             service.hts_catalog_source_store.set_refresh_state(
                 status="failed",
                 last_refresh_at=now,
-                last_refresh_error=str(exc),
+                last_refresh_error=client_error_message(exc, action="HTS catalog refresh", log=logger),
             )
             raise
 

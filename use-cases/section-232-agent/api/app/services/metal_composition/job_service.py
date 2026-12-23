@@ -22,7 +22,20 @@ from .classification_jobs import (
     SUPERSEDED_ERROR_MESSAGE,
 )
 
+from app.errors import client_error_message
+
+from .limits import get_resource_limits
+
 logger = logging.getLogger(__name__)
+
+
+class TooManyActiveJobsError(RuntimeError):
+    """The classification queue already holds ``max_active_jobs`` queued or running jobs.
+
+    Answered with HTTP 429 (see app/main.py), so a caller cannot fill the
+    queue with LLM work faster than the worker drains it.
+    """
+
 
 if TYPE_CHECKING:
     from .service import MetalCompositionService, ResolvedItemContext
@@ -33,6 +46,19 @@ class MetalCompositionJobService:
 
     def __init__(self, service: MetalCompositionService) -> None:
         self.service = service
+
+    def _ensure_job_capacity(self) -> None:
+        """Refuse a new job when the queue is full (TooManyActiveJobsError).
+
+        Raises:
+            TooManyActiveJobsError: ``max_active_jobs`` jobs are queued or running.
+        """
+        max_active = get_resource_limits().max_active_jobs
+        count_active = getattr(self.service.classification_job_store, "count_active_jobs", None)
+        if callable(count_active) and count_active() >= max_active:
+            raise TooManyActiveJobsError(
+                f"{max_active} classification jobs are already queued or running. Try again later."
+            )
 
     @staticmethod
     def _job_submission_response(job: PersistedClassificationJob) -> ClassificationJobSubmissionResponse:
@@ -121,6 +147,7 @@ class MetalCompositionJobService:
         """
 
         service = self.service
+        self._ensure_job_capacity()
         context = service._resolve_item_context(item_id)
         has_documents, docs_status = service._context_document_state(context)
         if service._classification_requires_documents(context, document_mode=document_mode) and not has_documents:
@@ -172,8 +199,8 @@ class MetalCompositionJobService:
 
         service = self.service
         if not item_ids:
-            job = service.classification_job_store.submit_job(job_type=job_type, items=[])
-            return self._job_submission_response(job)
+            raise ValueError("item_ids must contain at least one item id")
+        self._ensure_job_capacity()
 
         contexts: List[ResolvedItemContext] = []
         missing_contexts: List[ResolvedItemContext] = []
@@ -298,7 +325,11 @@ class MetalCompositionJobService:
                 )
         except Exception as exc:
             logger.exception("process_claimed_classification_job: job %s failed", job_id)
-            service.classification_job_store.fail_job(job_id, error_message=str(exc))
+            # Stored and shown in the UI: only a client-safe message (finding #59).
+            service.classification_job_store.fail_job(
+                job_id,
+                error_message=client_error_message(exc, action="Classification job", log=logger),
+            )
 
     def drain_classification_jobs(self, worker_id: str = "test-worker") -> int:
         processed = 0

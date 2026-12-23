@@ -71,11 +71,38 @@ The application persists six datasets in SAP HANA Cloud. Three are reference dat
 
 | HANA Table | Content | Source |
 | --- | --- | --- |
-| `METAL_COMPOSITION_SERVING` | Denormalized Material Master workbook data used for Material Master item lookup, Material Master-only disambiguation, and source context. The runtime consumes business fields directly and tolerates legacy `prepared__*` columns for backward compatibility. | `data/Material Master.xlsb`, sheet `Material Master` |
-| `HTS_2026_CATALOG` | Structured HTS hierarchy: codes, chapters, headings, families, descriptions, duty rates, and search text. Used by the HANA tree search agent during classification. | `data/hts_chapters/chapter*.csv` |
-| `HTS_2026_CODE_MAP` | Legacy-to-current HTS code mappings. Used to validate and normalize historical codes during tree search. | `data/hts_chapters/hts_code_map.csv` |
+| `METAL_COMPOSITION_SERVING` | Denormalized Material Master workbook data used for Material Master item lookup, Material Master-only disambiguation, and source context. The runtime consumes business fields directly and tolerates legacy `prepared__*` columns for backward compatibility. | Material Master workbook (`.xlsb` or `.xlsx`, sheet `Material Master`) uploaded on the Settings page. See [Material Master workbook format](#material-master-workbook-format). |
+| `HTS_2026_CATALOG` | Structured HTS hierarchy: codes, chapters, headings, families, descriptions, duty rates, and search text. Used by the HANA tree search agent during classification. | HTS chapter CSVs (`chapterNN.csv`) downloaded from the USITC Harmonized Tariff Schedule site and uploaded on the Settings page. |
+| `HTS_2026_CODE_MAP` | Legacy-to-current HTS code mappings. Used to validate and normalize historical codes during tree search. | `hts_code_map.csv` uploaded on the Settings page (optional). |
 
-Reference datasets are refreshed via dedicated scripts (`api/scripts/refresh_metal_composition_hana.py`, `api/scripts/refresh_hts_hana_catalog.py`) or through the settings page for HTS catalog sources.
+Reference datasets are loaded through the Settings page or with the scripts `api/scripts/refresh_metal_composition_hana.py` and `api/scripts/refresh_hts_hana_catalog.py`, which read a local workbook and CSV folder (`METAL_COMPOSITION_WORKBOOK_PATH`, `METAL_COMPOSITION_HTS_CATALOG_DIR` in `api/.env`).
+
+### Starting on an empty HANA workspace
+
+The repository contains no product data. On the first start against an empty HANA schema the API creates its operational tables, starts with an empty product list, and keeps the Settings page available. Load the data in this order:
+
+1. Material Master workbook (Settings page, or `api/scripts/refresh_metal_composition_hana.py`).
+2. HTS chapter CSVs from USITC (Settings page, or `api/scripts/refresh_hts_hana_catalog.py`).
+3. Section 232 source PDFs (Federal Register notices, BIS guidance): upload, review the draft rules, publish the ruleset.
+
+Details, including the HANA user-provided service with a schema (`hana-ups --with-schema`), are in `docs/hana-fresh-start.md`.
+
+### Material Master workbook format
+
+Provide your own `.xlsb` or `.xlsx` workbook with a sheet named `Material Master` (change the name with `METAL_COMPOSITION_SHEET_NAME`). Each row is one product. Column names must match exactly:
+
+| Column | Required | Use |
+| --- | --- | --- |
+| `Product code` | yes | Product identifier, used for lookup and search |
+| `PN Revised/ Standardized`, `Part description`, `New Part Description` | no | Part number and descriptions passed to the classifier |
+| `Site`, `Business Segment`, `Priority`, `Priority.1` | no | Worklist filters and context |
+| `Material Content Method`, `MaterialIdentified`, `Total Weight (Gram)` | no | Material context and total weight |
+| `Date Started`, `Date Completed` | no | Dates shown with the item |
+| `Material Content Status` | no | When present, only rows with the value `Complete` are loaded |
+| `Aluminum  - Gram`, `Copper - Gram`, `Cast Iron - Gram` | no | Known metal weights in grams (empty means 0) |
+| `Electrical Steel - Grams`, `Cold-Rolled Coil Steel -Grams`, `Hot-Rolled Coil Steel - Grams`, `Stainless Steel 304 - Grams`, `Stainless Steel 316 - Grams`, `Stainless Steel Bar - Grams`, `Duplex Steel - Grams`, `Cast Steel - Gram` | no | Steel weights by type; their sum is the steel total |
+
+Item ids are `mm:<row number>`. HTS chapter CSVs must have the USITC export columns `HTS Number`, `Indent`, `Description`, `Unit of Quantity`, `General Rate of Duty`, `Special Rate of Duty`, `Column 2 Rate of Duty`, `Quota Quantity` and `Additional Duties`.
 
 ### Operational Datasets
 
@@ -91,7 +118,9 @@ After API startup, most request paths use the in-memory serving store loaded fro
 
 `api/` runtime:
 
-- `app/main.py`: FastAPI entrypoint, CORS setup, API key auth wiring, startup/shutdown behavior, and background classification worker configuration.
+- `app/main.py`: FastAPI entrypoint, CORS setup, security headers, write audit logging, startup/shutdown behavior, and background classification worker configuration.
+- `app/security.py`: user authentication (`require_user`): XSUAA JWT validation with `sap-xssec`, `AUTH_MODE` (`xsuaa`, `local`, `public`). See `docs/user-authentication.md`.
+- `app/integrations/`: service binding loader (AI Core, HANA, XSUAA from `VCAP_SERVICES`) and the shared Gen AI Hub client. See `docs/service-bindings.md`.
 - `app/routers/metal_composition.py`: Main application API under `/api/metal-composition` (items, document upload/assignment, predictions/classification, job status, reports, Section 232 workflow, settings, and HTS catalog source management).
 - `app/routers/metal_composition_admin.py`: Admin setup endpoint under `/api/metal-composition/admin` used to refresh Material Master data in HANA (`/material-master/refresh-hana`).
 - `app/services/metal_composition/`: Service layer, orchestration, workflow nodes, HANA integration, item/job management, settings, reporting, and persistence helpers.
@@ -103,7 +132,7 @@ After API startup, most request paths use the in-memory serving store loaded fro
 `ui/` runtime:
 
 - `src/main.js`: UI bootstrap and page router initialization.
-- `src/services/api.js`: API client wrapper with `X-API-Key` handling, JSON/form request support, and classification job polling.
+- `src/services/api.js`: API client: no credentials in the browser, approuter CSRF tokens (private) or single-use tickets (public), 401 session-expiry events, JSON/form request support, and classification job polling.
 - `src/modules/`: Router and navigation modules.
 - `src/pages/`: Active pages:
   - `products/` (worklist + filtering + bulk actions)
@@ -133,8 +162,11 @@ api/         FastAPI backend
     utils/             HANA connection, security, shared helpers
   scripts/             Data refresh scripts for HANA tables
   tests/               pytest test suite
-data/        Source files (Material Master workbook, HTS chapter CSVs)
-docs/        Documentation
+approuter/   SAP Application Router (sign-in, CSRF, public showcase guard)
+joule_agent/ Joule capability (scenarios and functions calling the API)
+scripts/     setup_local_bindings.py (vcap-local.json, HANA user-provided service)
+tests/       Tests for deploy.sh and the deployment configuration
+docs/        Authentication, service binding, public access and hardening guides
 ```
 
 ## Local Setup
@@ -146,10 +178,17 @@ cp api/.env.example api/.env
 cp ui/.env.example ui/.env
 ```
 
-Update the secrets after copying:
+No secret goes into these files. Credentials come from Cloud Foundry service
+bindings; for local development generate the gitignored `vcap-local.json`
+from service keys (see `docs/service-bindings.md`):
 
-- `api/.env`: SAP AI Core / Gen AI Hub credentials, HANA credentials where needed, and `API_KEY`.
-- `ui/.env`: `VITE_API_BASE_URL`, `VITE_APP_HOST`, and `VITE_API_KEY` matching the backend `API_KEY`.
+```bash
+cf login -a https://api.cf.eu10-005.hana.ondemand.com --sso
+python scripts/setup_local_bindings.py local
+```
+
+- `api/.env`: non-secret settings only, with `AUTH_MODE=local` (fixed user `local-developer`, no sign-in on a laptop).
+- `ui/.env`: `VITE_API_BASE_URL` (default `http://127.0.0.1:8000`).
 
 Optional diagram zoom refinement settings in `api/.env`:
 
@@ -190,7 +229,7 @@ Useful local endpoints:
 
 ## How to use the application
 
-1. Start the API and keep API_KEY aligned between `api/.env` and `ui/.env`.
+1. Start the API with `AUTH_MODE=local` in `api/.env`.
 2. Open the UI at `http://127.0.0.1:5173`.
 3. On **Settings**, upload/refresh:
    - Material Master source via HANA refresh.
@@ -210,19 +249,16 @@ Useful local endpoints:
 Minimal API examples:
 
 ```bash
+# Local API started with AUTH_MODE=local (no token needed on a laptop).
 export API_BASE="http://127.0.0.1:8000/api/metal-composition"
-export API_KEY="test-api-key"
 
-curl -s "$API_BASE/items?limit=20" \
-  -H "X-API-Key: $API_KEY"
+curl -s "$API_BASE/items?limit=20"
 
 curl -s -X POST "$API_BASE/items/predict" \
-  -H "X-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"item_id":"mm:1001","document_mode":"text_only"}'
 
-curl -s "$API_BASE/classification-jobs/<job_id>" \
-  -H "X-API-Key: $API_KEY"
+curl -s "$API_BASE/classification-jobs/<job_id>"
 ```
 
 ## Verification
@@ -234,31 +270,52 @@ cd api
 pytest -q
 ```
 
-Frontend production build:
+Frontend tests and production build:
 
 ```bash
 cd ui
+node --test tests/
 npm run build
 ```
 
+Application Router and deployment configuration tests:
+
+```bash
+cd approuter && node --test tests/
+python -m pytest tests -q   # from the repo root
+```
+
+## Security
+
+The application was hardened after a security review. The safeguards are
+documented in:
+
+- `docs/user-authentication.md`: sign-in, role, CSRF, local mode, Joule destination
+- `docs/service-bindings.md`: credentials from Cloud Foundry service bindings
+- `docs/public-access.md`: the public showcase and its protections
+- `docs/data-integrity.md`: validation, atomic writes and concurrency safeguards
+- `docs/input-output-hardening.md`: prompt injection, error messages, paths, Joule
+
+Python dependencies are pinned. Edit `api/requirements.in` and regenerate
+`api/requirements.txt` with the `uv pip compile` command written at the top of
+`requirements.in`. The npm lockfiles (`ui/`, `approuter/`) are committed.
+
 ## Deployment
 
-`manifest.yaml` contains Cloud Foundry app names and routes for the current product shape:
+Two deployments are selected with `./deploy.sh [private|public]` (you run it; nothing is deployed automatically):
 
-- `section-232-agent-api`
-- `section-232-agent-ui`
-
-Before deployment, update those names and routes if your target space requires different hostnames.
-
-Automated deployment:
+| Deployment | Manifest | Apps | Sign-in |
+|---|---|---|---|
+| private (default) | `manifest.yaml` | `section-232-agent-private-api`, `section-232-agent-private-ui` | SAP BTP (XSUAA), Role Collection `section-232-agent_User` |
+| public | `manifest-public.yaml` | `section-232-agent-api`, `section-232-agent-ui` | none (showcase; ticket guard, proxy credential, API allowlist) |
 
 ```bash
-chmod +x deploy.sh
-./deploy.sh
+cf login -a https://api.cf.eu10-005.hana.ondemand.com --sso
+python scripts/setup_local_bindings.py hana-ups   # once: HANA user-provided service
+./deploy.sh private
+./deploy.sh public
 ```
 
-Manual deployment:
-
-```bash
-cf push --var api_key="your-secure-api-key"
-```
+The UI app of each deployment is an SAP Application Router (`approuter/`) serving
+the built UI and forwarding `/api/*` to the API. See `docs/user-authentication.md`,
+`docs/service-bindings.md` and `docs/public-access.md`.

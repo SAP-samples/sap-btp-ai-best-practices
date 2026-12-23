@@ -8,10 +8,13 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Dict, Iterable, List, Literal, Optional, Sequence, Set, Tuple
 
+from app.audit_context import current_actor_id
 from app.utils.hana import HANAConnection
 
 from .config import MetalCompositionSettings
+from .job_ownership import JobOwnershipGuard
 from .persistence_common import (
+    ensure_column,
     ensure_index,
     fetch_rows,
     qualified_table as _qualified_table,
@@ -137,6 +140,7 @@ class InMemoryClassificationJobStore:
                 "error_message": None,
                 "claimed_by": None,
                 "claimed_at": None,
+                "submitted_by": current_actor_id(),
             }
             self._job_items[job_id] = [
                 {
@@ -157,6 +161,11 @@ class InMemoryClassificationJobStore:
             ]
             self._assign_ownership_locked(job_id, items)
             return self._row_to_job(self._jobs[job_id])
+
+    def count_active_jobs(self) -> int:
+        """Return how many jobs are queued or running."""
+        with self._lock:
+            return sum(1 for job in self._jobs.values() if _is_active_db_status(job["status"]))
 
     def get_job(self, job_id: str) -> Optional[PersistedClassificationJob]:
         with self._lock:
@@ -216,8 +225,26 @@ class InMemoryClassificationJobStore:
 
     def is_item_owned_by_job(self, item_id: str, dataset_scope: str, job_id: str) -> bool:
         with self._lock:
-            row = self._ownership.get((item_id, dataset_scope))
-            return row is not None and row["job_id"] == job_id
+            return self._is_owned_locked(item_id, dataset_scope, job_id)
+
+    def _is_owned_locked(self, item_id: str, dataset_scope: str, job_id: str) -> bool:
+        """Return whether ``job_id`` owns the item; the caller holds ``_lock``."""
+        row = self._ownership.get((item_id, dataset_scope))
+        return row is not None and row["job_id"] == job_id
+
+    def ownership_guard(self, job_id: str) -> JobOwnershipGuard:
+        """Return a guard that checks and writes under this store's lock.
+
+        Supersede also takes ``_lock``, so a snapshot write done while the
+        guard is held cannot interleave with a newer job taking the item.
+        """
+        return JobOwnershipGuard(
+            job_id=job_id,
+            is_owned=lambda item_id, dataset_scope: self._is_owned_locked(
+                item_id, dataset_scope, job_id
+            ),
+            lock=self._lock,
+        )
 
     def claim_next_queued_job(self, *, worker_id: str) -> Optional[PersistedClassificationJob]:
         with self._lock:
@@ -418,7 +445,8 @@ class ClassificationJobStore:
                     "FAILED_COUNT" INTEGER NOT NULL,
                     "ERROR_MESSAGE" NCLOB,
                     "CLAIMED_BY" NVARCHAR(255),
-                    "CLAIMED_AT" NVARCHAR(64)
+                    "CLAIMED_AT" NVARCHAR(64),
+                    "SUBMITTED_BY" NVARCHAR(256)
                 )
                 """
             )
@@ -428,6 +456,8 @@ class ClassificationJobStore:
                 schema=self.schema,
                 columns=("STATUS", "SUBMITTED_AT"),
             )
+        # Audit column: validated user who submitted the job (added to older tables).
+        ensure_column(self.connection, self.jobs_table, "SUBMITTED_BY", "NVARCHAR(256)", schema=self.schema)
         if not self.connection.table_exists(self.job_items_table, schema=self.schema):
             self.connection.execute(
                 f"""
@@ -510,8 +540,9 @@ class ClassificationJobStore:
                 f"""
                 INSERT INTO {_qualified_table(self.jobs_table, self.schema)} (
                     "JOB_ID", "JOB_TYPE", "STATUS", "SUBMITTED_AT", "STARTED_AT", "FINISHED_AT",
-                    "TOTAL_COUNT", "COMPLETED_COUNT", "FAILED_COUNT", "ERROR_MESSAGE", "CLAIMED_BY", "CLAIMED_AT"
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    "TOTAL_COUNT", "COMPLETED_COUNT", "FAILED_COUNT", "ERROR_MESSAGE", "CLAIMED_BY", "CLAIMED_AT",
+                    "SUBMITTED_BY"
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     job_id,
@@ -526,6 +557,7 @@ class ClassificationJobStore:
                     None,
                     None,
                     None,
+                    current_actor_id(),
                 ],
             )
             for item in items:
@@ -570,6 +602,17 @@ class ClassificationJobStore:
             raise RuntimeError(f"Unable to load classification job {job_id}")
         logger.info("submit_job: committed job %s to HANA (status=%s)", job_id, job.status)
         return job
+
+    def count_active_jobs(self) -> int:
+        """Return how many jobs are queued or running."""
+        rows = self._fetch_rows(
+            f"""
+            SELECT COUNT(*) AS "ACTIVE_COUNT"
+            FROM {_qualified_table(self.jobs_table, self.schema)}
+            WHERE "STATUS" IN ({ACTIVE_DB_STATUS_SQL})
+            """
+        )
+        return int(rows[0].get("active_count") or 0) if rows else 0
 
     def get_job(self, job_id: str) -> Optional[PersistedClassificationJob]:
         rows = self._fetch_rows(
@@ -694,6 +737,20 @@ class ClassificationJobStore:
         if not rows:
             return False
         return str(rows[0]["job_id"]) == job_id
+
+    def ownership_guard(self, job_id: str) -> JobOwnershipGuard:
+        """Return a guard that lets the HANA UI-state store lock ownership rows.
+
+        The UI-state store reads the ownership row ``FOR UPDATE`` in the same
+        transaction as the snapshot insert (see ``job_ownership.py``).
+        """
+        return JobOwnershipGuard(
+            job_id=job_id,
+            is_owned=lambda item_id, dataset_scope: self.is_item_owned_by_job(
+                item_id, dataset_scope, job_id
+            ),
+            ownership_table_sql=_qualified_table(self.ownership_table, self.schema),
+        )
 
     def claim_next_queued_job(self, *, worker_id: str) -> Optional[PersistedClassificationJob]:
         rows = self._fetch_rows(

@@ -33,6 +33,8 @@ export const routes = [
  */
 export const aliases = {
   "/dashboard": "/products",
-  "/home": "/products"
+  "/home": "/products",
+  // The approuter welcome route is /products; keep old /index.html bookmarks working.
+  "/index.html": "/products"
   // Add more aliases as needed
 };

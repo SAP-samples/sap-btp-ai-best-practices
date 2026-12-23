@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Set, Tuple
 
 from app.models.metal_composition import (
@@ -17,6 +18,7 @@ from .classification_jobs import (
     PersistedClassificationJob,
     PersistedClassificationJobItem,
 )
+from .job_ownership import JobOwnershipGuard
 from .hts_catalog_sources import (
     HTSCatalogRefreshState,
     PersistedHTSCatalogSourceFile,
@@ -55,6 +57,17 @@ class UIStateStoreProtocol(Protocol):
     ) -> List[StoredDocumentReference]:
         ...
 
+    def append_document_assignment(
+        self,
+        item_id: str,
+        *,
+        dataset_scope: str,
+        document_ref: StoredDocumentReference,
+        max_documents: int,
+    ) -> List[StoredDocumentReference]:
+        """Atomically add one document; raises ``DocumentAssignmentLimitError`` when full."""
+        ...
+
     def get_document_assignments(
         self,
         item_id: str,
@@ -79,7 +92,12 @@ class UIStateStoreProtocol(Protocol):
         dataset_scope: str,
         result: MetalCompositionResponse,
         last_classified_at: Optional[str] = None,
-    ) -> PersistedClassificationSnapshot:
+        owner_guard: Optional[JobOwnershipGuard] = None,
+    ) -> Optional[PersistedClassificationSnapshot]:
+        """Store a snapshot; with ``owner_guard`` only while the job owns the item.
+
+        Returns ``None`` when the guard's job no longer owns the item.
+        """
         ...
 
     def get_classification_snapshot(
@@ -125,6 +143,10 @@ class ClassificationJobStoreProtocol(Protocol):
     ) -> PersistedClassificationJob:
         ...
 
+    def count_active_jobs(self) -> int:
+        """Return how many jobs are queued or running (capacity check before submit)."""
+        ...
+
     def get_job(self, job_id: str) -> Optional[PersistedClassificationJob]:
         ...
 
@@ -143,6 +165,9 @@ class ClassificationJobStoreProtocol(Protocol):
         ...
 
     def is_item_owned_by_job(self, item_id: str, dataset_scope: str, job_id: str) -> bool:
+        ...
+
+    def ownership_guard(self, job_id: str) -> JobOwnershipGuard:
         ...
 
     def claim_next_queued_job(self, *, worker_id: str) -> Optional[PersistedClassificationJob]:
@@ -271,7 +296,9 @@ class Section232RulesetStoreProtocol(Protocol):
         *,
         published_by: str,
         accepted_rules_snapshot: Sequence[Section232DraftRuleCandidate],
+        expected_base_version: str | None = None,
     ) -> Section232PublishedRuleset:
+        """Publish a full snapshot; refuse it if ``expected_base_version`` is no longer active."""
         ...
 
     def publish_batch(
@@ -280,10 +307,13 @@ class Section232RulesetStoreProtocol(Protocol):
         *,
         published_by: str,
         accepted_rules_snapshot: Sequence[Section232DraftRuleCandidate] | None = None,
+        expected_base_version: str | None = None,
     ) -> Section232PublishedRuleset:
+        """Publish a draft batch; refuse it if ``expected_base_version`` is no longer active."""
         ...
 
-    def list_active_rules(self) -> List[Section232DraftRuleCandidate]:
+    def list_active_rules(self, *, on_date: date | None = None) -> List[Section232DraftRuleCandidate]:
+        """Return active rules, one per HTS code, preferring rules effective on ``on_date``."""
         ...
 
     def list_draft_candidates(self, *, batch_id: str) -> List[Section232DraftRuleCandidate]:

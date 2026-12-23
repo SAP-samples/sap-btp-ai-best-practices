@@ -9,7 +9,7 @@ action_groups:
       - type: api-request
         system_alias: SECTION_232_API
         method: POST
-        path: /api/metal-composition/items/predict-batch
+        path: /api/metal-composition/items/predict-batch?markdown_safe=true
         timeout: 45
         body:
           item_ids: "<? item_ids.split(',').![#this.trim()] ?>"

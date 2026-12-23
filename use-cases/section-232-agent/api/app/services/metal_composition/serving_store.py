@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
+import shutil
+import tempfile
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
+from pathlib import Path
 from time import perf_counter
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,6 +22,7 @@ from app.models.metal_composition import MetalCompositionCandidate
 from app.utils.hana import HANAConnection
 
 from .config import MetalCompositionSettings, get_settings
+from .limits import get_resource_limits
 from .timing import finish_timing, utc_now_iso
 from .workbook_format import pandas_engine_for_material_master_workbook
 
@@ -52,8 +60,14 @@ SAFE_SOURCE_COLUMNS = [
 SNAPSHOT_SOURCE_FILENAME = "source_lookup.parquet"
 SNAPSHOT_PREPARED_FILENAME = "prepared_features.parquet"
 SNAPSHOT_METADATA_FILENAME = "metadata.json"
-SNAPSHOT_SOURCE_PICKLE_FILENAME = "source_lookup.pkl"
-SNAPSHOT_PREPARED_PICKLE_FILENAME = "prepared_features.pkl"
+# Pickle files of earlier versions. They are never read, only deleted.
+LEGACY_SNAPSHOT_SOURCE_PICKLE_FILENAME = "source_lookup.pkl"
+LEGACY_SNAPSHOT_PREPARED_PICKLE_FILENAME = "prepared_features.pkl"
+SNAPSHOT_GENERATIONS_DIRNAME = "snapshots"
+SNAPSHOT_POINTER_FILENAME = "snapshot_current.json"
+# Generation names: UTC timestamp plus a random suffix, e.g.
+# "20261223T101500123456Z-1a2b3c4d". They sort in creation order.
+_SNAPSHOT_GENERATION_PATTERN = re.compile(r"\d{8}T\d{12}Z-[0-9a-f]{8}")
 SOURCE_PREFIX = "source__"
 PREPARED_PREFIX = "prepared__"
 TOP_LEVEL_MATERIAL_MASTER_GRAM_COLUMNS = {
@@ -89,9 +103,28 @@ STEEL_SUBTYPE_MATERIAL_MASTER_WORKBOOK_GRAM_COLUMNS = {
 }
 
 
-def _is_missing_parquet_engine(exc: Exception) -> bool:
-    message = str(exc).lower()
-    return any(token in message for token in ("pyarrow", "fastparquet", "parquet"))
+def _new_snapshot_generation() -> str:
+    """Return a new, sortable snapshot generation name (UTC time + random)."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    return f"{timestamp}-{uuid.uuid4().hex[:8]}"
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so readers see the old or the new content.
+
+    The text goes to a temporary file in the same directory, is flushed to
+    disk and then moved over ``path`` with ``os.replace``.
+    """
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
 
 
 def _clean_text_value(value: object) -> Optional[str]:
@@ -436,11 +469,17 @@ class WorkbookStore(ServingStore):
             A workbook-backed serving store built from the configured sheet.
         """
 
+        max_rows = get_resource_limits().material_master_max_rows
         raw_df = pd.read_excel(
             settings.workbook_path,
             sheet_name=settings.sheet_name,
             engine=pandas_engine_for_material_master_workbook(settings.workbook_path),
+            # Read at most one row more than allowed, so an oversized sheet is
+            # detected without parsing it completely.
+            nrows=max_rows + 1,
         )
+        if len(raw_df) > max_rows:
+            raise ValueError(f"The Material Master sheet has more than {max_rows} rows.")
         source_df, prepared_df = build_serving_frames_from_raw_df(raw_df)
         metadata = {
             "source": "workbook",
@@ -452,81 +491,188 @@ class WorkbookStore(ServingStore):
 
 
 class LocalSnapshotStore:
-    """Persist or load the serving store from local snapshots."""
+    """Persist or load the serving store from local Parquet snapshots.
+
+    Each save writes a complete *generation* (source frame, prepared frame and
+    metadata) into its own directory under ``<cache_dir>/snapshots/`` and then
+    switches the ``snapshot_current.json`` pointer with an atomic
+    ``os.replace``. A reader therefore sees either the previous or the new
+    generation, never a mix of files from two saves, and a crash mid-save
+    leaves the previous generation in place.
+
+    Only Parquet and JSON are read: pickle snapshots were removed because
+    unpickling a file that someone could replace in the cache directory runs
+    arbitrary code.
+    """
 
     def __init__(self, settings: MetalCompositionSettings) -> None:
+        """Bind the store to ``settings.cache_dir``; nothing is read yet."""
         self.settings = settings
         self.cache_dir = settings.cache_dir
-        self.source_path = self.cache_dir / SNAPSHOT_SOURCE_FILENAME
-        self.prepared_path = self.cache_dir / SNAPSHOT_PREPARED_FILENAME
-        self.source_pickle_path = self.cache_dir / SNAPSHOT_SOURCE_PICKLE_FILENAME
-        self.prepared_pickle_path = self.cache_dir / SNAPSHOT_PREPARED_PICKLE_FILENAME
-        self.metadata_path = self.cache_dir / SNAPSHOT_METADATA_FILENAME
+        self.generations_dir = self.cache_dir / SNAPSHOT_GENERATIONS_DIRNAME
+        self.pointer_path = self.cache_dir / SNAPSHOT_POINTER_FILENAME
+        # Flat files written by earlier versions directly in the cache
+        # directory. They are still read when no pointer exists yet.
+        self.legacy_source_path = self.cache_dir / SNAPSHOT_SOURCE_FILENAME
+        self.legacy_prepared_path = self.cache_dir / SNAPSHOT_PREPARED_FILENAME
+        self.legacy_metadata_path = self.cache_dir / SNAPSHOT_METADATA_FILENAME
+
+    def _current_generation_dir(self) -> Optional[Path]:
+        """Return the directory of the generation the pointer names, if any.
+
+        Returns ``None`` when there is no pointer. Raises ``FileNotFoundError``
+        when the pointer is unreadable or names a missing or unsafe directory.
+        """
+        if not self.pointer_path.exists():
+            return None
+        try:
+            pointer = json.loads(self.pointer_path.read_text(encoding="utf-8"))
+            generation = str(pointer["generation"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise FileNotFoundError("The snapshot pointer is unreadable") from exc
+        if not _SNAPSHOT_GENERATION_PATTERN.fullmatch(generation):
+            raise FileNotFoundError("The snapshot pointer names an invalid generation")
+        generation_dir = self.generations_dir / generation
+        if not generation_dir.is_dir():
+            raise FileNotFoundError("The current snapshot generation is missing")
+        return generation_dir
 
     def load(self) -> ServingStore:
-        parquet_source_exists = self.source_path.exists()
-        parquet_prepared_exists = self.prepared_path.exists()
-        pickle_source_exists = self.source_pickle_path.exists()
-        pickle_prepared_exists = self.prepared_pickle_path.exists()
+        """Load the current snapshot generation.
 
-        if not parquet_source_exists and not pickle_source_exists:
+        Falls back to the flat Parquet files of earlier versions when no
+        generation was written yet. Returns a ``ServingStore`` whose metadata
+        has ``source="local_snapshot"``. Raises ``FileNotFoundError`` when no
+        usable snapshot exists.
+        """
+        generation_dir = self._current_generation_dir()
+        if generation_dir is not None:
+            source_path = generation_dir / SNAPSHOT_SOURCE_FILENAME
+            prepared_path = generation_dir / SNAPSHOT_PREPARED_FILENAME
+            metadata_path = generation_dir / SNAPSHOT_METADATA_FILENAME
+        else:
+            source_path = self.legacy_source_path
+            prepared_path = self.legacy_prepared_path
+            metadata_path = self.legacy_metadata_path
+
+        if not source_path.exists():
             raise FileNotFoundError("Metal composition snapshot files are missing")
 
-        if parquet_source_exists:
-            source_df = pd.read_parquet(self.source_path)
-            if parquet_prepared_exists:
-                prepared_df = pd.read_parquet(self.prepared_path)
-                snapshot_format = "parquet"
-            else:
-                prepared_df = _default_prepared_df(source_df)
-                snapshot_format = "parquet"
+        source_df = pd.read_parquet(source_path)
+        if prepared_path.exists():
+            prepared_df = pd.read_parquet(prepared_path)
         else:
-            source_df = pd.read_pickle(self.source_pickle_path)
-            if pickle_prepared_exists:
-                prepared_df = pd.read_pickle(self.prepared_pickle_path)
-                snapshot_format = "pickle"
-            else:
-                prepared_df = _default_prepared_df(source_df)
-                snapshot_format = "pickle"
+            prepared_df = _default_prepared_df(source_df)
 
         metadata: Dict[str, Any] = {}
-        if self.metadata_path.exists():
-            metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        if metadata_path.exists():
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata["source"] = "local_snapshot"
-        metadata["snapshot_format"] = snapshot_format
+        metadata["snapshot_format"] = "parquet"
         return ServingStore(source_df=source_df, prepared_df=prepared_df, metadata=metadata)
 
     def save(self, store: ServingStore, *, metadata: Optional[Dict[str, Any]] = None) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        snapshot_format = "parquet"
+        """Write ``store`` as a new generation and make it the current one.
+
+        Inputs are the serving store and optional extra metadata. The files go
+        to a temporary directory first, which is renamed into place, and only
+        then is the pointer replaced. Older generations are pruned afterwards.
+        Raises the Parquet engine's error when Parquet cannot be written; the
+        caller treats a failed save as "snapshot not saved".
+        """
+        self.generations_dir.mkdir(parents=True, exist_ok=True)
+        generation = _new_snapshot_generation()
+        staging_dir = self.generations_dir / f".staging-{generation}"
+        final_dir = self.generations_dir / generation
+        staging_dir.mkdir()
         try:
-            store.source_df.to_parquet(self.source_path, index=False)
-            store.prepared_df.to_parquet(self.prepared_path, index=False)
-            if self.source_pickle_path.exists():
-                self.source_pickle_path.unlink()
-            if self.prepared_pickle_path.exists():
-                self.prepared_pickle_path.unlink()
-        except Exception as exc:  # noqa: BLE001 - fallback only for missing parquet extras
-            if not _is_missing_parquet_engine(exc):
-                raise
-            snapshot_format = "pickle"
-            logger.warning(
-                "Parquet snapshot support is unavailable; falling back to pickle snapshots: %s",
-                exc,
+            store.source_df.to_parquet(staging_dir / SNAPSHOT_SOURCE_FILENAME, index=False)
+            store.prepared_df.to_parquet(staging_dir / SNAPSHOT_PREPARED_FILENAME, index=False)
+            snapshot_metadata = {
+                **store.metadata,
+                **dict(metadata or {}),
+                "snapshot_format": "parquet",
+                "snapshot_generation": generation,
+                "saved_at": utc_now_iso(),
+            }
+            (staging_dir / SNAPSHOT_METADATA_FILENAME).write_text(
+                json.dumps(snapshot_metadata, indent=2), encoding="utf-8"
             )
-            store.source_df.to_pickle(self.source_pickle_path)
-            store.prepared_df.to_pickle(self.prepared_pickle_path)
-            if self.source_path.exists():
-                self.source_path.unlink()
-            if self.prepared_path.exists():
-                self.prepared_path.unlink()
-        snapshot_metadata = {
-            **store.metadata,
-            **dict(metadata or {}),
-            "snapshot_format": snapshot_format,
-            "saved_at": utc_now_iso(),
-        }
-        self.metadata_path.write_text(json.dumps(snapshot_metadata, indent=2), encoding="utf-8")
+            os.replace(staging_dir, final_dir)
+        except BaseException:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
+        _atomic_write_text(self.pointer_path, json.dumps({"generation": generation}))
+        self._prune_generations(current=generation)
+        self._remove_legacy_files()
+
+    def _prune_generations(self, *, current: str) -> None:
+        """Delete generations older than the previous one.
+
+        The current generation, the one before it (a reader may still be
+        loading it) and any newer generation (a concurrent save in another
+        worker) are kept. Abandoned staging directories are removed too.
+        Failures are logged and ignored: pruning only frees disk space.
+        """
+        try:
+            entries = sorted(entry for entry in self.generations_dir.iterdir() if entry.is_dir())
+        except OSError:
+            return
+        finished = [entry.name for entry in entries if not entry.name.startswith(".")]
+        older = [name for name in finished if name < current]
+        keep = {current, *older[-1:]}
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".staging-"):
+                stale = name.removeprefix(".staging-") < current
+            else:
+                stale = name < current and name not in keep
+            if stale:
+                shutil.rmtree(entry, ignore_errors=True)
+
+    def _remove_legacy_files(self) -> None:
+        """Delete flat snapshot files of earlier versions, including pickles."""
+        for path in (
+            self.legacy_source_path,
+            self.legacy_prepared_path,
+            self.legacy_metadata_path,
+            self.cache_dir / LEGACY_SNAPSHOT_SOURCE_PICKLE_FILENAME,
+            self.cache_dir / LEGACY_SNAPSHOT_PREPARED_PICKLE_FILENAME,
+        ):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove the legacy snapshot file %s", path.name)
+
+
+class ServingTableNotLoadedError(RuntimeError):
+    """The HANA serving table does not exist yet or has no rows.
+
+    HANA itself works (login and catalog lookup succeeded); the workspace is
+    simply empty, for example on a new HANA instance before the first
+    Material Master upload. ``load_serving_store`` answers this with an empty
+    store instead of stopping the API, so the Settings page can be used to
+    load the data.
+    """
+
+
+def build_empty_serving_store(*, metadata: Optional[Dict[str, Any]] = None) -> ServingStore:
+    """Return a serving store with no rows but the usual columns.
+
+    Used when the HANA serving table is missing or empty. The source frame
+    carries the lookup columns and every column of ``SAFE_SOURCE_COLUMNS``,
+    so filters and listings that read them work and simply return nothing.
+
+    Inputs: optional metadata for the store. Returns a ``ServingStore`` with
+    zero rows.
+    """
+    source_df = pd.DataFrame(
+        columns=["source_row_id", "normalized_product_code", *SAFE_SOURCE_COLUMNS]
+    )
+    source_df["source_row_id"] = source_df["source_row_id"].astype(int)
+    prepared_df = pd.DataFrame(columns=["source_row_id"])
+    return ServingStore(source_df=source_df, prepared_df=prepared_df, metadata=metadata)
 
 
 class HanaServingStore:
@@ -537,13 +683,27 @@ class HanaServingStore:
         self.connection = HANAConnection()
 
     def load(self) -> ServingStore:
+        """Read the serving table into a ``ServingStore``.
+
+        Raises ``ServingTableNotLoadedError`` when the table does not exist or
+        has no rows. Login, binding and permission errors propagate unchanged,
+        because ``catalog_has_table`` does not hide them.
+        """
         try:
+            schema = self.settings.hana_schema or None
+            if not self.connection.catalog_has_table(self.settings.hana_table, schema=schema):
+                raise ServingTableNotLoadedError(
+                    f"HANA serving table {self.settings.hana_table} does not exist in schema "
+                    f"{schema or 'CURRENT_SCHEMA'}."
+                )
             frame = self.connection.fetch_dataframe(
                 self.settings.hana_table,
-                schema=self.settings.hana_schema or None,
+                schema=schema,
             )
             if frame.empty:
-                raise RuntimeError("HANA serving table is empty")
+                raise ServingTableNotLoadedError(
+                    f"HANA serving table {self.settings.hana_table} has no rows."
+                )
             source_df, prepared_df = split_serving_table_frame(frame)
             metadata = {
                 "source": "hana",
@@ -661,8 +821,9 @@ def load_serving_store(settings: Optional[MetalCompositionSettings] = None) -> S
             substeps["save_snapshot"] = finish_timing(snapshot_started_perf, snapshot_started_at)
         except Exception as exc:  # noqa: BLE001 - cache persistence must not fail startup
             snapshot_saved = False
-            snapshot_error = str(exc)
-            logger.warning("Unable to persist metal composition snapshot: %s", snapshot_error)
+            # Startup details can be shown to clients: keep only the class name.
+            snapshot_error = type(exc).__name__
+            logger.warning("Unable to persist metal composition snapshot: %s", exc)
             substeps["save_snapshot"] = finish_timing(
                 snapshot_started_perf,
                 snapshot_started_at,
@@ -680,11 +841,45 @@ def load_serving_store(settings: Optional[MetalCompositionSettings] = None) -> S
             substeps=substeps,
         )
         return ServingStoreLoadResult(store=store, startup_timing=startup_timing, loaded_from="hana")
+    except ServingTableNotLoadedError as exc:
+        # HANA works but holds no Material Master yet (new instance or
+        # cleared table). That is the true state of the data, so the local
+        # snapshot, which may come from another instance, is not used: the
+        # API starts with an empty item list and the Settings page upload
+        # (or api/scripts/refresh_metal_composition_hana.py) fills the table.
+        logger.warning(
+            "%s Starting with an empty item list. Upload the Material Master on the "
+            "Settings page or run api/scripts/refresh_metal_composition_hana.py.",
+            exc,
+        )
+        substeps["load_hana"] = finish_timing(
+            hana_started_perf,
+            hana_started_at,
+            status="empty",
+            details={"table": config.hana_table, "schema": config.hana_schema or None},
+        )
+        store = build_empty_serving_store(
+            metadata={
+                "source": "hana",
+                "hana_schema": config.hana_schema,
+                "hana_table": config.hana_table,
+                "row_count": 0,
+                "serving_table_loaded": False,
+            }
+        )
+        startup_timing = finish_timing(
+            started_perf,
+            started_at,
+            details={"cache_source": "hana_empty"},
+            substeps=substeps,
+        )
+        return ServingStoreLoadResult(store=store, startup_timing=startup_timing, loaded_from="hana_empty")
     except Exception as exc:  # noqa: BLE001 - fallback path should catch everything
-        hana_error = str(exc)
+        # Startup details can be shown to clients: keep only the class name.
+        hana_error = type(exc).__name__
         logger.warning(
             "HANA serving-store load failed, attempting transitional local snapshot fallback: %s",
-            hana_error,
+            exc,
         )
         substeps["load_hana"] = finish_timing(
             hana_started_perf,

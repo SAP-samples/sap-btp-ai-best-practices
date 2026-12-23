@@ -532,17 +532,16 @@ def refresh_hts_catalog_tables(
         index_columns=("chapter_number", "heading_code", "family_6_code", "family_8_code"),
     )
 
-    code_map_result: Dict[str, Any]
-    if code_map_frame.empty:
-        code_map_result = {"table": code_map_table_name, "schema": schema, "row_count": 0}
-    else:
-        code_map_result = connection.refresh_serving_table(
-            frame=code_map_frame,
-            table=code_map_table_name,
-            schema=schema,
-            primary_key="source_code",
-            index_columns=("target_code",),
-        )
+    # An empty code map clears the table: keeping the previous rows would
+    # keep applying mappings that were removed from the source file.
+    code_map_result: Dict[str, Any] = connection.refresh_serving_table(
+        frame=code_map_frame,
+        table=code_map_table_name,
+        schema=schema,
+        primary_key="source_code",
+        index_columns=("target_code",),
+        allow_empty=True,
+    )
 
     return {
         "status": "completed",

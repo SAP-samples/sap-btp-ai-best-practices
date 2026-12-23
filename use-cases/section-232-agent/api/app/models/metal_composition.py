@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 ResolutionMode = Literal["auto"]
@@ -138,12 +138,28 @@ class Section232Assessment(BaseModel):
     evidence: List[Dict[str, Any]] = Field(default_factory=list)
 
 
+# Relative tolerance used when comparing the summed metal grams with the total
+# item weight, so rounding in client-side conversions does not cause a 422.
+METAL_WEIGHT_SUM_TOLERANCE = 1e-6
+
+
 class Section232TopLevelComposition(BaseModel):
+    """Grams of each Section 232 affected metal in one item.
+
+    Every value must be a finite, non-negative number of grams. Negative or
+    infinite values would otherwise lower the affected-metal share below the
+    15% exemption threshold and flip the Section 232 decision.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
-    steel: float = 0.0
-    aluminum: float = 0.0
-    copper: float = 0.0
+    steel: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    aluminum: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    copper: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+    def affected_metal_grams(self) -> float:
+        """Return the summed grams of steel, aluminum and copper."""
+        return float(self.steel) + float(self.aluminum) + float(self.copper)
 
 
 class Section232DirectClassificationRequest(BaseModel):
@@ -151,14 +167,36 @@ class Section232DirectClassificationRequest(BaseModel):
 
     hts_code: str
     supporting_hts_candidates: List[str] = Field(default_factory=list)
-    total_weight_grams: Optional[float] = None
+    # When given, the total must be a finite, strictly positive weight.
+    total_weight_grams: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False)
     top_level_grams: Section232TopLevelComposition
     metal_share_certainty: Literal["exact", "estimated"] = "exact"
 
     @model_validator(mode="after")
     def validate_hts_code_present(self) -> "Section232DirectClassificationRequest":
+        """Reject requests without an HTS code.
+
+        Returns the validated request; raises ``ValueError`` (422) otherwise.
+        """
         if not str(self.hts_code or "").strip():
             raise ValueError("hts_code is required")
+        return self
+
+    @model_validator(mode="after")
+    def validate_metal_weight_within_total(self) -> "Section232DirectClassificationRequest":
+        """Reject metal grams that exceed the total item weight.
+
+        A share above 100% is physically impossible and points to a unit or
+        entry error, so the request is refused (422) instead of classified.
+        Returns the validated request.
+        """
+        if self.total_weight_grams is None:
+            return self
+        total = float(self.total_weight_grams)
+        if self.top_level_grams.affected_metal_grams() > total * (1.0 + METAL_WEIGHT_SUM_TOLERANCE):
+            raise ValueError(
+                "top_level_grams (steel + aluminum + copper) must not exceed total_weight_grams"
+            )
         return self
 
 
@@ -229,6 +267,28 @@ class ItemPredictRequest(BaseModel):
     include_token_usage: bool = False
 
 
+def _dedupe_item_ids(values: List[str]) -> List[str]:
+    """Strip, drop blanks and remove duplicates while keeping request order.
+
+    Inputs:
+        values: Raw item ids.
+
+    Expected output:
+        Unique non-empty item ids. Raises ValueError when none remain, so an
+        empty batch never creates an empty persistent job.
+    """
+    seen: set[str] = set()
+    unique: List[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            unique.append(text)
+    if not unique:
+        raise ValueError("item_ids must contain at least one item id")
+    return unique
+
+
 class ItemPredictBatchRequest(BaseModel):
     """Background prediction request for multiple Material Master items.
 
@@ -247,6 +307,12 @@ class ItemPredictBatchRequest(BaseModel):
     document_mode: DocumentMode = "text_only"
     include_token_usage: bool = False
 
+    @field_validator("item_ids")
+    @classmethod
+    def validate_item_ids(cls, values: List[str]) -> List[str]:
+        """Require at least one unique item id (empty batches are rejected with 422)."""
+        return _dedupe_item_ids(values)
+
 
 class MetalCompositionAppSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -262,7 +328,6 @@ class MaterialMasterHanaRefreshResponse(BaseModel):
     uploaded_filename: str
     uploaded_size_bytes: int
     source_path: Optional[str] = None
-    stored_workbook_path: str
     sheet_name: str
     hana_schema: str
     hana_table: str
@@ -313,7 +378,14 @@ class MetalCompositionItemListResponse(BaseModel):
 
 
 class DocumentReference(BaseModel):
-    path: str
+    """A PDF assigned to an item.
+
+    ``path`` is the absolute server path used internally to read the file. It
+    is excluded from every serialized response (findings #53, #64); clients
+    identify documents by ``relative_path``.
+    """
+
+    path: str = Field(exclude=True, repr=False)
     relative_path: str
     file_name: str
     source: Literal["uploaded"]
@@ -475,18 +547,6 @@ class Section232DraftRuleDeleteResponse(BaseModel):
     deleted_count: int = 0
 
 
-class Section232PublishedRuleDeleteRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    published_by: str
-
-    @model_validator(mode="after")
-    def validate_published_by_present(self) -> "Section232PublishedRuleDeleteRequest":
-        if not str(self.published_by or "").strip():
-            raise ValueError("published_by is required")
-        return self
-
-
 class Section232PublishedRuleDeleteResponse(BaseModel):
     deleted_hts_code: str
     removed_rule_count: int = 0
@@ -574,18 +634,6 @@ class Section232CancelDraftBatchResponse(BaseModel):
     deleted_source_filenames: List[str] = Field(default_factory=list)
     deleted_draft_rule_count: int = 0
     ruleset_summary: Section232RulesetSummaryResponse
-
-
-class Section232PublishDraftBatchRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    published_by: str
-
-    @model_validator(mode="after")
-    def validate_published_by_present(self) -> "Section232PublishDraftBatchRequest":
-        if not str(self.published_by or "").strip():
-            raise ValueError("published_by is required")
-        return self
 
 
 class Section232PublishDraftBatchResponse(BaseModel):
@@ -698,6 +746,12 @@ class MissingDocumentsConfirmationDetail(BaseModel):
 class ItemClassifyBatchRequest(BaseModel):
     item_ids: List[str] = Field(default_factory=list)
     confirm_missing_documents: bool = False
+
+    @field_validator("item_ids")
+    @classmethod
+    def validate_item_ids(cls, values: List[str]) -> List[str]:
+        """Require at least one unique item id (empty batches are rejected with 422)."""
+        return _dedupe_item_ids(values)
 
 
 class ItemClassifyBatchResponse(BaseModel):

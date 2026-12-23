@@ -13,7 +13,18 @@ import "@ui5/webcomponents/dist/Tag.js";
 
 import { pollClassificationJob, request, requestBinary } from "../../services/api.js";
 import { pageRouter } from "../../modules/router.js";
+import { createRequestSequence } from "../../modules/request-sequence.js";
 import { escapeHtml, renderMarkdownHtml } from "../../utils/html.js";
+
+/** Cancels job polling when the page is opened again (see pollClassificationJob). */
+let jobPolling = new AbortController();
+
+/**
+ * Only the latest detail request for the open item may update `state`
+ * (see request-sequence.js). A late response for another item, or from an
+ * earlier visit, is ignored so its documents are never saved on this item.
+ */
+const detailRequests = createRequestSequence();
 
 const STEEL_SUBTYPE_LABELS = {
   electrical_steel: "Electrical steel",
@@ -157,13 +168,21 @@ function closePdfRequiredDialog() {
   }
 }
 
+/**
+ * Map each assigned document's relative path to its reference.
+ *
+ * Documents are identified by `relative_path` (relative to the server's upload
+ * folder). The API no longer returns absolute server paths.
+ *
+ * @returns {Map<string, object>} relative path -> document reference
+ */
 function buildDocumentReferenceMap() {
   const references = state.detail?.assigned_documents || [];
 
   return new Map(
     references
-      .filter((reference) => reference?.path)
-      .map((reference) => [reference.path, reference])
+      .filter((reference) => reference?.relative_path)
+      .map((reference) => [reference.relative_path, reference])
   );
 }
 
@@ -596,10 +615,12 @@ function updateHeader() {
 
 async function loadDetail() {
   setBusy(true);
+  const ticket = detailRequests.begin(state.itemId);
   try {
     const detail = await request(`/api/metal-composition/items/${encodeURIComponent(state.itemId)}`);
+    if (!detailRequests.isCurrent(ticket, state.itemId)) return;
     state.detail = detail;
-    state.pendingDocumentPaths = (detail.assigned_documents || []).map((doc) => doc.path);
+    state.pendingDocumentPaths = (detail.assigned_documents || []).map((doc) => doc.relative_path);
     updateHeader();
     renderGeneralInformation();
     renderAssignedDocuments();
@@ -619,14 +640,16 @@ async function saveDocuments() {
   }
 
   setBusy(true);
+  const ticket = detailRequests.begin(state.itemId);
   try {
     const detail = await request(
       `/api/metal-composition/items/${encodeURIComponent(state.itemId)}/documents`,
       "PUT",
       { document_paths: state.pendingDocumentPaths }
     );
+    if (!detailRequests.isCurrent(ticket, state.itemId)) return;
     state.detail = detail;
-    state.pendingDocumentPaths = (detail.assigned_documents || []).map((doc) => doc.path);
+    state.pendingDocumentPaths = (detail.assigned_documents || []).map((doc) => doc.relative_path);
     renderAssignedDocuments();
     updateHeader();
     showMessage("Document assignment saved.", "Positive");
@@ -648,14 +671,16 @@ async function uploadDocument(file) {
   formData.append("file", file);
 
   setBusy(true);
+  const ticket = detailRequests.begin(state.itemId);
   try {
     const detail = await request(
       `/api/metal-composition/items/${encodeURIComponent(state.itemId)}/documents/upload`,
       "POST",
       formData
     );
+    if (!detailRequests.isCurrent(ticket, state.itemId)) return;
     state.detail = detail;
-    state.pendingDocumentPaths = (detail.assigned_documents || []).map((doc) => doc.path);
+    state.pendingDocumentPaths = (detail.assigned_documents || []).map((doc) => doc.relative_path);
     renderAssignedDocuments();
     updateHeader();
     showMessage("PDF uploaded and assigned.", "Positive");
@@ -680,7 +705,7 @@ async function classifyItem() {
       document_mode: documentMode
     });
     showMessage("Prediction started. Waiting for the background job to finish.", "Information");
-    const job = await pollClassificationJob(response.job_id);
+    const job = await pollClassificationJob(response.job_id, { signal: jobPolling.signal });
     await loadDetail();
     const latestClassification = state.detail?.latest_classification;
     if (latestClassification?.status === "blocked") {
@@ -696,6 +721,8 @@ async function classifyItem() {
     }
     showMessage(job.error_message || "Prediction finished with failures.", "Negative");
   } catch (error) {
+    // The user opened the page again; the new visit shows its own state.
+    if (error?.name === "AbortError") return;
     showMessage(error.message, "Negative");
   } finally {
     setBusy(false);
@@ -779,6 +806,11 @@ function bindEvents() {
 }
 
 export default async function initProductDetailPage(ctx = null) {
+  // Stop polling jobs started from an earlier visit of this page.
+  jobPolling.abort();
+  jobPolling = new AbortController();
+  // Responses of requests started during an earlier visit are now stale.
+  detailRequests.invalidate();
   state.itemId = ctx?.params?.itemId || null;
   state.detail = null;
   state.pendingDocumentPaths = [];

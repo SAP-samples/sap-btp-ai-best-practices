@@ -6,10 +6,11 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime, timezone
 from threading import RLock
 from typing import Any, Dict, List, Literal, Optional, Sequence
 
+from app.audit_context import current_actor_id
 from app.utils.hana import HANAConnection
 
 from .config import MetalCompositionSettings
@@ -23,7 +24,7 @@ from .persistence_common import (
     qualified_table as _qualified_table,
     quote_identifier as _quote_identifier,
 )
-from .timing import utc_now_iso_after
+from .timing import utc_now_iso, utc_now_iso_after
 
 ReviewDecision = Literal["pending", "accepted", "rejected"]
 BatchStatus = Literal["pending_review", "published"]
@@ -61,6 +62,60 @@ _CANONICAL_METAL_SCOPE_ORDER = {
     "steel": 2,
 }
 _VERSION_PATTERN = re.compile(r"section232-v(\d+)$")
+
+# Value passed as ``expected_base_version`` when the caller read the store while
+# nothing had been published yet. ``None`` keeps its "skip the check" meaning, so
+# an explicit marker is needed to protect the very first publication as well.
+NO_ACTIVE_RULESET_VERSION = ""
+
+
+class Section232RulesetVersionConflictError(ValueError):
+    """Raised when a publication was prepared from a ruleset version that is no longer active.
+
+    Publishing writes a full snapshot (version N+1) computed from the rules the caller
+    read earlier. If another publication or delete landed in between, writing that
+    snapshot would silently restore deleted rules or drop newly published ones, so the
+    store refuses it. The class subclasses ``ValueError`` so existing API handlers map
+    it to HTTP 409 Conflict.
+
+    Args:
+        expected_version: Active version the caller based its snapshot on
+            (``NO_ACTIVE_RULESET_VERSION`` when nothing was published).
+        found_version: Active version found in the store at write time, or ``None``.
+    """
+
+    def __init__(self, *, expected_version: str, found_version: str | None) -> None:
+        self.expected_version = expected_version
+        self.found_version = found_version
+        super().__init__(
+            "The published ruleset changed "
+            f"(expected {expected_version or 'none'}, found {found_version or 'none'}); reload and retry."
+        )
+
+
+def require_expected_base_version(
+    *,
+    expected_base_version: str | None,
+    active_version: str | None,
+) -> None:
+    """Fail when the active ruleset version differs from the caller's base version.
+
+    Args:
+        expected_base_version: Version the caller read together with the active rules.
+            ``None`` disables the check (legacy callers); ``NO_ACTIVE_RULESET_VERSION``
+            means the caller saw no published ruleset.
+        active_version: Version currently active in the store (``None`` when empty).
+
+    Returns:
+        None. Raises ``Section232RulesetVersionConflictError`` on mismatch.
+    """
+    if expected_base_version is None:
+        return
+    if (active_version or NO_ACTIVE_RULESET_VERSION) != expected_base_version:
+        raise Section232RulesetVersionConflictError(
+            expected_version=expected_base_version,
+            found_version=active_version,
+        )
 
 def _safe_json_loads(raw: Any, *, default: Any) -> Any:
     if raw in (None, ""):
@@ -152,7 +207,7 @@ def project_active_eligible_codes(
     *,
     on_date: date,
 ) -> List[str]:
-    rules = project_current_rules_by_hts_code(rules)
+    rules = project_current_rules_by_hts_code(rules, on_date=on_date)
     rules_by_code: Dict[str, Dict[str, List[Section232DraftRuleCandidate]]] = {}
     for candidate in rules:
         normalized = canonicalize_hts_code(candidate.hts_code)
@@ -368,19 +423,53 @@ def _current_rule_sort_key(candidate: Section232DraftRuleCandidate, position: in
     )
 
 
+def _utc_today() -> date:
+    """Return today's calendar date in UTC, the default rule evaluation date."""
+    return datetime.now(timezone.utc).date()
+
+
 def project_current_rules_by_hts_code(
     candidates: Sequence[Section232DraftRuleCandidate],
+    *,
+    on_date: date | None = None,
 ) -> List[Section232DraftRuleCandidate]:
-    selected_by_code: Dict[str, tuple[tuple[str, int, str], Section232DraftRuleCandidate]] = {}
+    """Keep one current rule per normalized HTS code.
+
+    When several rules exist for the same code, the newest rule (by ``processed_at``,
+    then input position, then candidate id) that is effective on ``on_date`` wins, so a
+    newer rule that only starts in the future does not hide a rule that applies today.
+    Only when none of the code's rules is effective on that date does the projection fall
+    back to the newest rule overall (it keeps the code visible in review screens; the
+    date filters applied by the callers then decide whether it counts).
+
+    Args:
+        candidates: Published rules, possibly with several rules per HTS code.
+        on_date: Evaluation date for the effective-window preference. Defaults to
+            today's date in UTC.
+
+    Returns:
+        Cloned rules, one per normalized HTS code, in first-seen code order.
+    """
+    evaluation_date = on_date or _utc_today()
+    # Per code: (sort key, rule) of the newest rule overall and of the newest effective rule.
+    newest_by_code: Dict[str, tuple[tuple[str, int, str], Section232DraftRuleCandidate]] = {}
+    newest_effective_by_code: Dict[str, tuple[tuple[str, int, str], Section232DraftRuleCandidate]] = {}
     for position, candidate in enumerate(candidates):
         normalized_code = canonicalize_hts_code(candidate.hts_code)
         if not normalized_code:
             continue
         sort_key = _current_rule_sort_key(candidate, position)
-        selected = selected_by_code.get(normalized_code)
+        selected = newest_by_code.get(normalized_code)
         if selected is None or sort_key > selected[0]:
-            selected_by_code[normalized_code] = (sort_key, candidate)
-    return [_clone_candidate(candidate) for _sort_key, candidate in selected_by_code.values()]
+            newest_by_code[normalized_code] = (sort_key, candidate)
+        if _is_effective_on_date(candidate, evaluation_date):
+            selected_effective = newest_effective_by_code.get(normalized_code)
+            if selected_effective is None or sort_key > selected_effective[0]:
+                newest_effective_by_code[normalized_code] = (sort_key, candidate)
+    return [
+        _clone_candidate(newest_effective_by_code.get(normalized_code, newest)[1])
+        for normalized_code, newest in newest_by_code.items()
+    ]
 
 
 def _clone_published_ruleset(snapshot: Section232PublishedRuleset) -> Section232PublishedRuleset:
@@ -639,13 +728,35 @@ class InMemorySection232RulesetStore:
         *,
         published_by: str,
         accepted_rules_snapshot: Sequence[Section232DraftRuleCandidate],
+        expected_base_version: str | None = None,
     ) -> Section232PublishedRuleset:
+        """Publish a full rules snapshot as the next active ruleset version.
+
+        Args:
+            published_by: Actor recorded on the new version.
+            accepted_rules_snapshot: Complete set of accepted rules for the new version.
+            expected_base_version: Active version the snapshot was computed from; when
+                given, the write is refused if another version became active meanwhile.
+                ``None`` skips the check.
+
+        Returns:
+            The newly published ruleset snapshot.
+
+        Raises:
+            Section232RulesetVersionConflictError: The active version changed.
+            ValueError: The snapshot is invalid.
+        """
         publish_candidates = _resolve_publish_candidates(
             batch_id="snapshot",
             draft_candidates=list(accepted_rules_snapshot),
             accepted_rules_snapshot=accepted_rules_snapshot,
         )
         with self._lock:
+            # Check and write under the same lock so no publication can slip in between.
+            require_expected_base_version(
+                expected_base_version=expected_base_version,
+                active_version=self._active_version,
+            )
             self._active_rules = [_clone_candidate(candidate) for candidate in publish_candidates]
             self._version_counter += 1
             version = f"section232-v{self._version_counter:04d}"
@@ -667,8 +778,31 @@ class InMemorySection232RulesetStore:
         *,
         published_by: str,
         accepted_rules_snapshot: Sequence[Section232DraftRuleCandidate] | None = None,
+        expected_base_version: str | None = None,
     ) -> Section232PublishedRuleset:
+        """Publish a pending draft batch and mark it as published.
+
+        Args:
+            batch_id: Pending draft batch to publish.
+            published_by: Actor recorded on the new version.
+            accepted_rules_snapshot: Optional merged snapshot to publish instead of the
+                batch's accepted candidates.
+            expected_base_version: Active version the snapshot was computed from;
+                ``None`` skips the optimistic-concurrency check.
+
+        Returns:
+            The newly published ruleset snapshot.
+
+        Raises:
+            Section232RulesetVersionConflictError: The active version changed.
+            ValueError: The batch cannot be published.
+        """
         with self._lock:
+            # Checked before the batch status changes so a conflict leaves the batch pending.
+            require_expected_base_version(
+                expected_base_version=expected_base_version,
+                active_version=self._active_version,
+            )
             batch = self._require_pending_batch_locked(batch_id)
             _validate_batch_record(batch)
             draft_candidates = list(self._candidates.get(batch_id, {}).values())
@@ -682,12 +816,22 @@ class InMemorySection232RulesetStore:
             snapshot = self.publish_snapshot(
                 published_by=published_by,
                 accepted_rules_snapshot=publish_candidates,
+                expected_base_version=expected_base_version,
             )
             return snapshot
 
-    def list_active_rules(self) -> List[Section232DraftRuleCandidate]:
+    def list_active_rules(self, *, on_date: date | None = None) -> List[Section232DraftRuleCandidate]:
+        """Return the active published rules projected to one rule per HTS code.
+
+        Args:
+            on_date: Evaluation date used to prefer rules effective on that day
+                (defaults to today in UTC).
+
+        Returns:
+            Cloned active rules.
+        """
         with self._lock:
-            return project_current_rules_by_hts_code(self._active_rules)
+            return project_current_rules_by_hts_code(self._active_rules, on_date=on_date)
 
     def list_draft_candidates(self, *, batch_id: str) -> List[Section232DraftRuleCandidate]:
         with self._lock:
@@ -1026,6 +1170,9 @@ class PersistedSection232RulesetStore:
             )
         self._ensure_rules_table_columns(self.draft_rules_table)
         self._ensure_rules_table_columns(self.ruleset_rules_table)
+        # Audit columns: validated user and time of the last review decision.
+        ensure_column(self.connection, self.draft_rules_table, "REVIEWED_BY", "NVARCHAR(256)", schema=self.schema)
+        ensure_column(self.connection, self.draft_rules_table, "REVIEWED_AT", "NVARCHAR(64)", schema=self.schema)
 
     def _ensure_rules_table_columns(self, table: str) -> None:
         ensure_column(self.connection, table, "RATE_TEXT", "NCLOB", schema=self.schema)
@@ -1172,10 +1319,10 @@ class PersistedSection232RulesetStore:
             self.connection.execute(
                 f"""
                 UPDATE {_qualified_table(self.draft_rules_table, self.schema)}
-                SET "REVIEW_DECISION" = ?
+                SET "REVIEW_DECISION" = ?, "REVIEWED_BY" = ?, "REVIEWED_AT" = ?
                 WHERE "BATCH_ID" = ? AND "CANDIDATE_ID" = ?
                 """,
-                [decision, batch_id, candidate_id],
+                [decision, current_actor_id(), utc_now_iso(), batch_id, candidate_id],
             )
             return _clone_candidate(updated)
 
@@ -1209,10 +1356,10 @@ class PersistedSection232RulesetStore:
                 self.connection.execute(
                     f"""
                     UPDATE {_qualified_table(self.draft_rules_table, self.schema)}
-                    SET "REVIEW_DECISION" = ?
+                    SET "REVIEW_DECISION" = ?, "REVIEWED_BY" = ?, "REVIEWED_AT" = ?
                     WHERE "BATCH_ID" = ? AND "CANDIDATE_ID" IN ({placeholders})
                     """,
-                    [decision, batch_id, *normalized_candidate_ids],
+                    [decision, current_actor_id(), utc_now_iso(), batch_id, *normalized_candidate_ids],
                 )
                 return [_clone_candidate(candidate) for candidate in updated_candidates]
 
@@ -1246,13 +1393,13 @@ class PersistedSection232RulesetStore:
                 if updated_count <= 0:
                     return 0
 
-                update_params: List[object] = [decision, batch_id, decision]
+                update_params: List[object] = [decision, current_actor_id(), utc_now_iso(), batch_id, decision]
                 if normalized_excluded_candidate_ids:
                     update_params.extend(normalized_excluded_candidate_ids)
                 self.connection.execute(
                     f"""
                     UPDATE {_qualified_table(self.draft_rules_table, self.schema)}
-                    SET "REVIEW_DECISION" = ?
+                    SET "REVIEW_DECISION" = ?, "REVIEWED_BY" = ?, "REVIEWED_AT" = ?
                     WHERE "BATCH_ID" = ? AND "REVIEW_DECISION" <> ?{exclusion_clause}
                     """,
                     update_params,
@@ -1319,7 +1466,24 @@ class PersistedSection232RulesetStore:
         *,
         published_by: str,
         accepted_rules_snapshot: Sequence[Section232DraftRuleCandidate],
+        expected_base_version: str | None = None,
     ) -> Section232PublishedRuleset:
+        """Persist a full rules snapshot as the next active ruleset version.
+
+        Args:
+            published_by: Actor recorded on the new version.
+            accepted_rules_snapshot: Complete set of accepted rules for the new version.
+            expected_base_version: Active version the snapshot was computed from; when
+                given, the write is refused if another version became active meanwhile.
+                ``None`` skips the check.
+
+        Returns:
+            The newly published ruleset snapshot.
+
+        Raises:
+            Section232RulesetVersionConflictError: The active version changed.
+            ValueError: The snapshot is invalid.
+        """
         publish_candidates = _resolve_publish_candidates(
             batch_id="snapshot",
             draft_candidates=list(accepted_rules_snapshot),
@@ -1327,6 +1491,14 @@ class PersistedSection232RulesetStore:
         )
         with self._lock:
             with self.connection.transaction():
+                # Re-read the active version inside the lock and transaction. Within one
+                # process the lock serializes publishers; across app instances two writers
+                # that both pass this check compute the same next VERSION and the primary
+                # key on the rulesets table rejects the second insert.
+                require_expected_base_version(
+                    expected_base_version=expected_base_version,
+                    active_version=self.get_active_ruleset_version(),
+                )
                 version = self._next_version_locked()
                 published_at = self._next_timestamp_locked(table=self.rulesets_table, column="PUBLISHED_AT")
                 self.connection.execute(
@@ -1386,7 +1558,25 @@ class PersistedSection232RulesetStore:
         *,
         published_by: str,
         accepted_rules_snapshot: Sequence[Section232DraftRuleCandidate] | None = None,
+        expected_base_version: str | None = None,
     ) -> Section232PublishedRuleset:
+        """Publish a pending draft batch and mark it as published in one transaction.
+
+        Args:
+            batch_id: Pending draft batch to publish.
+            published_by: Actor recorded on the new version.
+            accepted_rules_snapshot: Optional merged snapshot to publish instead of the
+                batch's accepted candidates.
+            expected_base_version: Active version the snapshot was computed from;
+                ``None`` skips the optimistic-concurrency check.
+
+        Returns:
+            The newly published ruleset snapshot.
+
+        Raises:
+            Section232RulesetVersionConflictError: The active version changed.
+            ValueError: The batch cannot be published.
+        """
         with self._lock:
             with self.connection.transaction():
                 batch = self._require_pending_batch_locked(batch_id)
@@ -1399,6 +1589,7 @@ class PersistedSection232RulesetStore:
                 snapshot = self.publish_snapshot(
                     published_by=published_by,
                     accepted_rules_snapshot=publish_candidates,
+                    expected_base_version=expected_base_version,
                 )
                 self.connection.execute(
                     f"""
@@ -1410,7 +1601,16 @@ class PersistedSection232RulesetStore:
                 )
                 return snapshot
 
-    def list_active_rules(self) -> List[Section232DraftRuleCandidate]:
+    def list_active_rules(self, *, on_date: date | None = None) -> List[Section232DraftRuleCandidate]:
+        """Return the active published rules projected to one rule per HTS code.
+
+        Args:
+            on_date: Evaluation date used to prefer rules effective on that day
+                (defaults to today in UTC).
+
+        Returns:
+            Active rules read from the latest published version.
+        """
         active_version = self.get_active_ruleset_version()
         if active_version is None:
             return []
@@ -1427,7 +1627,7 @@ class PersistedSection232RulesetStore:
             """,
             [active_version],
         )
-        return project_current_rules_by_hts_code([self._row_to_candidate(row) for row in rows])
+        return project_current_rules_by_hts_code([self._row_to_candidate(row) for row in rows], on_date=on_date)
 
     def list_draft_candidates(self, *, batch_id: str) -> List[Section232DraftRuleCandidate]:
         self._require_batch_locked(batch_id)
@@ -1742,7 +1942,9 @@ class PersistedSection232RulesetStore:
         )
 
     def list_active_eligible_codes(self, *, on_date: date) -> List[str]:
-        return project_active_eligible_codes(self.list_active_rules(), on_date=on_date)
+        # Project with the same date so a rule effective on ``on_date`` is not hidden by
+        # a newer rule that is only effective today (or vice versa).
+        return project_active_eligible_codes(self.list_active_rules(on_date=on_date), on_date=on_date)
 
     def clear_all(self) -> Dict[str, int]:
         with self._lock:

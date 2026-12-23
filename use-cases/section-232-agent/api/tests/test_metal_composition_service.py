@@ -15,6 +15,7 @@ from app.models.metal_composition import (
     TokenUsageSummary,
 )
 from app.services.metal_composition.config import MetalCompositionSettings
+from app.services.metal_composition.workflow import llm as llm_module
 from app.services.metal_composition.classification_jobs import (
     SUPERSEDED_ERROR_MESSAGE,
     ClassificationJobStore,
@@ -715,7 +716,8 @@ def test_build_predict_input_uses_material_master_mode_for_mm_items_when_enabled
 
 def test_resolve_item_context_rejects_legacy_item_prefix(tmp_path):
     service = _duplicate_product_service(tmp_path)
-    legacy_item_id = "".join(("g", "cc", ":2"))
+    # Any id without the "mm:" prefix (e.g. from an older item-id scheme) is rejected.
+    legacy_item_id = "legacy:2"
 
     with pytest.raises(KeyError):
         service._resolve_item_context(legacy_item_id)  # noqa: SLF001
@@ -1107,7 +1109,7 @@ def test_workbook_store_uses_openpyxl_for_xlsx_workbooks(monkeypatch, tmp_path: 
         }
     )
 
-    def fake_read_excel(path: Path, *, sheet_name: str, engine: str) -> pd.DataFrame:
+    def fake_read_excel(path: Path, *, sheet_name: str, engine: str, nrows: int) -> pd.DataFrame:
         """Capture pandas reader arguments and return a placeholder raw frame."""
 
         captured["path"] = path
@@ -1408,26 +1410,17 @@ def test_load_serving_store_falls_back_to_snapshot(monkeypatch, tmp_path):
     assert result.loaded_from == "local_snapshot"
     assert result.store.lookup_candidates("PC-9")[0].source_row_id == 1
 
-def test_snapshot_store_falls_back_to_pickle_when_parquet_engine_is_missing(monkeypatch, tmp_path):
+def test_snapshot_store_never_reads_pickle_files(tmp_path):
+    """A pickle file in the cache directory is ignored, never unpickled."""
     settings = _sample_settings(
         cache_dir=tmp_path,
         prewarm_on_startup=False,
     )
-    source_df, prepared_df = _sample_serving_frames()
-    snapshot_store = LocalSnapshotStore(settings)
+    source_df, _prepared_df = _sample_serving_frames()
+    source_df.to_pickle(tmp_path / "source_lookup.pkl")
 
-    def fail_to_parquet(self, *_args, **_kwargs):
-        raise ImportError("pyarrow is required for parquet support")
-
-    monkeypatch.setattr(pd.DataFrame, "to_parquet", fail_to_parquet)
-
-    snapshot_store.save(WorkbookStore(source_df=source_df, prepared_df=prepared_df))
-    loaded_store = snapshot_store.load()
-
-    assert (tmp_path / "source_lookup.pkl").exists()
-    assert (tmp_path / "prepared_features.pkl").exists()
-    assert loaded_store.metadata["snapshot_format"] == "pickle"
-    assert loaded_store.lookup_candidates("PC-9")[0].source_row_id == 1
+    with pytest.raises(FileNotFoundError):
+        LocalSnapshotStore(settings).load()
 
 def test_load_serving_store_returns_hana_when_snapshot_save_fails(monkeypatch, tmp_path):
     settings = _sample_settings(
@@ -1463,12 +1456,10 @@ def test_native_chat_completion_omits_temperature_and_token_limit_for_gpt5(monke
             calls.append(kwargs)
             return {"ok": True}
 
-    fake_module = types.ModuleType("gen_ai_hub.proxy.native.openai")
-    fake_module.chat = types.SimpleNamespace(completions=FakeCompletions())
-    monkeypatch.setitem(sys.modules, "gen_ai_hub.proxy.native.openai", fake_module)
+    fake_openai_client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=FakeCompletions()))
+    monkeypatch.setattr(llm_module, "get_openai_client", lambda: fake_openai_client)
 
     runner = MetalCompositionWorkflowRunner(settings=_sample_settings())
-    monkeypatch.setattr(runner.llm, "load_runtime_env", lambda: None)
 
     response = runner.llm.invoke_native_chat_completion(
         model_name="gpt-5",
@@ -1499,12 +1490,10 @@ def test_native_chat_completion_retries_with_max_completion_tokens(monkeypatch):
                 )
             return {"ok": True}
 
-    fake_module = types.ModuleType("gen_ai_hub.proxy.native.openai")
-    fake_module.chat = types.SimpleNamespace(completions=FakeCompletions())
-    monkeypatch.setitem(sys.modules, "gen_ai_hub.proxy.native.openai", fake_module)
+    fake_openai_client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=FakeCompletions()))
+    monkeypatch.setattr(llm_module, "get_openai_client", lambda: fake_openai_client)
 
     runner = MetalCompositionWorkflowRunner(settings=_sample_settings())
-    monkeypatch.setattr(runner.llm, "load_runtime_env", lambda: None)
 
     response = runner.llm.invoke_native_chat_completion(
         model_name="custom-model",
@@ -1535,12 +1524,9 @@ def test_native_chat_completion_routes_gemini_and_omits_temperature_and_token_li
     fake_clients_module.Client = FakeClient
     monkeypatch.setitem(sys.modules, "gen_ai_hub.proxy.native.google_genai.clients", fake_clients_module)
 
-    fake_proxy_module = types.ModuleType("gen_ai_hub.proxy.core.proxy_clients")
-    fake_proxy_module.get_proxy_client = lambda name: {"proxy": name}
-    monkeypatch.setitem(sys.modules, "gen_ai_hub.proxy.core.proxy_clients", fake_proxy_module)
+    monkeypatch.setattr(llm_module, "get_genai_proxy_client", lambda: {"proxy": "gen-ai-hub"})
 
     runner = MetalCompositionWorkflowRunner(settings=_sample_settings())
-    monkeypatch.setattr(runner.llm, "load_runtime_env", lambda: None)
 
     response = runner.llm.invoke_native_chat_completion(
         model_name="gemini-2.5-pro",
@@ -1579,12 +1565,9 @@ def test_native_chat_completion_converts_multimodal_messages_for_gemini(monkeypa
     fake_clients_module.Client = FakeClient
     monkeypatch.setitem(sys.modules, "gen_ai_hub.proxy.native.google_genai.clients", fake_clients_module)
 
-    fake_proxy_module = types.ModuleType("gen_ai_hub.proxy.core.proxy_clients")
-    fake_proxy_module.get_proxy_client = lambda name: {"proxy": name}
-    monkeypatch.setitem(sys.modules, "gen_ai_hub.proxy.core.proxy_clients", fake_proxy_module)
+    monkeypatch.setattr(llm_module, "get_genai_proxy_client", lambda: {"proxy": "gen-ai-hub"})
 
     runner = MetalCompositionWorkflowRunner(settings=_sample_settings())
-    monkeypatch.setattr(runner.llm, "load_runtime_env", lambda: None)
 
     runner.llm.invoke_native_chat_completion(
         model_name="gemini-2.5-pro",
@@ -1665,7 +1648,7 @@ def test_analyze_diagrams_omits_explicit_token_cap(monkeypatch):
     assert result["status"] == "completed"
     assert captured["model_name"] == "diagram-model"
     assert "max_tokens" not in captured
-    prompt_text = captured["messages"][0]["content"][0]["text"]
+    prompt_text = captured["messages"][0]["content"]
     assert "Return 1.0 when the supplied item is shown as a single-piece metal part" in prompt_text
     assert "Do not reduce the share for speculative paint, labels, coatings, packaging" in prompt_text
     assert '"metal_share_basis": one of "explicit_full_metal", "explicit_partial_non_metal"' in prompt_text
@@ -1804,7 +1787,7 @@ def test_analyze_diagrams_extracts_matched_weight_and_item_context(monkeypatch):
         },
     )
 
-    prompt_text = captured["messages"][0]["content"][0]["text"]
+    prompt_text = captured["messages"][0]["content"] + "\n" + captured["messages"][1]["content"][0]["text"]
     assert '"product_code": "2797602"' in prompt_text
     assert '"part_description": "Tube"' in prompt_text
     assert "business_segment" not in prompt_text
@@ -1982,7 +1965,15 @@ def test_analyze_diagrams_preserves_source_filename_and_page_metadata(monkeypatc
                 content_type="application/pdf",
                 data=b"%PDF",
                 source_filename="15_2805400_V_0.pdf",
-            )
+            ),
+            # The material evidence cites this standard; it must actually be
+            # sent to the model for the citation to be accepted.
+            DiagramPayload(
+                filename="M0404.4253.pdf",
+                content_type="application/pdf",
+                data=b"%PDF",
+                source_filename="M0404.4253.pdf",
+            ),
         ],
         runner.settings,
         runner.llm,
@@ -1996,9 +1987,9 @@ def test_analyze_diagrams_preserves_source_filename_and_page_metadata(monkeypatc
         },
     )
 
-    prompt_text = captured["messages"][0]["content"][0]["text"]
+    prompt_text = captured["messages"][0]["content"]
     assert '"source_filename", "page_number"' in prompt_text
-    assert captured["messages"][0]["content"][1]["text"] == "Source label: P1 | 15_2805400_V_0.pdf page 1"
+    assert captured["messages"][1]["content"][1]["text"] == "Source label: P1 | 15_2805400_V_0.pdf page 1"
     assert result["matched_weight_evidence"]["source_filename"] == "15_2805400_V_0.pdf"
     assert result["matched_weight_evidence"]["page_number"] == 1
     assert result["matched_material_evidence"]["source_filename"] == "M0404.4253.pdf"
@@ -2276,10 +2267,10 @@ def test_analyze_diagrams_runs_zoom_refinement_when_requested(monkeypatch):
     )
 
     assert len(calls) == 2
-    assert "Provisional base-pass JSON" in calls[1]["messages"][0]["content"][0]["text"]
+    assert "Provisional base-pass JSON" in calls[1]["messages"][1]["content"][0]["text"]
     assert any(
         block["type"] == "text" and block["text"].startswith("Source label: Z1 | zoom from P1")
-        for block in calls[1]["messages"][0]["content"]
+        for block in calls[1]["messages"][1]["content"]
     )
     assert result["uncertainty_notes"] == []
     assert result["matched_material_evidence"]["source_filename"] == "drawing.pdf"

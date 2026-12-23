@@ -16,6 +16,20 @@ from app.services.metal_composition.hana_refresh import (
 )
 
 
+
+def _zip_workbook_bytes() -> bytes:
+    """Return a tiny zip archive (xlsx/xlsb are zip containers) for upload tests."""
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+    return buffer.getvalue()
+
+
+WORKBOOK_BYTES = _zip_workbook_bytes()
+
 def _settings(tmp_path: Path) -> MetalCompositionSettings:
     return MetalCompositionSettings(
         workbook_path=tmp_path / "configured.xlsb",
@@ -34,7 +48,7 @@ def _client() -> TestClient:
 
 
 def _headers() -> dict[str, str]:
-    return {"X-API-Key": "test-api-key"}
+    return {}
 
 
 def test_refresh_hana_upload_saves_workbook_refreshes_and_invalidates_cache(
@@ -57,6 +71,7 @@ def test_refresh_hana_upload_saves_workbook_refreshes_and_invalidates_cache(
 
     def fake_refresh(workbook_path: Path, *, settings: MetalCompositionSettings) -> dict[str, object]:
         refresh_calls["workbook_path"] = workbook_path
+        refresh_calls["existed_during_refresh"] = workbook_path.is_file()
         refresh_calls["settings"] = settings
         return {
             "status": "completed",
@@ -78,22 +93,24 @@ def test_refresh_hana_upload_saves_workbook_refreshes_and_invalidates_cache(
         "/api/metal-composition/admin/material-master/refresh-hana",
         headers=_headers(),
         data={"source_path": "/client/data/new_data/Material Master.xlsb"},
-        files={"file": ("Material Master.xlsb", b"workbook bytes", "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
+        files={"file": ("Material Master.xlsb", WORKBOOK_BYTES, "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
     )
 
     assert response.status_code == 200
     payload = response.json()
     stored_path = refresh_calls["workbook_path"]
-    assert stored_path.is_file()
+    # The stored copy exists only during the refresh (no accumulating uploads).
+    assert refresh_calls["existed_during_refresh"] is True
+    assert not stored_path.exists()
     assert stored_path.parent == settings.cache_dir / "material_master_uploads"
     assert refresh_calls["settings"] is settings
     assert reset_calls == [True]
     assert cache_invalidations == [True]
     assert payload["status"] == "completed"
     assert payload["uploaded_filename"] == "Material Master.xlsb"
-    assert payload["uploaded_size_bytes"] == len(b"workbook bytes")
+    assert payload["uploaded_size_bytes"] == len(WORKBOOK_BYTES)
     assert payload["source_path"] == "/client/data/new_data/Material Master.xlsb"
-    assert payload["stored_workbook_path"] == str(stored_path)
+    assert "stored_workbook_path" not in payload
     assert payload["hana_schema"] == "APP_SCHEMA"
     assert payload["hana_table"] == "METAL_COMPOSITION_SERVING"
     assert payload["source_row_count"] == 3
@@ -122,6 +139,7 @@ def test_refresh_hana_accepts_xlsx_upload(monkeypatch: pytest.MonkeyPatch, tmp_p
         """Record the uploaded workbook path and return a successful refresh payload."""
 
         refresh_calls["workbook_path"] = workbook_path
+        refresh_calls["existed_during_refresh"] = workbook_path.is_file()
         refresh_calls["settings"] = settings
         return {
             "status": "completed",
@@ -146,7 +164,7 @@ def test_refresh_hana_accepts_xlsx_upload(monkeypatch: pytest.MonkeyPatch, tmp_p
         files={
             "file": (
                 "anonymized_material_master_sample.xlsx",
-                b"workbook bytes",
+                WORKBOOK_BYTES,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         },
@@ -155,7 +173,8 @@ def test_refresh_hana_accepts_xlsx_upload(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert response.status_code == 200
     payload = response.json()
     stored_path = refresh_calls["workbook_path"]
-    assert stored_path.is_file()
+    assert refresh_calls["existed_during_refresh"] is True
+    assert not stored_path.exists()
     assert stored_path.suffix == ".xlsx"
     assert payload["uploaded_filename"] == "anonymized_material_master_sample.xlsx"
     assert payload["source_path"] == "/client/outputs/anonymized_material_master_sample.xlsx"
@@ -169,7 +188,7 @@ def test_refresh_hana_rejects_non_excel_upload() -> None:
     response = _client().post(
         "/api/metal-composition/admin/material-master/refresh-hana",
         headers=_headers(),
-        files={"file": ("Material Master.csv", b"workbook bytes", "text/csv")},
+        files={"file": ("Material Master.csv", WORKBOOK_BYTES, "text/csv")},
     )
 
     assert response.status_code == 422
@@ -198,7 +217,7 @@ def test_refresh_hana_maps_workbook_errors_to_422(monkeypatch: pytest.MonkeyPatc
     response = _client().post(
         "/api/metal-composition/admin/material-master/refresh-hana",
         headers=_headers(),
-        files={"file": ("Material Master.xlsb", b"bad workbook", "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
+        files={"file": ("Material Master.xlsb", WORKBOOK_BYTES, "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
     )
 
     assert response.status_code == 422
@@ -216,7 +235,7 @@ def test_refresh_hana_maps_hana_errors_to_503(monkeypatch: pytest.MonkeyPatch, t
     response = _client().post(
         "/api/metal-composition/admin/material-master/refresh-hana",
         headers=_headers(),
-        files={"file": ("Material Master.xlsb", b"workbook bytes", "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
+        files={"file": ("Material Master.xlsb", WORKBOOK_BYTES, "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
     )
 
     assert response.status_code == 503
@@ -229,10 +248,35 @@ def test_refresh_hana_returns_409_when_refresh_is_already_running() -> None:
         response = _client().post(
             "/api/metal-composition/admin/material-master/refresh-hana",
             headers=_headers(),
-            files={"file": ("Material Master.xlsb", b"workbook bytes", "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
+            files={"file": ("Material Master.xlsb", WORKBOOK_BYTES, "application/vnd.ms-excel.sheet.binary.macroEnabled.12")},
         )
     finally:
         admin_module._REFRESH_LOCK.release()
 
     assert response.status_code == 409
     assert "already running" in response.json()["detail"]
+
+
+def test_refresh_hana_rejects_non_zip_and_oversized_workbooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A workbook that is not a zip archive gets 422; one above the size limit gets 413."""
+    from app.services.metal_composition import limits as limits_module
+
+    not_zip = _client().post(
+        "/api/metal-composition/admin/material-master/refresh-hana",
+        headers=_headers(),
+        files={"file": ("Material Master.xlsb", b"not a workbook", "application/octet-stream")},
+    )
+    assert not_zip.status_code == 422
+
+    monkeypatch.setenv("METAL_COMPOSITION_MATERIAL_MASTER_MAX_UPLOAD_BYTES", "16")
+    limits_module.get_resource_limits.cache_clear()
+    try:
+        too_large = _client().post(
+            "/api/metal-composition/admin/material-master/refresh-hana",
+            headers=_headers(),
+            files={"file": ("Material Master.xlsb", WORKBOOK_BYTES, "application/octet-stream")},
+        )
+    finally:
+        monkeypatch.delenv("METAL_COMPOSITION_MATERIAL_MASTER_MAX_UPLOAD_BYTES")
+        limits_module.get_resource_limits.cache_clear()
+    assert too_large.status_code == 413

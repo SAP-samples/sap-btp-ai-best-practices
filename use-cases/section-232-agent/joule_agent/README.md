@@ -26,15 +26,37 @@ Create or update a BTP HTTP destination named `Section-232-Agent` in the Joule
 account/subaccount where this assistant runs. The destination name is
 case-sensitive.
 
-```text
-URL: https://section-232-agent-api.cfapps.eu10-004.hana.ondemand.com
-Proxy Type: Internet
-Authentication: NoAuthentication
-Additional property: URL.headers.X-API-Key=<current API key>
-```
+The API no longer accepts a shared `X-API-Key`. Joule calls the **private**
+API with the signed-in Joule user's identity (principal propagation through
+XSUAA token exchange), so every call is authorized by the
+`section-232-agent_User` Role Collection and attributed to that user.
 
-The API key is intentionally not stored in this repository. If the root
-deployment script rotates the API key, update the destination manually.
+1. Create a service key for the XSUAA instance (you run this):
+
+   ```bash
+   cf create-service-key section-232-agent-xsuaa section-232-agent-joule-key
+   cf service-key section-232-agent-xsuaa section-232-agent-joule-key
+   ```
+
+2. Destination settings (values from the service key; never commit them):
+
+   ```text
+   Name:            Section-232-Agent
+   Type:            HTTP
+   URL:             https://section-232-agent-private-backend.cfapps.eu10-005.hana.ondemand.com
+   Proxy Type:      Internet
+   Authentication:  OAuth2UserTokenExchange
+   Client ID:       <clientid from the service key>
+   Client Secret:   <clientsecret from the service key>
+   Token Service URL: <url from the service key>/oauth/token
+   ```
+
+   Remove the old `URL.headers.X-API-Key` additional property.
+
+3. Assign the Role Collection `section-232-agent_User` to every Joule user
+   who should use the assistant. Users without it get HTTP 403.
+
+See [../docs/user-authentication.md](../docs/user-authentication.md).
 
 ## Capability Surface
 
