@@ -1,29 +1,35 @@
 ---
+# PRIVATE deployment: SAP BTP sign-in (XSUAA) through the SAP Application
+# Router. Deployed with ./deploy.sh private (see docs/user-authentication.md).
+# Credentials come only from the service bindings below (docs/service-bindings.md).
 applications:
-  - name: ecn-impact-analysis-dashboard-api-new
+  - name: ecn-impact-analysis-dashboard-api-private-new
     path: api
     buildpack: python_buildpack
     command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     instances: 1
     memory: 4G
     disk_quota: 2G
+    health-check-type: http
+    health-check-http-endpoint: /api/health
     routes:
-      - route: ecn-impact-analysis-dashboard-api-new.cfapps.eu10-005.hana.ondemand.com
+      - route: ecn-impact-analysis-dashboard-api-private-new.cfapps.eu10-005.hana.ondemand.com
+    # binding_name "aicore" disambiguates the AI Core instance when several
+    # exist in the space.
+    services:
+      - name: ai-core-internal-ai4u
+        binding_name: aicore
+      - ecn-impact-analysis-dashboard-hana
+      - Cloud Logging
+      - ecn-impact-analysis-dashboard-xsuaa
     env:
-      ALLOWED_ORIGIN: https://ecn-impact-analysis-dashboard-new.cfapps.eu10-005.hana.ondemand.com
-      API_BASE_URL: https://ecn-impact-analysis-dashboard-api-new.cfapps.eu10-005.hana.ondemand.com
+      ALLOWED_ORIGIN: https://ecn-impact-analysis-dashboard-private-new.cfapps.eu10-005.hana.ondemand.com
       APP_ENV: production
-      API_KEY: ((api_key))
-      AICORE_AUTH_URL: ((aicore_auth_url))
-      AICORE_CLIENT_ID: ((aicore_client_id))
-      AICORE_CLIENT_SECRET: ((aicore_client_secret))
-      AICORE_BASE_URL: ((aicore_base_url))
-      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
-      HANA_ADDRESS: ((hana_address))
-      HANA_PORT: ((hana_port))
-      HANA_USER: ((hana_user))
-      HANA_PASSWORD: ((hana_password))
-      HANA_ENCRYPT: ((hana_encrypt))
+      # Validate the user JWT forwarded by the Application Router. Fails
+      # closed; never "local" here.
+      AUTH_MODE: xsuaa
+      # Not a secret: AI Core credentials come from the "aicore" binding.
+      AICORE_RESOURCE_GROUP: default
       LLM_MAX_CONCURRENCY: "4"
       LLM_REQUEST_TIMEOUT_SECONDS: "180"
       MAX_JSON_UPLOAD_BYTES: "134217728"
@@ -36,10 +42,27 @@ applications:
       # The drawing workflow reuses LLM_MODEL, LLM_REQUEST_TIMEOUT_SECONDS,
       # and LLM_MAX_CONCURRENCY above.
       DRAWING_MAX_UPLOAD_BYTES: "20971520"
-  - name: ecn-impact-analysis-dashboard-new
-    path: ui/dist
-    buildpack: staticfile_buildpack
-    command: null
+  # The UI is the SAP Application Router: it signs users in, serves the built
+  # SPA (deploy.sh copies ui/dist into approuter/resources) and forwards /api/*
+  # to the API with the user's JWT.
+  - name: ecn-impact-analysis-dashboard-private-new
+    path: approuter
+    buildpack: nodejs_buildpack
+    command: npm start
     memory: 256M
     routes:
-      - route: ecn-impact-analysis-dashboard-new.cfapps.eu10-005.hana.ondemand.com
+      - route: ecn-impact-analysis-dashboard-private-new.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - ecn-impact-analysis-dashboard-xsuaa
+    env:
+      # Routes with XSUAA sign-in (xs-app.public.json is the public showcase).
+      XS_APP_CONFIG: xs-app.json
+      # forwardAuthToken: send the signed-in user's JWT to the API.
+      # timeout (ms): long LLM calls and large synchronous workbook uploads.
+      destinations: >
+        [{"name": "ecn-impact-analysis-dashboard-api",
+          "url": "https://ecn-impact-analysis-dashboard-api-private-new.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": true,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000

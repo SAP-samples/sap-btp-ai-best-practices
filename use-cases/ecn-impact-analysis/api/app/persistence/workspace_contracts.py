@@ -42,7 +42,8 @@ def workspace_contracts(names):
                 _col("EVIDENCE_HASH", "NVARCHAR", length=64),
                 _col("SNAPSHOT_VERSION", "NVARCHAR", length=40),
                 _col("REVIEWER", "NVARCHAR", length=200),
-                _col("ACTOR_ID", "NVARCHAR", length=64),
+                # Signed-in XSUAA user id (was a 64-char key hash; widened at startup).
+                _col("ACTOR_ID", "NVARCHAR", length=256),
                 _col("OUTCOME", "NVARCHAR", length=40),
                 _col("COMMENTS", "NCLOB"),
                 _col("CREATED_AT", "TIMESTAMP"),

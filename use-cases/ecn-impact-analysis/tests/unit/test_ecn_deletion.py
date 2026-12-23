@@ -209,7 +209,6 @@ def _api_client(monkeypatch, service, matching=()):
     from app.main import create_app
     from fastapi.testclient import TestClient
 
-    monkeypatch.setenv("API_KEY", "test-api-key")
     services = SimpleNamespace(
         history_service=service,
         ecn_repository=SimpleNamespace(list_matching_ecn_ids=lambda _query: list(matching)),
@@ -230,7 +229,6 @@ def test_endpoint_deletes_explicit_selection_and_reports_counts(monkeypatch) -> 
     with client:
         response = client.post(
             "/api/ecns/delete",
-            headers={"X-API-Key": "test-api-key"},
             json={"confirmation": "DELETE", "selection": {"mode": "explicit", "ecn_ids": [SELECTED]}},
         )
     assert response.status_code == 200
@@ -251,7 +249,6 @@ def test_endpoint_resolves_filtered_selection_minus_exclusions(monkeypatch) -> N
     with client:
         response = client.post(
             "/api/ecns/delete",
-            headers={"X-API-Key": "test-api-key"},
             json={
                 "confirmation": "DELETE",
                 "selection": {"mode": "filtered", "excluded_ecn_ids": [VERSION]},
@@ -267,9 +264,9 @@ def test_endpoint_returns_conflict_and_bad_phrase_errors(monkeypatch) -> None:
     client = _api_client(monkeypatch, HistoryService(repository, HistoryMutationGuard()))
     body = {"selection": {"mode": "explicit", "ecn_ids": [SELECTED]}}
     with client:
-        wrong = client.post("/api/ecns/delete", headers={"X-API-Key": "test-api-key"},
+        wrong = client.post("/api/ecns/delete",
                             json={**body, "confirmation": "delete"})
-        active = client.post("/api/ecns/delete", headers={"X-API-Key": "test-api-key"},
+        active = client.post("/api/ecns/delete",
                              json={**body, "confirmation": "DELETE"})
     assert wrong.status_code == 400
     assert active.status_code == 409

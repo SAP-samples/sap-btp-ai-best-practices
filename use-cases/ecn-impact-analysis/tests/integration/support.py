@@ -110,7 +110,7 @@ from app.persistence.records import (
     UploadRecord,
     ValidationOutcome,
 )
-from app.security import get_api_key
+from app.security import AuthenticatedUser, require_user
 
 
 PLAIN_SUMMARY = "- **What changes:** QKX4638810 is replaced by QKX463881A.\n- **What is impacted:** Assembly Q923VV2526401.\n- **Where:** Plant PL10."
@@ -1716,7 +1716,7 @@ async def build_workflow_harness(
             await runtime.close()
 
     application = create_app(service_lifespan_factory=lifespan)
-    application.dependency_overrides[get_api_key] = lambda: None
+    application.dependency_overrides[require_user] = lambda: AuthenticatedUser(user_id="test-user")
     async with application.router.lifespan_context(application):
         async with AsyncClient(
             transport=ASGITransport(app=application, raise_app_exceptions=False),

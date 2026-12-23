@@ -12,6 +12,8 @@ hdbcli
 openpyxl>=3.1.0
 python-multipart>=0.0.9
 tqdm>=4.66,<5
+# XSUAA user-token validation (brings pyjwt, cryptography, cachetools).
+sap-xssec>=4.5.0
 PyJWT>=2.10.1
 cryptography>=43.0.0
 rdflib>=7.0.0,<8.0.0

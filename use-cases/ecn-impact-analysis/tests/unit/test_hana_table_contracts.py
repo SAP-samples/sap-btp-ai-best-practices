@@ -7,20 +7,21 @@ Covers:
   no ``IF NOT EXISTS``, and no bindable parameters.
 - Suffixed test-namespace isolation ensuring FK targets never reference the
   default physical names.
-- ``create_hana_engine`` credential validation (incomplete creds, bad port,
-  bad encrypt, whitespace) without leaking sensitive values.
+- ``create_hana_engine`` binding validation (missing/incomplete binding, bad
+  port, disabled TLS, whitespace, schema) without leaking sensitive values.
 - ``to_hana_timestamp`` and ``from_hana_timestamp`` UTC round-trip.
 
 Run with:
     PYTHONPATH=api python -m pytest -q tests/unit/test_hana_table_contracts.py
 """
 
+import json
 import re
 from datetime import datetime, timezone
 
 import pytest
 
-from app.ecn.errors import StartupConfigurationError
+from app.integrations.service_bindings import BindingConfigurationError
 from app.persistence.hana import create_hana_engine, from_hana_timestamp, to_hana_timestamp
 from app.persistence.table_contracts import (
     ColumnContract,
@@ -757,11 +758,39 @@ def test_build_table_contracts_uses_provided_names() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_engine_rejects_incomplete_credentials_without_exposing_values() -> None:
-    """Incomplete credentials raise StartupConfigurationError without leaking values."""
-    with pytest.raises(StartupConfigurationError, match="HANA credentials are incomplete") as caught:
-        create_hana_engine({"HANA_ADDRESS": "secret-host", "HANA_PORT": "443"})
+def _bind_hana(monkeypatch: pytest.MonkeyPatch, **credentials: object) -> None:
+    """Expose one user-provided HANA binding through ``VCAP_SERVICES``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        **credentials: Binding credentials (host, port, user, password, ...).
+    """
+    monkeypatch.setenv(
+        "VCAP_SERVICES",
+        json.dumps(
+            {"user-provided": [{"name": "app-hana", "tags": ["hana"], "credentials": credentials}]}
+        ),
+    )
+
+
+def test_engine_rejects_missing_binding_without_exposing_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No HANA binding raises BindingConfigurationError naming the binding only."""
+    monkeypatch.setenv("VCAP_SERVICES", "{}")
+    with pytest.raises(BindingConfigurationError, match="HANA binding missing"):
+        create_hana_engine()
+
+
+def test_engine_rejects_incomplete_binding_without_exposing_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An incomplete binding names the missing key, never the present values."""
+    _bind_hana(monkeypatch, host="secret-host", port=443, user="DBUSER")
+    with pytest.raises(BindingConfigurationError, match="missing password") as caught:
+        create_hana_engine()
     assert "secret-host" not in str(caught.value)
+    assert "DBUSER" not in str(caught.value)
 
 
 def test_hana_timestamp_boundary_is_utc_and_round_trips() -> None:
@@ -773,111 +802,59 @@ def test_hana_timestamp_boundary_is_utc_and_round_trips() -> None:
     assert from_hana_timestamp(stored) == aware
 
 
-def test_engine_creates_hana_url_with_credentials_and_pool_pre_ping(
+def test_engine_creates_hana_url_with_tls_and_pool_pre_ping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Valid credentials produce a hana:// URL with pool_pre_ping=True."""
+    """A valid binding produces a hana:// URL, enforced TLS and pool_pre_ping."""
     factory = FakeEngineFactory()
     monkeypatch.setattr("app.persistence.hana.create_engine", factory)
-    create_hana_engine({
-        "HANA_ADDRESS": "db.example.com",
-        "HANA_PORT": "443",
-        "HANA_USER": "DBUSER",
-        "HANA_PASSWORD": "secret-pass",
-        "HANA_ENCRYPT": "false",
-    })
+    _bind_hana(monkeypatch, host="db.example.com", port="443", user="DBUSER", password="secret-pass")
+    create_hana_engine()
     assert len(factory.calls) == 1
     call = factory.calls[0]
     assert call.url.drivername == "hana"
+    assert call.url.host == "db.example.com"
+    assert call.url.port == 443
     assert call.url.password == "secret-pass"
     assert call.kwargs.get("pool_pre_ping") is True
-    assert call.url.query["encrypt"] == "false"
+    assert call.kwargs.get("hide_parameters") is True
+    assert call.kwargs["connect_args"] == {"encrypt": True, "sslValidateCertificate": True}
 
 
-def test_engine_encrypt_true_maps_to_true_query_value(
+def test_engine_uses_binding_schema_as_current_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HANA_ENCRYPT=true results in encrypt=true query parameter."""
+    """The optional binding schema becomes currentSchema; absent means login schema."""
     factory = FakeEngineFactory()
     monkeypatch.setattr("app.persistence.hana.create_engine", factory)
-    create_hana_engine({
-        "HANA_ADDRESS": "db.example.com",
-        "HANA_PORT": "443",
-        "HANA_USER": "DBUSER",
-        "HANA_PASSWORD": "pass",
-        "HANA_ENCRYPT": "true",
-    })
-    assert factory.calls[0].url.query["encrypt"] == "true"
+    _bind_hana(monkeypatch, host="h.example.com", port=443, user="u", password="p", schema="APP_SCHEMA")
+    create_hana_engine()
+    assert factory.calls[0].kwargs["connect_args"]["currentSchema"] == "APP_SCHEMA"
 
 
-def test_engine_encrypt_aliases_1_yes_map_to_true(
+def test_engine_rejects_disabled_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A binding that disables encryption or certificate validation is refused."""
+    for flag in ("encrypt", "sslValidateCertificate"):
+        _bind_hana(monkeypatch, host="h.example.com", port=443, user="u", password="p", **{flag: "false"})
+        with pytest.raises(BindingConfigurationError, match="TLS"):
+            create_hana_engine()
+
+
+def test_engine_rejects_invalid_ports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-integer and out-of-range ports raise BindingConfigurationError."""
+    for port in ("notanumber", 0, 65536):
+        _bind_hana(monkeypatch, host="h.example.com", port=port, user="u", password="p")
+        with pytest.raises(BindingConfigurationError, match="valid port"):
+            create_hana_engine()
+
+
+def test_engine_rejects_whitespace_only_required_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HANA_ENCRYPT aliases '1' and 'yes' resolve to encrypt=true."""
-    factory = FakeEngineFactory()
-    monkeypatch.setattr("app.persistence.hana.create_engine", factory)
-    for alias in ("1", "yes"):
-        factory.calls.clear()
-        create_hana_engine({
-            "HANA_ADDRESS": "h",
-            "HANA_PORT": "443",
-            "HANA_USER": "u",
-            "HANA_PASSWORD": "p",
-            "HANA_ENCRYPT": alias,
-        })
-        assert factory.calls[0].url.query["encrypt"] == "true", f"alias {alias!r} failed"
-
-
-def test_engine_rejects_noninteger_port() -> None:
-    """A non-integer HANA_PORT raises StartupConfigurationError."""
-    with pytest.raises(StartupConfigurationError, match="HANA port is invalid"):
-        create_hana_engine({
-            "HANA_ADDRESS": "h",
-            "HANA_PORT": "notanumber",
-            "HANA_USER": "u",
-            "HANA_PASSWORD": "p",
-        })
-
-
-def test_engine_rejects_out_of_range_port() -> None:
-    """Ports outside 1-65535 raise StartupConfigurationError."""
-    with pytest.raises(StartupConfigurationError, match="HANA port is invalid"):
-        create_hana_engine({
-            "HANA_ADDRESS": "h",
-            "HANA_PORT": "0",
-            "HANA_USER": "u",
-            "HANA_PASSWORD": "p",
-        })
-    with pytest.raises(StartupConfigurationError, match="HANA port is invalid"):
-        create_hana_engine({
-            "HANA_ADDRESS": "h",
-            "HANA_PORT": "65536",
-            "HANA_USER": "u",
-            "HANA_PASSWORD": "p",
-        })
-
-
-def test_engine_rejects_whitespace_only_required_values() -> None:
-    """Required fields that contain only whitespace are treated as missing."""
-    with pytest.raises(StartupConfigurationError, match="HANA credentials are incomplete"):
-        create_hana_engine({
-            "HANA_ADDRESS": "   ",
-            "HANA_PORT": "443",
-            "HANA_USER": "u",
-            "HANA_PASSWORD": "p",
-        })
-
-
-def test_engine_rejects_invalid_encrypt_value() -> None:
-    """An HANA_ENCRYPT value outside the allowed set raises StartupConfigurationError."""
-    with pytest.raises(StartupConfigurationError, match="HANA encryption setting is invalid"):
-        create_hana_engine({
-            "HANA_ADDRESS": "h",
-            "HANA_PORT": "443",
-            "HANA_USER": "u",
-            "HANA_PASSWORD": "p",
-            "HANA_ENCRYPT": "maybe",
-        })
+    """Required binding values that contain only whitespace are treated as missing."""
+    _bind_hana(monkeypatch, host="   ", port=443, user="u", password="p")
+    with pytest.raises(BindingConfigurationError, match="missing host"):
+        create_hana_engine()
 
 
 def test_to_hana_timestamp_rejects_naive_datetime() -> None:

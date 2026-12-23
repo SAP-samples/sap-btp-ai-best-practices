@@ -5,7 +5,7 @@
 A configuration-driven tool that turns this private project into a publishable one. It rewrites
 two surfaces with **one shared set of rules**:
 
-1. **Data**: writes `data/`, a mirror of the source files the application and the
+1. **Data**: writes `data/anonymized/`, a mirror of the source files the application and the
    development-fixture tests use (Excel workbooks and a reduced ECN JSON export).
 2. **Repository**: rewrites git-tracked code, tests and docs (`api/`, `ui/`, `docs/`, `tests/`,
    `scripts/`, `joule/`, root README/GLOSSARY/manifest files) and renames files whose names
@@ -26,11 +26,11 @@ term may be used as an identifier (file, module, column, variable or table name)
 | Input | Location | Published? |
 |---|---|---|
 | Private configuration: terms, code patterns, secret key | `data/anonymization/terms.yaml` | No (git-ignored) |
-| Source data | `data/` (except `data/`) | No (git-ignored) |
+| Source data | `data/` (except `data/anonymized/`) | No (git-ignored) |
 
 | Output | Location | Published? |
 |---|---|---|
-| Anonymized dataset | `data/` | Yes |
+| Anonymized dataset | `data/anonymized/` | Yes |
 | Rewritten repository files and renames | working tree (commit them) | Yes |
 | Generated fakes (re-identification key) | `data/anonymization/mapping.json` | **Never** |
 | Harvest cache, review file, leak report | `data/anonymization/*.json`, `*.md` | **Never** |

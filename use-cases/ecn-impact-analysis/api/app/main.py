@@ -26,6 +26,7 @@ from sqlalchemy.engine import Engine
 
 from app.dependencies import ServiceContainer, ServiceLifespanFactory
 from app.ecn.errors import EcnImpactError
+from app.integrations.service_bindings import BindingConfigurationError
 from app.ecn.assistant.discovery import ImpactDiscoveryService
 from app.ecn.llm.preflight import AiCorePreflightConfig, ProviderStatusService
 from app.ecn.llm.provider import EcnAnalysisProvider, create_impact_provider
@@ -74,9 +75,11 @@ from app.routers import (
     rdf_projections,
     snapshots,
     uploads,
+    user_session,
     workspace_actions,
 )
-from app.security import get_api_key
+from app.public_access import PublicAccess, multipart_limits, proxy_token
+from app.security import AUTH_MODE_PUBLIC, require_user
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +138,7 @@ async def production_service_lifespan(
         )
         provider = provider_factory(settings)
         provider_status_service = ProviderStatusService(
-            AiCorePreflightConfig.from_environ()
+            AiCorePreflightConfig.from_binding()
         )
         await run_blocking(provider_status_service.check)
         ingestion_service = IngestionService(
@@ -279,6 +282,26 @@ def _configure_error_handlers(application: FastAPI) -> None:
             content=_error_payload(exc.code, exc.public_message, exc.details),
         )
 
+    @application.exception_handler(BindingConfigurationError)
+    async def handle_binding_error(
+        request: Request, exc: BindingConfigurationError
+    ) -> JSONResponse:
+        """Answer 503 when a service binding (AI Core, HANA) is missing or invalid.
+
+        The message names the service and the missing key only; binding
+        errors never contain credential values.
+        """
+        logger.error(
+            "Service binding unavailable for %s %s: %s",
+            request.method,
+            request.url.path,
+            exc,
+        )
+        return JSONResponse(
+            status_code=503,
+            content=_error_payload("SERVICE_BINDING_UNAVAILABLE", str(exc)),
+        )
+
     @application.exception_handler(RequestValidationError)
     async def handle_validation_error(
         _request: Request, exc: RequestValidationError
@@ -299,8 +322,12 @@ def _configure_error_handlers(application: FastAPI) -> None:
 
     @application.exception_handler(HTTPException)
     async def handle_http_error(_request: Request, exc: HTTPException) -> JSONResponse:
-        """Normalize FastAPI HTTP errors into the stable public envelope."""
-        code = "API_KEY_INVALID" if exc.status_code == 403 else "HTTP_ERROR"
+        """Normalize FastAPI HTTP errors into the stable public envelope.
+
+        401 means the caller must sign in (no or expired user token), 403 that
+        the signed-in user lacks the application role (see app.security).
+        """
+        code = {401: "AUTH_REQUIRED", 403: "FORBIDDEN"}.get(exc.status_code, "HTTP_ERROR")
         message = exc.detail if isinstance(exc.detail, str) else "The request failed"
         return JSONResponse(
             status_code=exc.status_code,
@@ -318,6 +345,72 @@ def _configure_error_handlers(application: FastAPI) -> None:
                 "INTERNAL_SERVER_ERROR", "An unexpected server error occurred"
             ),
         )
+
+
+# Methods that change state; each one is logged as a security_event.
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _install_write_audit(application: FastAPI) -> None:
+    """Log one ``security_event`` line per state-changing API call.
+
+    The identity is read only from ``request.state.user``, which
+    :func:`app.security.require_user` sets after validating the caller (never
+    from a client header). Only the method, the concrete path (ids only) and
+    the status code are logged: no bodies, file contents or tokens.
+
+    Args:
+        application: FastAPI application to instrument.
+    """
+
+    @application.middleware("http")
+    async def audit_writes(request: Request, call_next):
+        """Forward the request, then log writes made by an identified user."""
+        response = await call_next(request)
+        user = getattr(request.state, "user", None)
+        if request.method in WRITE_METHODS and user is not None:
+            logger.info(
+                "security_event action=api_write user=%s method=%s path=%s status=%s",
+                user.user_id,
+                request.method,
+                request.url.path,
+                response.status_code,
+            )
+        return response
+
+
+def public_deployment() -> bool:
+    """Return True for the public showcase deployment (``AUTH_MODE=public``)."""
+    return (os.getenv("AUTH_MODE") or "").strip().lower() == AUTH_MODE_PUBLIC
+
+
+def _install_public_access(application: FastAPI) -> None:
+    """Install the public-showcase guard as the outermost middleware.
+
+    Only for ``AUTH_MODE=public`` (manifest-public.yaml, docs/public-access.md).
+    Reads the proxy credential now, so the app never starts unprotected when
+    the public-proxy binding is missing or malformed
+    (``BindingConfigurationError`` at import). Upload limits follow the same
+    settings the upload routes enforce.
+
+    Args:
+        application: FastAPI application, with every other middleware added.
+    """
+    settings = load_ecn_settings()
+    drawing = load_drawing_feasibility_settings(
+        model_name=settings.llm_model_name,
+        request_timeout_seconds=settings.llm_request_timeout_seconds,
+        max_concurrency=settings.llm_max_concurrency,
+    )
+    application.add_middleware(
+        PublicAccess,
+        token=proxy_token(),
+        upload_limits=multipart_limits(
+            settings.max_json_upload_bytes,
+            settings.max_workbook_upload_bytes,
+            drawing.max_upload_bytes,
+        ),
+    )
 
 
 def create_app(
@@ -353,11 +446,16 @@ def create_app(
             application.state.services = services
             yield
 
+    # The public showcase never exposes the API documentation.
+    public = public_deployment()
     application = FastAPI(
         title="ECN Impact Analysis API",
         description="Evidence-grounded ECN impact ingestion and analysis API",
         version="1.0.0",
         lifespan=lifespan,
+        docs_url=None if public else "/docs",
+        redoc_url=None if public else "/redoc",
+        openapi_url=None if public else "/openapi.json",
     )
     origins: list[str] = []
     production_origin = os.getenv("ALLOWED_ORIGIN")
@@ -379,13 +477,19 @@ def create_app(
         allow_headers=["*"],
     )
     _configure_error_handlers(application)
+    _install_write_audit(application)
 
     @application.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
         """Return public process liveness without HANA or provider calls."""
         return HealthResponse.healthy("api")
 
-    protected = [Depends(get_api_key)]
+    # Identity of the caller for every business route: in Cloud Foundry the
+    # Application Router forwards the signed-in user's XSUAA JWT, validated by
+    # require_user (docs/user-authentication.md). /api/health stays open for
+    # the CF health check.
+    application.include_router(user_session.router)
+    protected = [Depends(require_user)]
     application.include_router(assistant.router, prefix="/api", dependencies=protected)
     application.include_router(
         drawing_feasibility.router, prefix="/api", dependencies=protected
@@ -410,6 +514,9 @@ def create_app(
         reference_datasets.router, prefix="/api", dependencies=protected
     )
     application.include_router(plant_settings.router, prefix="/api", dependencies=protected)
+    if public:
+        # Added last, so it runs first: proxy credential, allowlist, body bounds.
+        _install_public_access(application)
     return application
 
 

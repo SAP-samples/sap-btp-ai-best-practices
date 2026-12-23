@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.dependencies import ServiceContainer, get_services
@@ -16,7 +16,8 @@ from app.ecn.errors import (
 )
 from app.ecn.services.blocking_io import run_blocking
 from app.ecn.services.ingestion import UploadBytesRequest, UploadFileBytes
-from app.ecn.services.reviews import actor_id, record_review
+from app.ecn.services.reviews import record_review
+from app.security import AuthenticatedUser, require_user
 
 router = APIRouter()
 
@@ -301,10 +302,14 @@ async def list_reviews(
 async def save_review(
     ecn_row_id: UUID,
     review: ReviewSubmission,
-    request: Request,
     services: Annotated[ServiceContainer, Depends(get_services)],
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
 ):
-    """Persist exact snapshot attribution and verify the displayed evidence identity."""
+    """Persist exact snapshot attribution and verify the displayed evidence identity.
+
+    The row's ACTOR_ID is the signed-in user (``require_user`` is cached per
+    request, so this does not validate the token twice).
+    """
     return await run_blocking(
         record_review,
         services.snapshot_service,
@@ -314,7 +319,7 @@ async def save_review(
         reviewer=review.reviewer,
         outcome=review.outcome,
         comments=review.comments,
-        actor=actor_id(request.headers.get("X-API-Key", "")),
+        actor=user.user_id,
         evidence_hash=review.evidence_hash,
         snapshot_version=review.snapshot_version,
     )

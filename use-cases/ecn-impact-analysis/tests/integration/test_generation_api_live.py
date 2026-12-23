@@ -1,12 +1,13 @@
 """Opt-in real-data HANA plus SAP Gen AI Hub end-to-end verification.
 
-Run from the repository root with real credentials in ``api/.env``::
+Run from the repository root after writing the local service bindings
+(``.venv/bin/python scripts/setup_local_bindings.py`` -> ``vcap-local.json``)::
 
     RUN_FULL_LIVE_TESTS=1 PYTHONPATH=api .venv/bin/python -m pytest -q -s \
         tests/integration/test_generation_api_live.py
 
-Do not source ``api/.env`` in a shell. The application loads it with
-``python-dotenv``, which preserves shell-significant characters in secrets.
+HANA and AI Core credentials come from ``vcap-local.json``; ``api/.env`` only
+holds non-secret settings.
 
 The test creates UUID-suffixed HANA tables, uploads the repository's real ECN,
 BOM, and rule fixtures through the FastAPI surface, performs one staged
@@ -37,6 +38,7 @@ from app.ecn.services.runtime import GenerationRuntime
 from app.ecn.services.snapshots import SnapshotService
 from app.ecn.settings import load_ecn_settings
 from app.main import create_app
+from app.security import AuthenticatedUser, require_user
 from app.observability import emit_llm_usage_event
 from app.persistence.analysis_repository import AnalysisRepository
 from app.persistence.artifact_repository import ArtifactRepository
@@ -180,6 +182,8 @@ async def test_real_upload_one_generation_and_readback() -> None:
             yield services
 
         app = create_app(service_lifespan_factory=lifespan)
+        # The live test calls the API in-process as one fixed, validated user.
+        app.dependency_overrides[require_user] = lambda: AuthenticatedUser(user_id="live-test")
         transport = httpx.ASGITransport(app=app)
         async with (
             app.router.lifespan_context(app),
@@ -189,7 +193,6 @@ async def test_real_upload_one_generation_and_readback() -> None:
         ):
             response = await client.post(
                 "/api/uploads",
-                headers={"X-API-Key": os.environ["API_KEY"]},
                 data={"request_id": str(uuid4())},
                 files={
                     "ecn_file": (
@@ -244,7 +247,6 @@ async def test_real_upload_one_generation_and_readback() -> None:
 
             progress = await client.get(
                 "/api/analysis-progress",
-                headers={"X-API-Key": os.environ["API_KEY"]},
                 params={"upload_id": upload["upload_id"]},
             )
             assert progress.status_code == 200, progress.text
@@ -254,7 +256,6 @@ async def test_real_upload_one_generation_and_readback() -> None:
 
             ecns = await client.get(
                 "/api/ecns",
-                headers={"X-API-Key": os.environ["API_KEY"]},
                 params={"ecn_number": "ECN126772"},
             )
             assert ecns.status_code == 200, ecns.text
@@ -262,7 +263,6 @@ async def test_real_upload_one_generation_and_readback() -> None:
             ecn_row_id = ecns.json()["items"][0]["ecn_row_id"]
             detail = await client.get(
                 f"/api/ecns/{ecn_row_id}",
-                headers={"X-API-Key": os.environ["API_KEY"]},
             )
             assert detail.status_code == 200, detail.text
             assert detail.json()["analysis"] is not None

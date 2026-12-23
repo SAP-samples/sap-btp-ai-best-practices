@@ -5,24 +5,11 @@ tool call ``record_review`` so every row in ``ECN_IMPACT_REVIEW`` is checked
 against the snapshot the reviewer saw and stored the same way.
 """
 
-import hashlib
 from datetime import datetime, timezone
 
 from app.ecn.errors import PersistenceStateError
 from app.ecn.evidence.acceptance_plan import build_acceptance_plan
 from app.persistence.hana import to_hana_timestamp
-
-
-def actor_id(api_key: str) -> str:
-    """Return the stored actor identity: a SHA-256 of the caller's API key.
-
-    Args:
-        api_key: Raw ``X-API-Key`` header value ("" when absent).
-
-    Returns:
-        64-character hex digest; the key itself is never stored.
-    """
-    return hashlib.sha256(api_key.encode()).hexdigest()
 
 
 def record_review(
@@ -50,7 +37,8 @@ def record_review(
         reviewer: Reviewer name (stripped; must not be blank).
         outcome: ``ACCEPTED`` or ``CHANGES_REQUESTED`` (validated by callers).
         comments: Review comment text (stripped).
-        actor: Hashed caller identity from ``actor_id``.
+        actor: Validated caller id (``AuthenticatedUser.user_id``): the XSUAA
+            logon name, or ``public`` / ``local-developer`` in those modes.
         evidence_hash / snapshot_version: Identity of the snapshot the reviewer saw.
 
     Returns:

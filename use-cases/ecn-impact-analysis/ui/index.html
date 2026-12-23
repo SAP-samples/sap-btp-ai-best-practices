@@ -32,6 +32,8 @@
           <ui5-side-navigation-item data-nav="settings" text="Settings" href="/settings" icon="action-settings"></ui5-side-navigation-item>
         </ui5-side-navigation>
 
+        <!-- Session-expired banner: outside .content so page renders never remove it. -->
+        <div id="session-banner" class="session-banner" role="alert" hidden></div>
         <main class="content" aria-live="polite"></main>
       </ui5-navigation-layout>
     </div>

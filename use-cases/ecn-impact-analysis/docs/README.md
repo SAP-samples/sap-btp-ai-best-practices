@@ -162,3 +162,9 @@ Vault Markdown notes and supplied screenshots are interpretation aids only. Scre
 - [Global ECN chat](ecn-global-chat.md): the chat on every page, cross-ECN tools (`ecn` argument, part matching, multi-ECN graph search) and their limits.
 - [Engineering review](engineering-review.md): Accept ECN / Reject, the per-part acceptance plan with its missing-price block, and the list Review column.
 - [Writing an accepted ECN into SAP ECC](ecc-material-master-posting.md): the BAPI per line, status columns, info records and the Cloud Connector path to on-premise ECC (simulated today).
+
+## Security and deployment
+
+- [Credentials from service bindings](service-bindings.md): AI Core, HANA, XSUAA and the public proxy credential come from Cloud Foundry bindings (`VCAP_SERVICES`, `vcap-local.json` locally); nothing secret lives in `.env` or `cf set-env`.
+- [User authentication](user-authentication.md): SAP BTP sign-in through the SAP Application Router and XSUAA, JWT validation in the API, the `ecn-impact-analysis-dashboard_User` Role Collection, CSRF, and who-did-what attribution.
+- [Public showcase deployment](public-access.md): `./deploy.sh public` without sign-in; recorded decisions (full parity, shared HANA data, original URLs), risks, ticket guard, proxy credential, API allowlist, stop and rotate commands.

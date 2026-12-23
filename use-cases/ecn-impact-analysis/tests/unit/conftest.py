@@ -1,7 +1,16 @@
 """Shared pytest fixtures for the unit test suite.
 
-Provides async_upload, a factory fixture that creates in-memory mock UploadFile
-objects suitable for testing read_upload_bytes without real file I/O.
+Provides:
+
+* ``async_upload`` - a factory fixture that creates in-memory mock UploadFile
+  objects suitable for testing read_upload_bytes without real file I/O.
+* ``isolate_service_bindings`` (autouse) - sets an empty ``VCAP_SERVICES`` so
+  no unit test ever reads the developer's local ``vcap-local.json`` or real
+  Cloud Foundry bindings. Tests that need a binding set ``VCAP_SERVICES``
+  themselves with ``monkeypatch.setenv``. It also selects ``AUTH_MODE=local``
+  (fixed user ``local-developer``, outside production) so API tests do not
+  need user tokens; ``tests/unit/test_security.py`` switches back to
+  ``xsuaa`` to test real token validation.
 
 Usage::
 
@@ -68,3 +77,23 @@ def async_upload() -> Callable[..., _AsyncBytesUpload]:
         return _AsyncBytesUpload(data, filename=filename, content_type=content_type)
 
     return _factory
+
+
+@pytest.fixture(autouse=True)
+def isolate_service_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide local and Cloud Foundry service bindings from every unit test.
+
+    An empty ``VCAP_SERVICES`` means "no bindings" for
+    :mod:`app.integrations.service_bindings`; the local ``vcap-local.json``
+    fallback is only consulted when the variable is absent.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setenv("VCAP_SERVICES", "")
+    monkeypatch.setenv("AUTH_MODE", "local")
+    monkeypatch.delenv("APP_ENV", raising=False)
+    # The binding-backed AI Core proxy client is cached per process.
+    from app.integrations.ai_core import get_genai_proxy_client
+
+    get_genai_proxy_client.cache_clear()

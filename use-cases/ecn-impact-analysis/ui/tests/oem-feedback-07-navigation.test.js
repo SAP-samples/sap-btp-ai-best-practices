@@ -110,7 +110,7 @@ describe("feedback 07: only the three duplicate ECN sidebar shortcuts are remove
       { path: "/ecns/:ecn_row_id/attention", view: "attention", nav: "ecn-attention" },
       { path: "/ecns/:ecn_row_id/references", view: "references", nav: "ecn-references" },
     ]);
-    expect(aliases).toEqual({ "/": "/ecns", "/home": "/ecns" });
+    expect(aliases).toEqual({ "/": "/ecns", "/home": "/ecns", "/index.html": "/ecns" });
     const main = document.createElement("main");
     main.innerHTML = detailHtml;
     const navigation = main.querySelector('.ecn-section-navigation[aria-label="ECN sections"]');

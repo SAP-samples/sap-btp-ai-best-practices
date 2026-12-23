@@ -1,0 +1,76 @@
+# Example anonymization configuration (copy to data/anonymization/terms.yaml and fill in).
+# The real file holds customer terms and the secret key: keep it git-ignored and private.
+# Used by: python scripts/anonymize_for_publication.py {data|repo|scan}
+
+# Key for the digit permutations. Generate with:
+#   python -c "import secrets; print(secrets.token_hex(32))"
+secret_key: "replace-me"
+
+# Ordered literal replacements. Put longer / more specific terms first.
+# boundary: none (default, substring) or alnum (no letter/digit around the match).
+literals:
+  - {from: "/Users/someone/projects/example-repo", to: "<repo-root>"}
+  - {from: "mail.example-customer.com", to: "example.com", ignore_case: true}
+  - {from: "Example Customer", to: "OEM"}
+  - {from: "Northtown plant", to: "Plant A"} # avoid "Plant A plant" in prose
+  - {from: "Northtown", to: "Plant A"}       # plant city used as a plant name
+  - {from: "NORTHTOWN", to: "PLANT_A"}       # upper case: identifier-safe form
+  - {from: "northtown", to: "plant_a"}
+  - {from: "NTW", to: "PXA"}                 # plant abbreviation inside codes (substring)
+  - {from: "XYZ", to: "PXB", boundary: alnum}
+
+# Short codes replaced only as whole tokens (case-sensitive), e.g. brand suffixes.
+codes:
+  - {from: "BR", to: "BA"}
+  - {from: "PL10", to: "PA10"}
+
+# Model-family codes (letter + 3 digits before a series letter) are harvested from
+# the data and renamed; "fixed" pins chosen replacements, the rest are numbered.
+model_families:
+  harvest_pattern: '(?<![A-Za-z0-9])([A-Za-z]\d{3})(?=[Vv])'
+  fixed: {A123: Q900}
+  generated_prefix: "Q9"
+
+# Part-number patterns: the named group "digits" is permuted with the secret key;
+# optional groups "prefix" and "letter" are rewritten through the maps.
+digit_rules:
+  - name: oem_part
+    pattern: '(?<![A-Za-z0-9])(?P<prefix>XY[ABC])(?P<digits>\d{6})'
+    ignore_case: true
+    prefix_map: {XYA: QKA, XYB: QKB, XYC: QKC}
+  - name: suffix_part
+    pattern: '(?<![A-Za-z0-9])(?P<digits>\d{6,7})(?P<letter>[K])(?=\d)'
+    letter_map: {K: T}
+    skip_digits: ["9999999"]   # placeholders that are not real parts
+
+harvest:
+  person_fields: [CreatedBy, ModifiedBy, DisplayName]   # JSON keys holding people
+  keep_people: ["service-account"]
+  extra_people: ["Doe, Jane"]                            # names only seen in text/file names
+  private_email_domains: ["example-customer.com"]
+  supplier_columns:
+    "Purchase Info Record*": "Name 1"
+  number_columns:                                        # plain numeric material numbers
+    "Material Master*": [Material]
+  number_length: 8
+
+datasets:
+  source_root: data
+  output_root: data/anonymized
+  workbooks: ["bom.xlsx", "sub/material-master.xlsx"]
+  json_exports:
+    "sub/export.json": [ECN000001, ECN000002]            # empty list = keep all records
+  json_number_key: Number
+  pdfs: []                                               # vector PDFs rewritten in place
+  clear_columns: ["Concat", "Concat 2"]                  # helper columns gluing original codes: emptied
+
+repository:
+  include: [api, ui, docs, tests, scripts, README.md]
+  exclude: ["scripts/anonymization/*", "scripts/anonymize_for_publication.py", "*.png", "*.pdf"]
+  filename_literals:
+    - {from: "northtown", to: "plant-a"}                 # file names use hyphens
+
+# Extra terms the published files must not contain ("re:" = regular expression).
+scan_terms:
+  - "re:(?i:(?<![A-Za-z0-9])XY[ABC]\\d{6})"
+scan_allow: []

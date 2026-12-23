@@ -344,11 +344,11 @@ def test_bom_rows_must_be_empty_when_reused(recording_engine) -> None:
     assert recording_engine.connect_count == 0
 
 
-def test_actor_id_must_not_exceed_64_chars(recording_engine) -> None:
-    """publish_upload raises ValueError when actor_id exceeds 64 characters."""
+def test_actor_id_must_not_exceed_128_chars(recording_engine) -> None:
+    """publish_upload raises ValueError when actor_id exceeds the CREATED_BY width."""
     from app.persistence.upload_repository import UploadRepository
 
-    pub = upload_publication(actor_id="x" * 65)
+    pub = upload_publication(actor_id="x" * 129)
     with pytest.raises(ValueError, match="actor_id"):
         UploadRepository(recording_engine).publish_upload(pub)
     assert recording_engine.connect_count == 0

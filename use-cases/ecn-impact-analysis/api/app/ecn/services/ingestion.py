@@ -70,7 +70,8 @@ class UploadBytesRequest:
         request_id: Client idempotency UUID.
         ecn_file: Required ECN JSON upload.
         bom_file: Optional replacement BOM workbook; absent means reuse latest.
-        actor_id: Optional opaque, already-hashed actor identifier.
+        actor_id: Optional signed-in user id (``AuthenticatedUser.user_id``)
+            stored as the upload's CREATED_BY.
     """
 
     request_id: UUID

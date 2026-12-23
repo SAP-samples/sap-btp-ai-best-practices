@@ -20,6 +20,7 @@ def test_openapi_and_source_tree_expose_only_the_product_surface() -> None:
         "/api/chat", "/api/ecns/{ecn_row_id}/chat", "/api/ecns/{ecn_row_id}/reviews", "/api/ecns/{ecn_row_id}/reassess", "/api/ecns/{ecn_row_id}/versions", "/api/ecns/delete",
         "/api/summary-batches", "/api/summary-batches/{batch_id}", "/api/summary-batches/{batch_id}/cancel",
         "/api/health",
+        "/api/me",
         "/api/uploads",
         "/api/drawing-feasibility/assessments",
         "/api/ecns",
@@ -57,7 +58,6 @@ def test_openapi_and_source_tree_expose_only_the_product_surface() -> None:
 
 def test_supplied_lifespan_avoids_all_production_factories(monkeypatch) -> None:
     """Run the complete test container on the app loop without HANA or provider I/O."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     services = SimpleNamespace(marker="same-loop")
 
     @asynccontextmanager

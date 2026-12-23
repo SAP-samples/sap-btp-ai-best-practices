@@ -9,11 +9,14 @@ import "@ui5/webcomponents-fiori/dist/SideNavigationItem.js";
 import { handleNavigation, syncEcnNavigation } from "./modules/navigation.js";
 import { pageRouter } from "./modules/router.js";
 import { mountShellChat } from "./modules/shell-chat.js";
+import { mountUserSession } from "./modules/user-session.js";
 
 /** Initialize the application shell after its DOM becomes available. */
 async function initializeApplication() {
   try {
     mountShellChat(document.querySelector("#app"));
+    // Not awaited: the profile menu must never delay the first page render.
+    mountUserSession(document.querySelector("#app"));
     pageRouter.onNavigate = (_definition, params) => syncEcnNavigation(params.ecn_row_id);
     await pageRouter.init(".content");
     handleNavigation();

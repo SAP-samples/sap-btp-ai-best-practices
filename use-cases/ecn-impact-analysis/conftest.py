@@ -1,15 +1,14 @@
-"""Pytest session bootstrap for local SAP credential loading.
+"""Pytest session bootstrap for local, non-secret settings.
 
-Loads gitignored ``api/.env`` at collection time so that:
+Loads gitignored ``api/.env`` at collection time so tests see the same
+non-secret runtime settings (model name, limits) as a local API process.
 
-* opt-in live tests (HANA integration round-trips and, in later phases, the
-  SAP Generative AI Hub provider smoke test) can read ``HANA_*`` / ``AICORE_*``
-  values, and
-* the credential-coupled demo-router modules (``app.routers.agent_demo`` and
-  ``app.routers.llm_demo``) can be imported, since ``gen_ai_hub`` eagerly
-  constructs a proxy client on import.
+Credentials are not read from ``api/.env``: opt-in live tests (HANA round
+trips, SAP Generative AI Hub smoke tests) use the service bindings in the
+gitignored ``vcap-local.json`` written by ``scripts/setup_local_bindings.py``.
+Unit tests never see those bindings (``tests/unit/conftest.py`` sets an empty
+``VCAP_SERVICES``).
 
-No secrets are hardcoded here; values live only in the gitignored ``api/.env``.
 Existing process environment variables win (``override=False``) so Cloud
 Foundry / CI environments keep precedence over the local file.
 """

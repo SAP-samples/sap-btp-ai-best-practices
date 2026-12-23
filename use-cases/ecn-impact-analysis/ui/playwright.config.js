@@ -15,8 +15,8 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       ...process.env,
+      // Direct API calls (no approuter); every /api call is mocked per test.
       VITE_API_BASE_URL: `http://127.0.0.1:${port}`,
-      VITE_API_KEY: "e2e-test-key",
     },
   },
 });

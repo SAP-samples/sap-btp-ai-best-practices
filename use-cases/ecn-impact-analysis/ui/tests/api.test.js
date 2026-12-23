@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Import fresh API modules under one deterministic Vite environment. */
-async function loadModules(apiKey = "") {
+async function loadModules() {
   vi.resetModules();
   vi.stubEnv("VITE_API_BASE_URL", "https://ui.test");
-  vi.stubEnv("VITE_API_KEY", apiKey);
   return Promise.all([
     import("../src/services/api.js"),
     import("../src/services/ecn-api.js"),
@@ -23,32 +22,33 @@ describe("request", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
-  it("reads drawing bytes with authentication and preserves JSON errors", async () => {
-    const [{ request, ApiError }] = await loadModules("secret-key");
+  it("reads drawing bytes and preserves JSON errors", async () => {
+    const [{ request, ApiError }] = await loadModules();
     fetch.mockResolvedValueOnce(new Response("%PDF-1.7 sample", { headers: { "Content-Type": "application/pdf" } }));
     const drawing = await request("/api/ecns/row/drawing?number=PART", { responseType: "blob" });
     expect(drawing.type).toBe("application/pdf");
     expect(await drawing.text()).toBe("%PDF-1.7 sample");
-    expect(new Headers(fetch.mock.calls[0][1].headers).get("X-API-Key")).toBe("secret-key");
+    expect(new Headers(fetch.mock.calls[0][1].headers).has("X-API-Key")).toBe(false);
     fetch.mockResolvedValueOnce(new Response(JSON.stringify({ code: "DRAWING_NOT_FOUND", message: "Drawing unavailable" }), { status: 404 }));
     await expect(request("/api/ecns/row/drawing?number=OTHER", { responseType: "blob" }))
       .rejects.toEqual(new ApiError(404, "DRAWING_NOT_FOUND", "Drawing unavailable"));
   });
 
-  it("adds a configured API key and serializes JSON", async () => {
-    const [{ request }] = await loadModules("secret-key");
+  it("sends no credential, marks the call as AJAX and serializes JSON", async () => {
+    const [{ request }] = await loadModules();
     await request("/api/history", {
       method: "DELETE",
       body: { confirmation: "RESET HISTORY" },
     });
     const [, init] = fetch.mock.calls[0];
-    expect(new Headers(init.headers).get("X-API-Key")).toBe("secret-key");
+    expect(new Headers(init.headers).has("X-API-Key")).toBe(false);
+    expect(new Headers(init.headers).get("X-Requested-With")).toBe("XMLHttpRequest");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
     expect(init.body).toBe('{"confirmation":"RESET HISTORY"}');
   });
 
-  it("omits an empty API key and lets the browser set a multipart boundary", async () => {
-    const [{ request }] = await loadModules("");
+  it("lets the browser set a multipart boundary", async () => {
+    const [{ request }] = await loadModules();
     const body = new FormData();
     body.set("request_id", "11111111-1111-4111-8111-111111111111");
     await request("/api/uploads", { method: "POST", body });

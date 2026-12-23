@@ -162,6 +162,14 @@ def test_capability_probe_uses_only_fixed_sys_sparql_execute_calls() -> None:
     assert "DELETE DATA" in queries[3]
     assert "ASK" in queries[4]
     assert all("urn:ecn-impact:graph:ecns" in query for query in queries)
+    headers = [str(arguments[1]) for _, arguments in engine.raw.calls]
+    assert headers == [
+        "",
+        "",
+        "Accept: application/sparql-results+json",
+        "",
+        "Accept: application/sparql-results+json",
+    ]
 
 
 def test_status_reads_and_writes_bind_all_variable_values() -> None:

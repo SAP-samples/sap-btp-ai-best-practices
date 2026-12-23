@@ -9,13 +9,13 @@ import asyncio
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.dependencies import ServiceContainer, get_services
 from app.ecn.errors import PersistenceStateError
 from app.ecn.services.blocking_io import run_blocking
-from app.ecn.services.reviews import actor_id
+from app.security import AuthenticatedUser, require_user
 
 router = APIRouter()
 
@@ -64,14 +64,14 @@ def _timeout_error() -> PersistenceStateError:
 async def chat(
     ecn_row_id: UUID,
     body: ChatRequest,
-    request: Request,
     services: Annotated[ServiceContainer, Depends(get_services)],
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
 ):
     """Make model calls only for a submitted user message.
 
     The only write the assistant can make is an engineering review the user
-    confirmed in chat; it is attributed to the caller's hashed API key, like
-    reviews saved from the review card.
+    confirmed in chat; it is attributed to the signed-in user, like reviews
+    saved from the review card.
     """
     if body.assessment_id != ecn_row_id:
         raise PersistenceStateError(
@@ -88,7 +88,7 @@ async def chat(
             body.message,
             str(ecn_row_id),
             [t.model_dump() for t in body.history],
-            actor_id=actor_id(request.headers.get("X-API-Key", "")),
+            actor_id=user.user_id,
         )
     except asyncio.TimeoutError:
         raise _timeout_error() from None

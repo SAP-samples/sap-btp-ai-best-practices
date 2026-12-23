@@ -17,6 +17,7 @@ from gen_ai_hub.proxy.native.openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict
 
 from app.ecn.analysis_models import AnalysisSections, ImpactFactors, ImpactSeverity
+from app.integrations.ai_core import create_async_openai_client
 from app.ecn.llm.diagnostics import PROVIDER_ERROR_CODES, classify_provider_failure
 from app.ecn.llm.prompts import (
     PromptEvidenceProjection,
@@ -482,7 +483,11 @@ class NativeImpactProvider:
 
 
 def create_impact_provider(settings: EcnSettings) -> EcnAnalysisProvider:
-    """Create ``AsyncOpenAI(max_retries=0)`` after environment settings load.
+    """Create the native client (``max_retries=0``) from the AI Core binding.
+
+    Credentials come from the bound ``aicore`` service through
+    :func:`app.integrations.ai_core.create_async_openai_client`, never from
+    ``AICORE_*`` environment variables.
 
     Args:
         settings: Validated application settings; model choice remains job-local.
@@ -491,4 +496,4 @@ def create_impact_provider(settings: EcnSettings) -> EcnAnalysisProvider:
         A long-lived native provider adapter ready for background generation.
     """
     del settings
-    return NativeImpactProvider(AsyncOpenAI(max_retries=0))
+    return NativeImpactProvider(create_async_openai_client(max_retries=0))

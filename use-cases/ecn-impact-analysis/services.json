@@ -1,0 +1,47 @@
+{
+  "target": {
+    "api": "https://api.cf.eu10-005.hana.ondemand.com",
+    "org": "ai4u-dev",
+    "space": "build"
+  },
+  "services": {
+    "aicore": {
+      "name": "ai-core-internal-ai4u",
+      "label": "aicore",
+      "key": "ecn-impact-analysis-dashboard-local-aicore",
+      "local": true
+    },
+    "hana": {
+      "name": "ecn-impact-analysis-dashboard-hana",
+      "label": "user-provided",
+      "tags": [
+        "hana"
+      ],
+      "local": true
+    },
+    "xsuaa": {
+      "name": "ecn-impact-analysis-dashboard-xsuaa",
+      "label": "xsuaa",
+      "local": false,
+      "deployments": [
+        "private"
+      ]
+    },
+    "cloud-logging": {
+      "name": "Cloud Logging",
+      "label": "cloud-logging",
+      "local": false
+    },
+    "public-proxy": {
+      "name": "ecn-impact-analysis-dashboard-public-proxy",
+      "label": "user-provided",
+      "tags": [
+        "ecn-impact-analysis-dashboard-public-proxy"
+      ],
+      "local": false,
+      "deployments": [
+        "public"
+      ]
+    }
+  }
+}

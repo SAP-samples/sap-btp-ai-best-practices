@@ -1,0 +1,69 @@
+---
+# PUBLIC showcase deployment: NO sign-in. Deployed with ./deploy.sh public.
+# Keeps the original app names and URLs (the private deployment uses the
+# "-private" names in manifest.yaml). Anyone with the URL can use every
+# operation of the app (full parity) on the same HANA data: see
+# docs/public-access.md for the decisions, the three protection layers and
+# how to stop the apps after a demo.
+applications:
+  - name: ecn-impact-analysis-dashboard-api-new
+    path: api
+    buildpack: python_buildpack
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    instances: 1
+    memory: 4G
+    disk_quota: 2G
+    health-check-type: http
+    health-check-http-endpoint: /api/health
+    routes:
+      - route: ecn-impact-analysis-dashboard-api-new.cfapps.eu10-005.hana.ondemand.com
+    # Same bindings as the private API except XSUAA, plus the proxy credential
+    # checked by app/public_access.py.
+    services:
+      - name: ai-core-internal-ai4u
+        binding_name: aicore
+      - ecn-impact-analysis-dashboard-hana
+      - Cloud Logging
+      - ecn-impact-analysis-dashboard-public-proxy
+    env:
+      ALLOWED_ORIGIN: https://ecn-impact-analysis-dashboard-new.cfapps.eu10-005.hana.ondemand.com
+      APP_ENV: production
+      # Fixed user "public"; the PublicAccess middleware guards every route.
+      AUTH_MODE: public
+      # Not a secret: AI Core credentials come from the "aicore" binding.
+      AICORE_RESOURCE_GROUP: default
+      LLM_MAX_CONCURRENCY: "4"
+      LLM_REQUEST_TIMEOUT_SECONDS: "180"
+      MAX_JSON_UPLOAD_BYTES: "134217728"
+      MAX_WORKBOOK_UPLOAD_BYTES: "104857600"
+      MAX_WORKBOOK_ROWS: "100000"
+      MAX_WORKBOOK_CELLS: "3000000"
+      MAX_PROMPT_EVIDENCE_ITEMS: "100"
+      MAX_PROMPT_CHARACTERS: "120000"
+      LLM_MODEL: "gpt-5.4"
+      # The drawing workflow reuses LLM_MODEL, LLM_REQUEST_TIMEOUT_SECONDS,
+      # and LLM_MAX_CONCURRENCY above.
+      DRAWING_MAX_UPLOAD_BYTES: "20971520"
+  - name: ecn-impact-analysis-dashboard-new
+    path: approuter
+    buildpack: nodejs_buildpack
+    command: npm start
+    memory: 256M
+    # Tickets and rate limits live in memory: keep ONE instance.
+    instances: 1
+    routes:
+      - route: ecn-impact-analysis-dashboard-new.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - ecn-impact-analysis-dashboard-public-proxy
+    env:
+      # No sign-in: public-guard.js (tickets) and public-proxy.js (proxy credential).
+      XS_APP_CONFIG: xs-app.public.json
+      PUBLIC_UI_ORIGIN: https://ecn-impact-analysis-dashboard-new.cfapps.eu10-005.hana.ondemand.com
+      # No user JWT exists; public-proxy.js adds the proxy credential instead.
+      destinations: >
+        [{"name": "ecn-impact-analysis-dashboard-api",
+          "url": "https://ecn-impact-analysis-dashboard-api-new.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": false,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000

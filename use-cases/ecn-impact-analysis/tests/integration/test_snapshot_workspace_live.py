@@ -3,7 +3,7 @@
 Run deterministic acceptance:
     RUN_SNAPSHOT_LIVE=1 PYTHONPATH=api .venv/bin/python -m pytest -q -s --tb=short tests/integration/test_snapshot_workspace_live.py
 Add RUN_SNAPSHOT_LLM=1 for one summary and one assistant turn (up to four calls).
-Credentials load from api/.env; never source it in the shell. No deployment or
+Credentials load from the local service bindings (vcap-local.json). No deployment or
 unsuffixed application tables are modified. Test-owned tables are removed in finally.
 """
 

@@ -116,8 +116,10 @@ cd ui && npm test -- --run tests/settings-page.test.js
 
 `scripts/publish_reference_datasets.py` publishes every workbook listed in a manifest through
 `POST /api/reference-datasets` (same validation and HANA tables as Settings), then imports selected
-ECN numbers from a JSON export through `POST /api/uploads`. It shows a `tqdm` progress bar and reads
-the API key from `API_KEY` or `api/.env` (parsed by python-dotenv, never shell-sourced).
+ECN numbers from a JSON export through `POST /api/uploads`. It shows a `tqdm` progress bar. Run it
+against a local API started with `AUTH_MODE=local` (no credential; rows are attributed to
+`local-developer`), or pass a signed-in user's token with `--bearer-token` for an API that validates
+sign-in (see [user-authentication.md](user-authentication.md)).
 
 ```bash
 .venv/bin/python scripts/publish_reference_datasets.py --manifest scripts/manifests/q900v-2026-09.json

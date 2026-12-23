@@ -15,6 +15,7 @@ from app.drawing_feasibility.errors import DrawingAnalysisError
 from app.drawing_feasibility.models import DrawingInput, PipeSpecification, TelemetryContext
 from app.drawing_feasibility.policy import PolicyBundle
 from app.drawing_feasibility.settings import DrawingFeasibilitySettings
+from app.integrations.ai_core import create_async_openai_client
 from app.observability import emit_llm_usage_event, extract_token_usage
 
 
@@ -77,9 +78,16 @@ class NativeDrawingExtractionProvider:
         client: AsyncOpenAI | None = None,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Create the long-lived Gen AI Hub proxy client after settings validation."""
+        """Create the long-lived Gen AI Hub client after settings validation.
+
+        Args:
+            settings: Validated drawing workflow settings.
+            client: Optional injected client (tests); by default a native
+                client authenticated with the AI Core service binding.
+            monotonic: Clock used to measure call latency.
+        """
         self._settings = settings
-        self._client = client or AsyncOpenAI(max_retries=0)
+        self._client = client or create_async_openai_client(max_retries=0)
         self._monotonic = monotonic
 
     async def extract(

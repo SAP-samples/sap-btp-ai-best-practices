@@ -51,7 +51,7 @@ pytestmark = pytest.mark.development_fixture
 DATA = Path(
     os.environ.get(
         "DEVELOPMENT_FIXTURE_DIR",
-        str(Path(__file__).resolve().parents[2] / "data"),
+        str(Path(__file__).resolve().parents[2] / "data" / "anonymized"),
     )
 ).resolve()
 JSON_PATH = DATA / "ECN.json"

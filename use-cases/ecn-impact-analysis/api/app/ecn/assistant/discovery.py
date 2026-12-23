@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Callable
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from app.ecn.assistant.runtime import ResponsesChatModel, _trace_value
+from app.integrations.ai_core import get_genai_proxy_client
 from app.ecn.assistant.skills import SkillLoader
 from app.ecn.assistant.graph_tools import create_graph_tools
 from app.ecn.llm.diagnostics import classify_provider_failure
@@ -246,7 +247,10 @@ class ImpactDiscoveryService:
 
     def _create_model(self, model_name: str | None = None) -> ResponsesChatModel:
         """Create a Responses-compatible model for the requested deployment."""
+        # proxy_client: credentials come from the AI Core service binding,
+        # never from AICORE_* environment variables.
         return ResponsesChatModel(
+            proxy_client=get_genai_proxy_client(),
             proxy_model_name=model_name or self._model_name,
             use_responses_api=True,
             max_completion_tokens=1500,

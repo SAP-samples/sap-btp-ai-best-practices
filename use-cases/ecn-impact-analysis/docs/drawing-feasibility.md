@@ -11,7 +11,7 @@ For the current PoC, a new committed ECN also schedules the same assessment auto
 - The endpoint accepts exactly one PDF, PNG, or JPEG as `drawing_file` in multipart form data.
 - It validates filename, declared media type, magic bytes, and the configured streamed byte limit. Uploaded bytes exist only in request memory, are not persisted, logged, echoed, or returned to the browser.
 - The material-popup report renders only controlled statuses, criteria, and calculator traces. It intentionally omits drawing-source-reference indicators and post-analysis limitation/disclaimer paragraphs; drawing bytes, input data URLs, raw evidence text, prompt text, and policy documents are never rendered.
-- All `/api` business routes, including this one, require `X-API-Key`. This is existing application protection, not fine-grained drawing authorization.
+- All `/api` business routes, including this one, require a signed-in user with the application Role Collection ([user-authentication.md](user-authentication.md)). This is application-level protection, not fine-grained drawing authorization.
 
 ## Approved policy context
 
@@ -98,7 +98,7 @@ The standard AI Core credentials (`AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE
 
 ```http
 POST /api/drawing-feasibility/assessments
-X-API-Key: <configured-key>
+Authorization: Bearer <user JWT, added by the Application Router>
 Content-Type: multipart/form-data
 
  drawing_file=<one PDF, PNG, or JPEG>

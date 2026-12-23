@@ -10,13 +10,13 @@ adapters. It never connects to HANA, SQLite, or an external model provider.
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import yaml
 from app.ecn.models import BusinessEvidenceSection
 
 from tests.fixtures.builders import (
@@ -52,29 +52,32 @@ def duplicate_id_json() -> bytes:
     return duplicate_id_json_bytes()
 
 
-def test_manifest_keeps_one_bounded_api_process() -> None:
-    """Prevent multi-instance processing or unbounded provider calls."""
-    text = Path("manifest.yaml").read_text(encoding="utf-8")
-    _, api_block, ui_block = text.split("  - name:", 2)
-    assert "    path: api\n" in api_block
-    assert "    instances: 1\n" in api_block
-    assert "    memory: 4G\n" in api_block
-    assert (
-        "    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT\n"
-        in api_block
-    )
-    assert '      LLM_MAX_CONCURRENCY: "4"\n' in api_block
-    assert '      LLM_REQUEST_TIMEOUT_SECONDS: "180"\n' in api_block
-    assert '      LLM_MODEL: "gpt-5.4"\n' in api_block
-    assert "RATE" not in api_block
-    assert "    path: ui/dist\n" in ui_block
+@pytest.mark.parametrize("manifest_name", ["manifest.yaml", "manifest-public.yaml"])
+def test_manifest_keeps_one_bounded_api_process(manifest_name: str) -> None:
+    """Prevent multi-instance processing or unbounded provider calls.
 
-    api_route = re.search(r"^      - route: (\S+)$", api_block, re.MULTILINE)
-    ui_route = re.search(r"^      - route: (\S+)$", ui_block, re.MULTILINE)
-    assert api_route is not None
-    assert ui_route is not None
-    assert f"      API_BASE_URL: https://{api_route.group(1)}\n" in api_block
-    assert f"      ALLOWED_ORIGIN: https://{ui_route.group(1)}\n" in api_block
+    Both deployments (private with XSUAA, public showcase) run one bounded API
+    process and an Application Router whose API destination is the API route.
+    """
+    path = Path(manifest_name)
+    if not path.exists():
+        pytest.skip(f"{manifest_name} not present")
+    apps = yaml.safe_load(path.read_text(encoding="utf-8"))["applications"]
+    api = next(app for app in apps if app["path"] == "api")
+    ui = next(app for app in apps if app["path"] == "approuter")
+    assert api["instances"] == 1
+    assert api["memory"] == "4G"
+    assert api["command"] == "uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+    assert api["env"]["LLM_MAX_CONCURRENCY"] == "4"
+    assert api["env"]["LLM_REQUEST_TIMEOUT_SECONDS"] == "180"
+    assert api["env"]["LLM_MODEL"] == "gpt-5.4"
+    assert not any("RATE" in key for key in api["env"])
+
+    api_route = api["routes"][0]["route"]
+    ui_route = ui["routes"][0]["route"]
+    destinations = json.loads(ui["env"]["destinations"])
+    assert [d["url"] for d in destinations] == [f"https://{api_route}"]
+    assert api["env"]["ALLOWED_ORIGIN"] == f"https://{ui_route}"
 
 
 @pytest.mark.asyncio

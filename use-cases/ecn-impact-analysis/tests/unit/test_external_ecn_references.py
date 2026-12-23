@@ -191,7 +191,6 @@ def test_endpoint_returns_conflict_with_the_blocking_table(monkeypatch) -> None:
 
     from app.main import create_app
 
-    monkeypatch.setenv("API_KEY", "test-api-key")
     services = SimpleNamespace(
         history_service=HistoryService(_RaisingRepository(_blocked()), HistoryMutationGuard()),
         ecn_repository=SimpleNamespace(list_matching_ecn_ids=lambda _query: []),
@@ -205,7 +204,6 @@ def test_endpoint_returns_conflict_with_the_blocking_table(monkeypatch) -> None:
     with TestClient(create_app(service_lifespan_factory=lifespan)) as client:
         response = client.post(
             "/api/ecns/delete",
-            headers={"X-API-Key": "test-api-key"},
             json={"confirmation": "DELETE", "selection": {"mode": "explicit", "ecn_ids": [SELECTED]}},
         )
     assert response.status_code == 409

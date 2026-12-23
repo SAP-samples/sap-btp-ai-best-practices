@@ -464,7 +464,11 @@ class _FakeEngineConnection:
         if tname and tname in self._engine._ddl_failures:
             raise SQLAlchemyError(f"Simulated DDL failure for {tname!r}")
         self._engine.ddl_statements.append(sql)
-        if tname:
+        if tname and " ALTER (" in sql:
+            # An in-place widening restores the contract's column length.
+            for key in [k for k in self._engine.column_lengths if k[0] == tname and f'"{k[1]}"' in sql]:
+                del self._engine.column_lengths[key]
+        elif tname:
             self._engine._created_tables.add(tname)
         return _FakeResult(None)
 
@@ -510,7 +514,12 @@ class _FakeSchemaInspector:
         contract = self._contracts.get(table_name)
         if contract is None:
             return []
-        cols = [col_to_reflected(c) for c in contract.columns]
+        cols = [
+            col_to_reflected(c)
+            if (table_name, c.name) not in self._engine.column_lengths
+            else {**col_to_reflected(c), "type": make_fake_type(c.hana_type, length=self._engine.column_lengths[(table_name, c.name)])}
+            for c in contract.columns
+        ]
         # Drop column if table is marked incompatible
         if table_name in self._engine._incompatible_tables:
             drop_col = self._engine._incompatible_tables[table_name]
@@ -875,6 +884,9 @@ class FakeEngine:
         self._ddl_failures: set[str] = set()
         self._created_tables: set[str] = set()
         self.inspection_count: dict[str, int] = {}
+        # (table, column) -> NVARCHAR length reflected instead of the contract's
+        # length, until an "ALTER TABLE ... ALTER" for that column runs.
+        self.column_lengths: dict[tuple[str, str], int] = {}
 
     def mark_incompatible(self, table_name: str, column_to_drop: str) -> None:
         """Mark a table so that validation returns a column mismatch.

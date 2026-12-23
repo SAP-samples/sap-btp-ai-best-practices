@@ -1,0 +1,18 @@
+{
+  "xsappname": "ecn-impact-analysis-dashboard",
+  "tenant-mode": "dedicated",
+  "description": "ecn-impact-analysis-dashboard: sign-in and access role",
+  "scopes": [
+    { "name": "$XSAPPNAME.User", "description": "Access the application" }
+  ],
+  "role-templates": [
+    { "name": "User", "description": "Standard application user", "scope-references": ["$XSAPPNAME.User"] }
+  ],
+  "role-collections": [
+    { "name": "ecn-impact-analysis-dashboard_User", "description": "Users allowed to sign in to ecn-impact-analysis-dashboard", "role-template-references": ["$XSAPPNAME.User"] }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": ["https://*.cfapps.eu10-005.hana.ondemand.com/**"]
+  }
+}

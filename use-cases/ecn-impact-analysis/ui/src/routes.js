@@ -15,5 +15,6 @@ export const routes = [
 /** Top-level side-navigation items for one ECN, shown only while an ECN is open. */
 export const ecnViews = routes.filter(route => route.page === "ecn-detail");
 
-/** Legacy entry points redirect to the ECN history. */
-export const aliases = { "/": "/ecns", "/home": "/ecns" };
+/** Legacy entry points redirect to the ECN history. "/index.html" is the
+ * physical entry file; a bookmark or a static server may still open it. */
+export const aliases = { "/": "/ecns", "/home": "/ecns", "/index.html": "/ecns" };

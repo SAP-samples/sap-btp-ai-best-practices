@@ -58,7 +58,6 @@ class RuntimeFake:
 
 def _client(monkeypatch, retry_result: RetryQueueResult):
     """Build a test app around progress, retry, and runtime fakes."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     runtime = RuntimeFake()
     services = SimpleNamespace(
         analysis_repository=AnalysisRepositoryFake(),
@@ -82,7 +81,6 @@ def test_progress_includes_scope_and_all_non_overlapping_counts(monkeypatch) -> 
     with client:
         response = client.get(
             f"/api/analysis-progress?upload_id={UPLOAD_ID}",
-            headers={"X-API-Key": "test-api-key"},
         )
     assert response.status_code == 200
     assert response.json() == {
@@ -107,7 +105,6 @@ def test_retry_schedules_only_after_successful_queue_commit(monkeypatch) -> None
     with client:
         response = client.post(
             f"/api/ecns/{ECN_ID}/analysis/retry",
-            headers={"X-API-Key": "test-api-key"},
         )
     assert response.status_code == 202
     assert response.json() == {
@@ -128,7 +125,6 @@ def test_retry_maps_missing_and_non_retryable_without_scheduling(monkeypatch) ->
         with client:
             response = client.post(
                 f"/api/ecns/{ECN_ID}/analysis/retry",
-                headers={"X-API-Key": "test-api-key"},
             )
         assert response.status_code == expected_status
         assert runtime.retries == []

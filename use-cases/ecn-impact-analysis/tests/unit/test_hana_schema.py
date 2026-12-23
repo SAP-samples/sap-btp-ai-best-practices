@@ -515,6 +515,37 @@ def test_ensure_schema_validates_existing_before_creating_missing(
     assert fake_engine.ddl_statements == []
 
 
+def test_ensure_schema_widens_review_actor_id_in_place(
+    fake_engine: FakeEngine,
+) -> None:
+    """An existing review table with ACTOR_ID NVARCHAR(64) is widened to 256.
+
+    The rest of the table is validated before the ALTER, the ALTER keeps the
+    column NOT NULL, and the full contract is validated afterwards. No other
+    DDL runs because every other table already exists.
+    """
+    names = PersistenceTableNames()
+    fake_engine.existing_tables = {contract.name for contract in build_table_contracts()}
+    fake_engine.column_lengths[(names.review, "ACTOR_ID")] = 64
+    ensure_schema(fake_engine)
+    assert fake_engine.ddl_statements == [
+        f'ALTER TABLE "{names.review}" ALTER ("ACTOR_ID" NVARCHAR(256) NOT NULL)'
+    ]
+    assert fake_engine.column_lengths == {}
+
+
+def test_ensure_schema_rejects_unexpected_actor_id_length(
+    fake_engine: FakeEngine,
+) -> None:
+    """Only the approved previous length is widened; any other length is incompatible."""
+    names = PersistenceTableNames()
+    fake_engine.existing_tables = {contract.name for contract in build_table_contracts()}
+    fake_engine.column_lengths[(names.review, "ACTOR_ID")] = 100
+    with pytest.raises(StartupConfigurationError):
+        ensure_schema(fake_engine)
+    assert fake_engine.ddl_statements == []
+
+
 def test_ensure_schema_creates_in_dependency_order_without_if_not_exists(
     fake_engine: FakeEngine,
 ) -> None:

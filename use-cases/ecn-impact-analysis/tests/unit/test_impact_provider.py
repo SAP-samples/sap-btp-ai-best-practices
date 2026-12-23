@@ -417,7 +417,7 @@ async def test_provider_close_awaits_native_client(
 def test_factory_builds_native_client_without_sdk_retries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Construct the SAP Gen AI Hub native AsyncOpenAI client with retries disabled."""
+    """Construct the binding-authenticated native client with retries disabled."""
     recorded: dict[str, object] = {}
 
     class FakeAsyncOpenAI:
@@ -431,7 +431,7 @@ def test_factory_builds_native_client_without_sdk_retries(
         async def close(self) -> None:
             """Provide the native asynchronous close contract."""
 
-    monkeypatch.setattr("app.ecn.llm.provider.AsyncOpenAI", FakeAsyncOpenAI)
+    monkeypatch.setattr("app.ecn.llm.provider.create_async_openai_client", FakeAsyncOpenAI)
     provider = create_impact_provider(EcnSettings())
     assert isinstance(provider, NativeImpactProvider)
     assert recorded == {"max_retries": 0}

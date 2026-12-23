@@ -30,6 +30,7 @@ from app.ecn.reference_data.service import (
     artifact_kind_for_dataset,
 )
 from app.ecn.services.blocking_io import run_blocking
+from app.security import AuthenticatedUser, require_user
 
 router = APIRouter()
 
@@ -67,12 +68,14 @@ async def publish_reference_dataset(
     dataset_type: Annotated[ReferenceDatasetType, Form()],
     source_file: Annotated[UploadFile, File()],
     services: Annotated[ServiceContainer, Depends(get_services)],
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
     context_json: Annotated[str, Form(max_length=4000)] = "{}",
 ) -> ReferenceDatasetView:
     """Validate and atomically activate one Settings workbook publication.
 
     No plant is declared: plants are derived from conditional rules and the
-    Plant Code Mapping when ECNs are assessed.
+    Plant Code Mapping when ECNs are assessed. The publication's CREATED_BY is
+    the signed-in user.
     """
     _configured(services)
     assert services.reference_dataset_service is not None
@@ -96,6 +99,7 @@ async def publish_reference_dataset(
             media_type=metadata.media_type,
             content=content,
             context=context,
+            actor_id=user.user_id,
         ),
     )
     return dataset_view(record)

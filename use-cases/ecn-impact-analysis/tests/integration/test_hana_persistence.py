@@ -6,9 +6,8 @@ default so that the CI and unit-test suites do not require live HANA credentials
 
 To run the live tests in an isolated namespace::
 
+    .venv/bin/python scripts/setup_local_bindings.py   # writes vcap-local.json
     RUN_HANA_INTEGRATION_TESTS=1 \\
-        HANA_ADDRESS=<host> HANA_PORT=<port> HANA_USER=<user> \\
-        HANA_PASSWORD=<pass> HANA_ENCRYPT=true \\
         PYTHONPATH=api python -m pytest -q tests/integration/test_hana_persistence.py
 
 Default-skipped run (CI)::
@@ -512,8 +511,7 @@ def test_live_hana_plant_column_upgrade_filter_and_sort() -> None:
        row never matches; ``sort=affected_plants`` puts NULL last.
 
     Run:
-        RUN_HANA_INTEGRATION_TESTS=1 HANA_ADDRESS=... HANA_PORT=... HANA_USER=... \\
-            HANA_PASSWORD=... PYTHONPATH=api .venv/bin/python -m pytest -q \\
+        RUN_HANA_INTEGRATION_TESTS=1 PYTHONPATH=api .venv/bin/python -m pytest -q \\
             tests/integration/test_hana_persistence.py -k plant_column
     """
     from sqlalchemy import inspect

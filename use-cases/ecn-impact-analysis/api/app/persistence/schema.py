@@ -38,6 +38,7 @@ from app.persistence.table_contracts import (
     ColumnContract,
     PersistenceTableNames,
     TableContract,
+    _column_sql,
     build_table_contracts,
     quote_identifier,
     render_create_table,
@@ -402,7 +403,11 @@ def ensure_schema(
     # These optional display and scope fields are approved additive alterations.
     # Validate the remaining contract before any DDL; never repair incompatible data.
     additive = {"material_master_row": "MATERIAL_GROUP_DESCRIPTION", "purchase_info_row": "SUPPLIER_NAME", "reference_dataset": "CONTEXT_JSON", "ecn": "AFFECTED_PLANTS_JSON"}
-    additions = []
+    # Approved in-place widenings: contract key -> (NVARCHAR column, previous
+    # length). The review ACTOR_ID held a 64-char hash of the shared API key;
+    # it now stores the signed-in XSUAA user id (docs/user-authentication.md).
+    widened = {"review": ("ACTOR_ID", 64)}
+    alterations: list[tuple[TableContract, str]] = []
 
     # --- Validation phase: inspect every existing table BEFORE any DDL ------
     # All validation happens in a single connection; DDL follows only if every
@@ -414,20 +419,39 @@ def ensure_schema(
             for contract in contracts
         }
         for contract in contracts:
-            if existing[contract.key]:
-                optional = additive.get(contract.key)
-                columns = {str(c["name"]).upper() for c in inspect(connection).get_columns(contract.name, schema=schema)} if optional else set()
-                if optional and optional not in columns:
-                    validate_table_contract(connection, schema, replace(contract, columns=tuple(c for c in contract.columns if c.name != optional)), table_names)
-                    additions.append((contract, optional))
-                else:
-                    validate_table_contract(connection, schema, contract, table_names)
+            if not existing[contract.key]:
+                continue
+            optional = additive.get(contract.key)
+            widen = widened.get(contract.key)
+            if not optional and not widen:
+                validate_table_contract(connection, schema, contract, table_names)
+                continue
+            reflected = {
+                str(c["name"]).upper(): c
+                for c in inspect(connection).get_columns(contract.name, schema=schema)
+            }
+            accepted = contract
+            if optional and optional not in reflected:
+                accepted = replace(accepted, columns=tuple(c for c in accepted.columns if c.name != optional))
+                alterations.append((contract, f'ADD ("{optional}" {"NCLOB" if optional == "CONTEXT_JSON" else "NVARCHAR(2000)"})'))
+            if widen and widen[0] in reflected and getattr(reflected[widen[0]]["type"], "length", None) == widen[1]:
+                column = next(c for c in contract.columns if c.name == widen[0])
+                accepted = replace(
+                    accepted,
+                    columns=tuple(replace(c, length=widen[1]) if c.name == widen[0] else c for c in accepted.columns),
+                )
+                alterations.append((contract, f"ALTER ({_column_sql(column)})"))
+            # The rest of the table must already match exactly.
+            validate_table_contract(connection, schema, accepted, table_names)
 
-    for contract, column in additions:
+    altered: dict[str, TableContract] = {}
+    for contract, clause in alterations:
         with engine.connect() as connection:
-            column_type = "NCLOB" if column == "CONTEXT_JSON" else "NVARCHAR(2000)"
-            connection.execute(text(f'ALTER TABLE {quote_identifier(contract.name)} ADD ("{column}" {column_type})'))
+            connection.execute(text(f"ALTER TABLE {quote_identifier(contract.name)} {clause}"))
             connection.commit()
+        altered[contract.key] = contract
+    for contract in altered.values():
+        with engine.connect() as connection:
             validate_table_contract(connection, schema, contract, table_names)
 
     # --- Creation phase: one connection per table, each committed individually

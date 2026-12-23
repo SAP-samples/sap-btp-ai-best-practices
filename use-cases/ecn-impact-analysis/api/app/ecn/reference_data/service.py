@@ -58,7 +58,7 @@ class ReferenceUploadRequest:
         file_name: Sanitized original file name.
         media_type: Validated XLSX media type.
         content: Complete bounded workbook bytes.
-        actor_id: Optional opaque actor identifier.
+        actor_id: Optional signed-in user id stored as CREATED_BY.
         context: Source metadata (model range, data group, environment,
             extraction date, coverage, comparison baseline). Plants are not
             declared at upload: they are derived from conditional rules.

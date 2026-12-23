@@ -56,6 +56,7 @@ APPLICATION_GRAPH_IRI = "urn:ecn-impact:graph:ecns"
 """The only production named graph owned by this application."""
 
 _SPARQL_PROCEDURE = "SYS.SPARQL_EXECUTE"
+_SPARQL_JSON_ACCEPT = "Accept: application/sparql-results+json"
 _PROBE_IRI = "urn:ecn-impact:probe:capability"
 _GRAPH_IRI_RE = re.compile(r"^urn:ecn-impact:graph(?::[A-Za-z0-9._-]{1,80})?$")
 _FACT_PAGE_SIZE = 10
@@ -381,7 +382,7 @@ class RdfRepository:
     def _ask(self, connection: Any, query: str) -> bool:
         """Execute one fixed ASK query and return its required boolean result."""
         payload = _sparql_json(
-            self._execute(connection, query, "application/sparql-results+json")
+            self._execute(connection, query, _SPARQL_JSON_ACCEPT)
         )
         try:
             return bool(payload["boolean"])
@@ -395,7 +396,7 @@ class RdfRepository:
     def _select_row(self, connection: Any, query: str) -> dict[str, str] | None:
         """Run one fixed SELECT and return its first literal-binding row, if any."""
         payload = _sparql_json(
-            self._execute(connection, query, "application/sparql-results+json")
+            self._execute(connection, query, _SPARQL_JSON_ACCEPT)
         )
         try:
             bindings = payload["results"]["bindings"]
@@ -429,7 +430,7 @@ class RdfRepository:
             PersistenceStateError: If HANA returns malformed result bindings.
         """
         payload = _sparql_json(
-            self._execute(connection, query, "application/sparql-results+json")
+            self._execute(connection, query, _SPARQL_JSON_ACCEPT)
         )
         try:
             rows = payload["results"]["bindings"]

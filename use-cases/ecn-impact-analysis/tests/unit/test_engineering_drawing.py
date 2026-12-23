@@ -31,11 +31,10 @@ def test_exact_sample_is_advertised_and_served_with_authentication(monkeypatch, 
     client.services.snapshot_service = drawing_service([number])
     fixture, content = FixtureDrawingResolver().resolve(number)
     with client:
-        detail = client.get(f"/api/ecns/{ECN_ID}/object", params={"number": number}, headers={"X-API-Key": "test-api-key"})
+        detail = client.get(f"/api/ecns/{ECN_ID}/object", params={"number": number})
         assert detail.status_code == 200
         assert detail.json()["engineering_drawing"] == {"file_name": fixture.file_name, "media_type": "application/pdf"}
-        assert client.get(f"/api/ecns/{ECN_ID}/drawing", params={"number": number}).status_code == 403
-        drawing = client.get(f"/api/ecns/{ECN_ID}/drawing", params={"number": number}, headers={"X-API-Key": "test-api-key"})
+        drawing = client.get(f"/api/ecns/{ECN_ID}/drawing", params={"number": number})
     assert drawing.status_code == 200
     assert drawing.content == content
     assert drawing.content.startswith(b"%PDF")
@@ -50,10 +49,10 @@ def test_missing_unmatched_and_nonmember_drawings_stay_unavailable(monkeypatch, 
     client.services.snapshot_service = drawing_service(["QKX5525860", "OTHER"], FixtureDrawingResolver(tmp_path))
     with client:
         for number in ("QKX5525860", "OTHER"):
-            detail = client.get(f"/api/ecns/{ECN_ID}/object", params={"number": number}, headers={"X-API-Key": "test-api-key"})
+            detail = client.get(f"/api/ecns/{ECN_ID}/object", params={"number": number})
             assert detail.json()["engineering_drawing"] is None
         for number, code in (("QKX5525860", "DRAWING_NOT_FOUND"), ("OTHER", "DRAWING_NOT_FOUND"),
                              ("QKX5632660", "OBJECT_NOT_FOUND"), ("../drawings/QKX5632660_2_AFS.pdf", "OBJECT_NOT_FOUND")):
-            response = client.get(f"/api/ecns/{ECN_ID}/drawing", params={"number": number}, headers={"X-API-Key": "test-api-key"})
+            response = client.get(f"/api/ecns/{ECN_ID}/drawing", params={"number": number})
             assert response.status_code == 404
             assert response.json()["code"] == code

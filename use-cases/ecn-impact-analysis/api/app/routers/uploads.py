@@ -18,6 +18,7 @@ from app.ecn.models import ArtifactKind
 from app.ecn.services.blocking_io import run_blocking
 from app.ecn.services.ingestion import UploadBytesRequest, UploadFileBytes
 from app.ecn.settings import EcnSettings
+from app.security import AuthenticatedUser, require_user
 
 router = APIRouter()
 
@@ -102,6 +103,7 @@ async def upload_sources(
     ecn_file: Annotated[UploadFile, File()],
     background_tasks: BackgroundTasks,
     services: Annotated[ServiceContainer, Depends(get_services)],
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
     assessment_date: Annotated[date | None, Form()] = None,
     data_group: Annotated[str, Form(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")] = "customer",
 ) -> UploadResponse:
@@ -109,6 +111,7 @@ async def upload_sources(
 
     The response remains a deterministic upload acknowledgment; independently
     tracked summary and drawing jobs run only after publication succeeds.
+    The upload's CREATED_BY is the signed-in user.
     """
     submitted_fields = set((await request.form()).keys())
     extras = submitted_fields - {"request_id", "ecn_file", "assessment_date", "data_group"}
@@ -122,7 +125,12 @@ async def upload_sources(
     upload_request = await build_bounded_upload_request(
         request_id, ecn_file, services.settings
     )
-    upload_request = replace(upload_request, assessment_date=assessment_date, data_group=data_group)
+    upload_request = replace(
+        upload_request,
+        assessment_date=assessment_date,
+        data_group=data_group,
+        actor_id=user.user_id,
+    )
     result = await run_blocking(
         services.ingestion_service.ingest_upload, upload_request
     )

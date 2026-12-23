@@ -9,7 +9,7 @@ The API accepts source files, publishes deterministic ECN/BOM/rule evidence to H
 
 ## Authentication and startup
 
-All `/api` business routes require `X-API-Key`; `/api/health` is public. Authentication uses a constant-time comparison against `API_KEY`. Public errors always use:
+All `/api` business routes require a signed-in user: the SAP Application Router forwards the user's XSUAA token and `require_user` validates it and the `$XSAPPNAME.User` scope ([user-authentication.md](user-authentication.md)). `/api/health` is public; `GET /api/me` returns the caller. Public errors always use:
 
 ```json
 {"code":"ERROR_CODE","message":"Safe message","details":null}
@@ -69,7 +69,9 @@ Reset returns `409` immediately while any job is queued or running. A successful
 ## Error behavior
 
 - `400`: malformed or unacceptable source content and first-upload BOM omissions.
-- `403`: missing or invalid API key.
+- `401`: `AUTH_REQUIRED`, no or expired user token.
+- `403`: `FORBIDDEN`, the user lacks the Role Collection.
+- `503`: `SERVICE_BINDING_UNAVAILABLE`, a service binding is missing or invalid ([service-bindings.md](service-bindings.md)).
 - `404`: missing ECN occurrence or evidence membership.
 - `409`: invalid state transition, active reset conflict, or publication race.
 - `413`: configured upload byte limit exceeded.

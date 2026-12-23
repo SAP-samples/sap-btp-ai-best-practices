@@ -29,7 +29,6 @@ class HistoryServiceFake:
 
 def _client(monkeypatch, active: bool = False) -> TestClient:
     """Build a test app with a configurable reset service."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     services = SimpleNamespace(history_service=HistoryServiceFake(active))
 
     @asynccontextmanager
@@ -47,13 +46,11 @@ def test_history_reset_requires_exact_phrase_and_maps_counts(monkeypatch) -> Non
         rejected = client.request(
             "DELETE",
             "/api/history",
-            headers={"X-API-Key": "test-api-key"},
             json={"confirmation": "reset history"},
         )
         response = client.request(
             "DELETE",
             "/api/history",
-            headers={"X-API-Key": "test-api-key"},
             json={"confirmation": "RESET HISTORY"},
         )
     assert rejected.status_code == 422
@@ -79,7 +76,6 @@ def test_history_reset_returns_conflict_immediately_for_active_work(
         response = client.request(
             "DELETE",
             "/api/history",
-            headers={"X-API-Key": "test-api-key"},
             json={"confirmation": "RESET HISTORY"},
         )
     assert response.status_code == 409

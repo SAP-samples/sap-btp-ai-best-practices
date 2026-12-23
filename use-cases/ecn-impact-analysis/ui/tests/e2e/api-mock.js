@@ -128,6 +128,11 @@ export async function installApiMock(
     const request = route.request();
     const url = new URL(request.url());
     const method = request.method();
+    // Identity for the shell header; local mode shows no profile menu.
+    if (method === "GET" && url.pathname === "/api/me") {
+      await route.fulfill({ json: { user_id: "local-developer", display_name: "Local Developer", sign_in_required: false } });
+      return;
+    }
     state.requests.push({ method, path: url.pathname, search: url.search });
 
     if (method === "POST" && url.pathname === "/api/uploads") {

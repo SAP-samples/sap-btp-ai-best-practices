@@ -126,6 +126,10 @@ lerna-debug.log
 
 # VS Code
 .vscode/
+# Source data stays private; only the anonymized mirror is published.
+# data/anonymization/ (private config, mapping.json) stays ignored.
+data/*
+!data/anonymized/
 ui/test-output/
 .DS_Store
 .superpowers/
@@ -135,3 +139,11 @@ ui/test-output/
 .pi/
 .agents/
 one-pager/.tools/*
+# Local service credentials written by scripts/setup_local_bindings.py (mode 0600)
+vcap-local.json
+.vcap-local.json.*
+
+# SAP Application Router: built UI copied by deploy.sh, local credentials
+approuter/resources/
+approuter/node_modules/
+approuter/default-env.json

@@ -112,7 +112,6 @@ class RecordingAssistantService:
 
 def _client(monkeypatch):
     """Build a same-loop app with a recording repository and no production factories."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     repository = RecordingEcnRepository()
     services = SimpleNamespace(
         ecn_repository=repository,
@@ -156,7 +155,7 @@ def test_detail_returns_verified_outgoing_references(monkeypatch):
 
     repository.get_linked_ecns = resolve
     with client:
-        response = client.get(f"/api/ecns/{record.ecn.ecn_row_id}", headers={"X-API-Key": "test-api-key"})
+        response = client.get(f"/api/ecns/{record.ecn.ecn_row_id}")
     assert response.status_code == 200
     assert response.json()["linked_ecns"] == [
         {"ecn_number": "ECN12345", "ecn_row_id": ECN_ID},
@@ -165,18 +164,17 @@ def test_detail_returns_verified_outgoing_references(monkeypatch):
     assert calls == [record]
 
 
-def test_list_requires_api_key_and_returns_exact_validated_page(monkeypatch) -> None:
-    """Protect reads and pass the allowlisted query model to the repository."""
+def test_list_returns_exact_validated_page(monkeypatch) -> None:
+    """Pass the allowlisted query model to the repository.
+
+    Sign-in protection of every route is covered by tests/unit/test_security.py.
+    """
     client, repository = _client(monkeypatch)
     with client:
-        denied = client.get("/api/ecns")
         response = client.get(
             "/api/ecns?page=2&page_size=10&sort=ecn_number&order=asc&has_warnings=true",
-            headers={"X-API-Key": "test-api-key"},
         )
 
-    assert denied.status_code == 403
-    assert set(denied.json()) == {"code", "message", "details"}
     assert response.status_code == 200
     assert response.json() == {
         "items": [],
@@ -197,7 +195,6 @@ def test_list_accepts_inbox_analysis_groups(monkeypatch, group) -> None:
         response = client.get(
             "/api/ecns",
             params={"analysis_state": group, "query": "shaft", "page": 2},
-            headers={"X-API-Key": "test-api-key"},
         )
     assert response.status_code == 200
     assert repository.queries[0].analysis_state.value == group
@@ -211,7 +208,6 @@ def test_evidence_route_accepts_real_deterministic_non_uuid_ids(monkeypatch) -> 
     with client:
         response = client.get(
             f"/api/ecns/{ECN_ID}/evidence/E-0123456789abcdef",
-            headers={"X-API-Key": "test-api-key"},
         )
 
     assert response.status_code == 404
@@ -224,7 +220,6 @@ def test_grouped_evidence_route_returns_one_bounded_business_section(monkeypatch
     with client:
         response = client.get(
             f"/api/ecns/{ECN_ID}/evidence?section=data_quality&page=2&page_size=10",
-            headers={"X-API-Key": "test-api-key"},
         )
 
     assert response.status_code == 200
@@ -242,10 +237,9 @@ def test_grouped_evidence_route_returns_one_bounded_business_section(monkeypatch
 def test_unknown_sort_and_invalid_row_uuid_use_safe_422_envelope(monkeypatch) -> None:
     """Normalize framework validation failures without echoing submitted values."""
     client, _repository = _client(monkeypatch)
-    headers = {"X-API-Key": "test-api-key"}
     with client:
-        bad_sort = client.get("/api/ecns?sort=drop-table", headers=headers)
-        bad_uuid = client.get("/api/ecns/not-a-uuid", headers=headers)
+        bad_sort = client.get("/api/ecns?sort=drop-table")
+        bad_uuid = client.get("/api/ecns/not-a-uuid")
 
     for response in (bad_sort, bad_uuid):
         assert response.status_code == 422
@@ -257,10 +251,9 @@ def test_unknown_sort_and_invalid_row_uuid_use_safe_422_envelope(monkeypatch) ->
 def test_rdf_projection_status_and_retry_are_scoped_to_the_route_ecn(monkeypatch) -> None:
     """Expose safe status and schedule retry from the selected route identity alone."""
     client, _repository = _client(monkeypatch)
-    headers = {"X-API-Key": "test-api-key"}
     with client:
-        status = client.get(f"/api/ecns/{ECN_ID}/rdf-projection", headers=headers)
-        retry = client.post(f"/api/ecns/{ECN_ID}/rdf-projection/retry", headers=headers)
+        status = client.get(f"/api/ecns/{ECN_ID}/rdf-projection")
+        retry = client.post(f"/api/ecns/{ECN_ID}/rdf-projection/retry")
 
     assert status.status_code == 200
     assert status.json()["status"] == "FAILED"
@@ -275,7 +268,6 @@ def test_chat_is_gated_when_the_selected_rdf_projection_is_non_current(monkeypat
     with client:
         response = client.post(
             f"/api/ecns/{ECN_ID}/chat",
-            headers={"X-API-Key": "test-api-key"},
             json={"assessment_id": ECN_ID, "message": "Who requested this?"},
         )
 
@@ -289,13 +281,11 @@ def test_global_chat_calls_the_assistant_without_an_ecn_and_validates_input(monk
     with client:
         response = client.post(
             "/api/chat",
-            headers={"X-API-Key": "test-api-key"},
             json={"message": "Which ECNs have high impact?", "history": [{"role": "user", "content": "hi"}]},
         )
-        empty = client.post("/api/chat", headers={"X-API-Key": "test-api-key"}, json={"message": "  "})
+        empty = client.post("/api/chat", json={"message": "  "})
         foreign = client.post(
             "/api/chat",
-            headers={"X-API-Key": "test-api-key"},
             json={"message": "Hi", "assessment_id": ECN_ID},
         )
 

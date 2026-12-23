@@ -81,7 +81,8 @@ state["saved"] = True
 writes `ECN_IMPACT_REVIEW`. The review route `POST /api/ecns/{id}/reviews` and
 the tool both use it. It checks the snapshot identity, refuses `ACCEPTED` with
 `ECN_ACCEPT_BLOCKED` (409) while a new part has no price, stores the row, and
-returns the history. The chat route hashes the caller's `X-API-Key` into
+returns the history. The chat route stores the signed-in user's id (validated
+XSUAA token, see [user-authentication.md](user-authentication.md)) in
 `ACTOR_ID`, exactly as the review route does.
 
 The chat response carries `review_saved`. When it is true,

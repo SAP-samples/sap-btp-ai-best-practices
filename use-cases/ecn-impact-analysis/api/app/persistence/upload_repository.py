@@ -384,7 +384,7 @@ def _validate_publication(publication: UploadPublication) -> None:
        and nonnegative; job IDs are canonical UUIDs; evidence belongs to the
        ECN and its context IDs match every publication artifact.
     6. ``IMPORTED_ECN_COUNT`` equals ``len(publication.ecns)`` (implicit).
-    7. ``actor_id``, when present, is at most 64 characters.
+    7. ``actor_id``, when present, is at most 128 characters (CREATED_BY).
 
     Args:
         publication: The full upload command record to validate.
@@ -504,9 +504,10 @@ def _validate_publication(publication: UploadPublication) -> None:
             )
 
     # Invariant 7: actor_id length.
-    if publication.actor_id is not None and len(publication.actor_id) > 64:
+    # CREATED_BY is NVARCHAR(128); it holds the signed-in user id.
+    if publication.actor_id is not None and len(publication.actor_id) > 128:
         raise ValueError(
-            f"actor_id must be at most 64 characters; "
+            f"actor_id must be at most 128 characters; "
             f"got {len(publication.actor_id)} characters"
         )
 

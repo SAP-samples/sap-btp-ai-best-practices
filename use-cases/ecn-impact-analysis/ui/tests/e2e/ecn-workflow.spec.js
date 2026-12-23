@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { installApiMock } from "./api-mock.js";
 
-const fullEcnFile = fileURLToPath(new URL("../../../data/new_16-09/ECN_full.json", import.meta.url));
+const fullEcnFile = fileURLToPath(new URL("../../../data/anonymized/new_16-09/ECN_full.json", import.meta.url));
 
 test("real JSON selection, direct generation, evidence, retry, and reset work end to end", async ({ page }) => {
   test.skip(!existsSync(fullEcnFile), "The optional ECN acceptance fixture is not available in this checkout.");

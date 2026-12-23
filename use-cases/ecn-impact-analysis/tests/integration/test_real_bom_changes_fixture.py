@@ -28,7 +28,7 @@ from app.ecn.rules.models import RuleArtifactMetadata
 from app.ecn.rules.plant_scope import build_vc_index
 
 pytestmark = pytest.mark.development_fixture
-DATA = Path(os.environ.get("DEVELOPMENT_FIXTURE_DIR", str(Path(__file__).resolve().parents[2] / "data"))).resolve()
+DATA = Path(os.environ.get("DEVELOPMENT_FIXTURE_DIR", str(Path(__file__).resolve().parents[2] / "data" / "anonymized"))).resolve()
 BOM_PATH = DATA / "EBOM MBOM_Q900V_04.09.2026.xlsx"
 ECN_PATH = DATA / "new_16-09" / "ECN_full.json"
 RULES_PATH = next(DATA.glob("R*gles*conditionnelles*.xlsx"), DATA / "missing-rules.xlsx")
@@ -148,7 +148,7 @@ def _lines(sources, number):
 def test_raw_only_rows_are_the_measured_489_with_11_on_published_json_ecns(sources):
     """The twin logic finds exactly the measured 130%-only material rows on the workbook.
 
-    The published ECN export (data) keeps 11 of the 557 source ECNs, so
+    The published ECN export (data/anonymized) keeps 11 of the 557 source ECNs, so
     11 of the 489 rows belong to an ECN present in that JSON (60 on the full export).
     """
     rows, ecns, _dataset, _context = sources

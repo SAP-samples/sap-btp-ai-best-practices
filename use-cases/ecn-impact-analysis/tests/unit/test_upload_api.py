@@ -163,7 +163,6 @@ async def test_automatic_scheduling_starts_summary_and_exact_ecn_material_fixtur
 
 def _upload_client(monkeypatch, created: bool):
     """Return a test client and fakes for one upload result kind."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     ingestion = IngestionServiceFake(created)
     runtime = UploadRuntimeFake()
     projection = ProjectionRuntimeFake()
@@ -202,7 +201,6 @@ def test_upload_returns_committed_representation_and_automatically_starts_summar
     with client:
         response = client.post(
             "/api/uploads",
-            headers={"X-API-Key": "test-api-key"},
             data={"request_id": str(REQUEST_ID)},
             files={
                 "ecn_file": ("changes.json", b"{}", "application/json"),
@@ -212,6 +210,8 @@ def test_upload_returns_committed_representation_and_automatically_starts_summar
     assert response.json()["created"] is created
     assert response.json()["upload_id"] == UPLOAD_ID
     assert len(ingestion.requests) == 1
+    # CREATED_BY is the validated caller (AUTH_MODE=local in unit tests).
+    assert ingestion.requests[0].actor_id == "local-developer"
     assert runtime.batches == ([(JOB_ID,)] if created else [])
     assert projection.batches == ([(ECN_ROW_ID,)] if created else [])
 
@@ -222,7 +222,6 @@ def test_upload_contract_rejects_legacy_bom_file(monkeypatch) -> None:
     with client:
         response = client.post(
             "/api/uploads",
-            headers={"X-API-Key": "test-api-key"},
             data={"request_id": str(REQUEST_ID)},
             files={
                 "ecn_file": ("changes.json", b"{}", "application/json"),

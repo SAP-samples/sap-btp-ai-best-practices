@@ -73,7 +73,8 @@ The callout is only created when the card is given the header badges
    `ECN_ACCEPT_BLOCKED`.
 3. One row is appended to the HANA review table. The table has these columns:
    `REVIEW_ID, ECN_ROW_ID, EVIDENCE_HASH, SNAPSHOT_VERSION, REVIEWER, ACTOR_ID
-   (sha256 of the API key), OUTCOME, COMMENTS, CREATED_AT`.
+   (signed-in user id from the validated token; older rows hold a sha256 of the
+   former shared API key), OUTCOME, COMMENTS, CREATED_AT`.
    - Rows are never overwritten.
    - Replaying the same `request_id` with the same content is a no-op.
    - Reusing it with different content returns 409.

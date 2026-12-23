@@ -1,3 +1,5 @@
 .venv
 venv/
 __pycache__
+vcap-local.json
+.vcap-local.json.*

@@ -5,8 +5,15 @@ workbook through the same Settings endpoint the UI uses, then imports only the
 requested ECN numbers from a JSON export. All data lands in HANA through the
 API, so table creation and validation stay identical to the UI flow.
 
+Authentication: the target API identifies the caller like the UI does
+(docs/user-authentication.md). Run it against a local API started with
+``AUTH_MODE=local`` (no credential needed; rows are attributed to
+``local-developer``), or pass a signed-in user's XSUAA access token with
+``--bearer-token`` / ``ECN_API_BEARER_TOKEN`` to call an API that validates
+tokens. The token is sent only as an ``Authorization`` header and never printed.
+
 Examples:
-    # API running locally on port 8000, key taken from API_KEY or api/.env
+    # API running locally on port 8000 with AUTH_MODE=local
     .venv/bin/python scripts/publish_reference_datasets.py \
         --manifest scripts/manifests/q900v-2026-09.json
 
@@ -17,7 +24,7 @@ Examples:
     # Assess BOM usage as of a specific date and target another API
     .venv/bin/python scripts/publish_reference_datasets.py \
         --manifest scripts/manifests/q900v-2026-09.json \
-        --api-url http://127.0.0.1:8001 --api-key ... --assessment-date 2026-09-24
+        --api-url http://127.0.0.1:8001 --assessment-date 2026-09-24
 """
 
 import argparse
@@ -42,12 +49,16 @@ def parse_args(argv=None):
         argv: Optional argument list (defaults to sys.argv).
 
     Returns:
-        argparse.Namespace with manifest, api_url, api_key, skip flags and assessment_date.
+        argparse.Namespace with manifest, api_url, bearer_token, skip flags and assessment_date.
     """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--manifest", required=True, type=Path, help="Manifest JSON path")
     parser.add_argument("--api-url", default=os.getenv("ECN_API_URL", "http://127.0.0.1:8000"))
-    parser.add_argument("--api-key", default=os.getenv("API_KEY"), help="X-API-Key value (default: API_KEY env or api/.env)")
+    parser.add_argument(
+        "--bearer-token",
+        default=os.getenv("ECN_API_BEARER_TOKEN"),
+        help="XSUAA user access token (default: ECN_API_BEARER_TOKEN); omit for a local AUTH_MODE=local API",
+    )
     parser.add_argument("--skip-datasets", action="store_true", help="Do not publish workbooks")
     parser.add_argument("--skip-ecns", action="store_true", help="Do not import ECNs")
     parser.add_argument("--assessment-date", default="", help="BOM usage date (YYYY-MM-DD); blank = upload date")
@@ -103,6 +114,11 @@ def publish(manifest, client, args):
             files = {"ecn_file": ("selected-ecns.json", select_ecns(path, item["numbers"]), "application/json")}
             response = client.post("/api/uploads", data=data, files=files)
             label = "ECNs " + ", ".join(item["numbers"])
+        if response.status_code in (401, 403):
+            sys.exit(
+                f"{label} failed: HTTP {response.status_code}. Start the local API with AUTH_MODE=local "
+                "or pass --bearer-token for an API that validates sign-in."
+            )
         if response.status_code >= 300:
             sys.exit(f"{label} failed: HTTP {response.status_code} {response.text[:800]}")
         results.append((label, response.json()))
@@ -111,14 +127,13 @@ def publish(manifest, client, args):
 
 def main(argv=None):
     """Run the publication and print a short per-file report."""
-    # Same key file the API reads; parsed by python-dotenv, never shell-sourced.
+    # Non-secret settings only (e.g. ECN_API_URL); parsed by python-dotenv, never shell-sourced.
     load_dotenv(ROOT / "api/.env")
     args = parse_args(argv)
-    if not args.api_key:
-        sys.exit("Provide --api-key or set API_KEY.")
+    headers = {"Authorization": f"Bearer {args.bearer_token}"} if args.bearer_token else {}
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     # Large workbooks are parsed and written to HANA synchronously by the API.
-    with httpx.Client(base_url=args.api_url, headers={"X-API-Key": args.api_key}, timeout=900) as client:
+    with httpx.Client(base_url=args.api_url, headers=headers, timeout=900) as client:
         for label, body in publish(manifest, client, args):
             detail = body.get("dataset_id") or body.get("upload", {}).get("upload_id") or ""
             print(f"{label}: ok {detail}")

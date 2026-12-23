@@ -21,9 +21,17 @@ The application is review-first: the AI never takes a decision on its own, and a
 ```text
 Browser (UI5 Web Components)
         |
-        |  HTTPS + X-API-Key
+        |  HTTPS, session cookie (no credential in the browser)
+        v
+SAP Application Router (Cloud Foundry)
+   |-- SAP BTP sign-in (XSUAA), Role Collection check, CSRF
+   |-- serves the built UI
+        |
+        |  /api/*  + Authorization: Bearer <user JWT>
         v
 FastAPI backend (Cloud Foundry)
+   |-- validates the JWT and the $XSAPPNAME.User scope (sap-xssec)
+   |-- reads AI Core / HANA credentials from service bindings
    |-- ECN intake and evidence builder (deterministic)
    |-- Analysis jobs (SAP Generative AI Hub)
    |-- ECN Assistant chat (tool-calling agent)
@@ -47,7 +55,7 @@ SAP HANA Cloud
 | ECN domain | `api/app/ecn/` | Intake, evidence, rules, LLM prompts, assistant tools, RDF projection |
 | Drawing feasibility | `api/app/drawing_feasibility/` | Pipe-drawing assessment service and policy files |
 | Persistence | `api/app/persistence/` | HANA schema, repositories, codecs |
-| Sample data | `data/` | Fictitious, consistent dataset (BOM, rules, master data, ECN export) |
+| Sample data | `data/anonymized/` | Fictitious, consistent dataset (BOM, rules, master data, ECN export) |
 | Scripts | `scripts/` | Publish the sample datasets, import rules, anonymization tool |
 | Tests | `tests/`, `ui/tests/` | Python unit and integration tests, UI unit tests |
 | Docs | `docs/` | One file per feature; start at [docs/README.md](docs/README.md) |
@@ -64,21 +72,68 @@ All model calls go through SAP AI Core. The evidence snapshot is deterministic; 
 ## Prerequisites
 
 - Python 3.12 and Node.js 20.19+
-- An SAP AI Core service key with the models above deployed
+- An SAP AI Core service instance with the models above deployed
 - An SAP HANA Cloud user that can create tables in its schema
-- Cloud Foundry CLI (for deployment only)
+- An SAP Cloud Logging service instance in the same space. Both manifests bind
+  it, and `cf push` fails when it is missing. The app only writes JSON log
+  lines that the log drain collects; no code reads its credentials.
+- Cloud Foundry CLI, logged in to the space in `services.json` (local credentials and deployment)
 
 ## Getting started
+
+### 0. Point `services.json` at your landscape
+
+`services.json` at the repository root is edited by hand; no script generates
+it. It holds names only, never credentials. `deploy.sh`,
+`scripts/setup_local_bindings.py` and `tests/unit/test_deployment_config.py`
+read it. Before the first run, replace the values with the ones of your
+Cloud Foundry space:
+
+| Field | Meaning | Change it? |
+|---|---|---|
+| `target.api`, `target.org`, `target.space` | CF API endpoint, org and space you deploy to. The scripts stop when `cf target` shows something else. | Yes |
+| `services.<kind>.name` | CF service instance name | Yes, to your instance names |
+| `services.aicore.key` | Service key that `setup_local_bindings.py` creates on first use to read the AI Core credentials | Optional |
+| `label`, `tags`, `local`, `deployments`, the `<kind>` keys | How the API finds each binding and which deployment uses it | No |
+
+Kinds: `aicore` (managed SAP AI Core), `hana` (user-provided service with the
+HANA credentials, tag `hana`), `cloud-logging`, `xsuaa` (private deployment
+only) and `public-proxy` (public showcase only).
+
+If you rename an instance, change the same name in the `services:` lists of
+`manifest.yaml` and `manifest-public.yaml`; the deployment-config test checks
+that the manifests and `services.json` agree. App names and routes in the
+manifests must be unique on the CF domain, so change them too when you deploy
+into another landscape.
+
+Creating the instances:
+
+- `aicore`: your existing SAP AI Core instance.
+- `hana`: put `HANA_ADDRESS`, `HANA_PORT`, `HANA_USER` and `HANA_PASSWORD`
+  in `api/.env` for a moment, run
+  `.venv/bin/python scripts/setup_local_bindings.py hana-ups`, then remove
+  those lines from `api/.env` again.
+- `cloud-logging`: `cf create-service cloud-logging <plan> "<name>"`, with a
+  plan your account is entitled to (`cf marketplace -e cloud-logging`).
+- `xsuaa` and `public-proxy`: created by `./deploy.sh` and
+  `./deploy.sh public`; nothing to do.
 
 ### 1. Configure
 
 ```bash
 cp api/.env.example api/.env
 cp ui/.env.example ui/.env
+.venv/bin/python scripts/setup_local_bindings.py
 ```
 
-- `api/.env`: fill in `AICORE_*`, `HANA_*` and a random `API_KEY` (for example `openssl rand -hex 32`).
-- `ui/.env`: set `VITE_API_BASE_URL=http://127.0.0.1:8000` and `VITE_API_KEY` to the same value as `API_KEY`.
+- `api/.env` and `ui/.env` hold only non-secret settings. `AUTH_MODE=local`
+  runs the API as the fixed user `local-developer`, without BTP sign-in.
+  Each `.env.example` explains its variables; `approuter/.env.example`
+  documents the Application Router variables that the manifests set.
+- `setup_local_bindings.py` writes the gitignored `vcap-local.json` with the
+  AI Core and HANA credentials of the Cloud Foundry service instances listed in
+  `services.json` (nothing is printed). See
+  [docs/service-bindings.md](docs/service-bindings.md).
 
 ### 2. Start the API
 
@@ -109,7 +164,7 @@ Open the URL that Vite prints (default http://localhost:5173).
 With the API running, from the repository root:
 
 ```bash
-api/.venv/bin/python scripts/publish_reference_datasets.py --manifest scripts/manifests/q900v-2026-09.json
+.venv/bin/python scripts/publish_reference_datasets.py --manifest scripts/manifests/q900v-2026-09.json
 ```
 
 This publishes the BOM, configuration rules, material master, purchase info and stock workbooks, and imports the two demonstration ECNs `ECN345274` and `ECN346863`. See [docs/reference-datasets.md](docs/reference-datasets.md).
@@ -117,24 +172,47 @@ This publishes the BOM, configuration rules, material master, purchase info and 
 ## Tests
 
 ```bash
-PYTHONPATH=api api/.venv/bin/python -m pytest -q
+PYTHONPATH=api .venv/bin/python -m pytest -q
 npm test --prefix ui
+node --test approuter/tests/*.test.js
+bash tests/test_deploy_ui_build.sh
 ```
 
 Tests that need live HANA or AI Core credentials are marked `hana_live` and `llm_live` and are skipped unless enabled. See [docs/ecn-impact-testing.md](docs/ecn-impact-testing.md).
 
 ## Deployment to SAP BTP Cloud Foundry
 
-1. Change the app names and routes in `manifest.yaml`.
-2. Log in: `cf login -a <API_ENDPOINT> --sso`
-3. Install the UI dependencies: `npm install --prefix ui`
-4. Run `./deploy.sh`. It generates a new API key, builds the UI locally with it, and pushes the API and the static UI.
+1. Log in: `cf login -a <API_ENDPOINT> --sso` (the target in `services.json`).
+2. One time: create the service instances listed in `services.json`
+   (see [step 0](#0-point-servicesjson-at-your-landscape)), including the HANA
+   user-provided service through
+   `.venv/bin/python scripts/setup_local_bindings.py hana-ups`.
+3. Install the UI dependencies: `npm install --prefix ui`.
+4. Run `./deploy.sh` (same as `./deploy.sh private`). It checks the services, creates or updates the XSUAA
+   instance from `xs-security.json`, builds the UI into `approuter/resources`
+   and pushes the API and the Application Router. No secret is read or
+   generated.
+5. Grant access: assign the Role Collection `ecn-impact-analysis-dashboard_User`
+   to each user (`btp assign security/role-collection ...`).
 
-Build details: [docs/cf-local-ui-build.md](docs/cf-local-ui-build.md).
+### Public showcase (no sign-in)
+
+`./deploy.sh public` deploys an open demo next to the private apps
+(`manifest-public.yaml`, original app names `ecn-impact-analysis-dashboard-new`
+and `ecn-impact-analysis-dashboard-api-new`). Anyone with the URL can use every
+operation on the same HANA data, so the script asks you to type `public`
+first. Single-use tickets in the Application Router, a server-side proxy
+credential and an API allowlist keep direct and scripted calls out. Stop the
+public apps after each demo. See [docs/public-access.md](docs/public-access.md).
+
+Details: [docs/user-authentication.md](docs/user-authentication.md),
+[docs/public-access.md](docs/public-access.md),
+[docs/service-bindings.md](docs/service-bindings.md),
+[docs/cf-local-ui-build.md](docs/cf-local-ui-build.md).
 
 ## Sample data
 
-`data/` is an anonymized copy of the source extraction the application was built with. All company names, plants, brands, part numbers and people are fictitious and consistent across files. How the data and code were anonymized is described in [docs/anonymization.md](docs/anonymization.md).
+`data/anonymized/` is an anonymized copy of the source extraction the application was built with. All company names, plants, brands, part numbers and people are fictitious and consistent across files. How the data and code were anonymized is described in [docs/anonymization.md](docs/anonymization.md).
 
 ## Limitations
 

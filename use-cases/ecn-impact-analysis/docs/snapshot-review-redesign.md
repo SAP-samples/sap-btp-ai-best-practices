@@ -120,7 +120,7 @@ agent ⇄ tools → END`, with unused A2A/MCP/attachments omitted. The former pl
 helpers remain only for legacy compatibility; production summary execution invokes
 `build_synthesis_projection` and a single final stage.
 
-Example HTTP actions (all require the configured API key):
+Example HTTP actions (all require a signed-in user, see [user-authentication.md](user-authentication.md)):
 
 ```http
 POST /api/uploads

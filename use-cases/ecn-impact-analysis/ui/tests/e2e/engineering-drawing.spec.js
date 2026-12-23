@@ -78,7 +78,8 @@ for (const width of [1280, 390]) {
         engineering_drawing: { file_name: `${number}_2_AFS.pdf`, media_type: "application/pdf" } } });
     });
     await page.route(`**/api/ecns/${rowId}/drawing?**`, route => {
-      expect(route.request().headers()["x-api-key"]).toBe("e2e-test-key");
+      // No credential is ever sent by the browser (docs/user-authentication.md).
+      expect(route.request().headers()["x-api-key"]).toBeUndefined();
       const number = new URL(route.request().url()).searchParams.get("number");
       expect(samples).toContain(number);
       drawingReads.push(number);

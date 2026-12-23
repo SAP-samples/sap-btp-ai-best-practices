@@ -105,7 +105,7 @@ def test_preflight_reports_missing_configuration_without_network_calls() -> None
     """Return one safe configuration state when OAuth values are incomplete."""
     session = FakeSession([])
     service = ProviderStatusService(
-        AiCorePreflightConfig.from_environ({"LLM_MODEL": "gpt-5.4"}),
+        AiCorePreflightConfig.from_binding({"LLM_MODEL": "gpt-5.4"}),
         session=session,
     )
     result = service.check()
@@ -225,7 +225,7 @@ def test_status_read_does_not_trigger_a_preflight() -> None:
 def test_generation_blocker_uses_oauth_before_model_status() -> None:
     """Classify missing credentials before the uninspected model placeholder."""
     service = ProviderStatusService(
-        AiCorePreflightConfig.from_environ({"LLM_MODEL": "gpt-5.4"}),
+        AiCorePreflightConfig.from_binding({"LLM_MODEL": "gpt-5.4"}),
         session=FakeSession([]),
     )
     service.check()
@@ -259,9 +259,8 @@ def test_generation_blocker_clears_when_text_model_is_running() -> None:
 
 def test_provider_status_endpoints_read_cache_and_trigger_check(monkeypatch) -> None:
     """Expose a read-only cached GET and an explicit checking POST."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     service = ProviderStatusService(
-        AiCorePreflightConfig.from_environ({"LLM_MODEL": "gpt-5.4"}),
+        AiCorePreflightConfig.from_binding({"LLM_MODEL": "gpt-5.4"}),
         session=FakeSession([]),
     )
 
@@ -270,10 +269,9 @@ def test_provider_status_endpoints_read_cache_and_trigger_check(monkeypatch) -> 
         """Yield the provider-status service required by these routes."""
         yield SimpleNamespace(provider_status_service=service)
 
-    headers = {"X-API-Key": "test-api-key"}
     with TestClient(create_app(service_lifespan_factory=lifespan)) as client:
-        cached = client.get("/api/provider-status", headers=headers)
-        checked = client.post("/api/provider-status/check", headers=headers)
+        cached = client.get("/api/provider-status")
+        checked = client.post("/api/provider-status/check")
     assert cached.status_code == 200
     assert cached.json()["oauth"]["status"] == "NOT_CHECKED"
     assert checked.status_code == 200
@@ -284,7 +282,6 @@ def test_successful_status_check_requeues_and_schedules_provider_blocked_jobs(
     monkeypatch,
 ) -> None:
     """Resume held analysis jobs only after the configured text model is available."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     service = ProviderStatusService(
         _config(),
         session=FakeSession(
@@ -325,7 +322,6 @@ def test_successful_status_check_requeues_and_schedules_provider_blocked_jobs(
     with TestClient(create_app(service_lifespan_factory=lifespan)) as client:
         checked = client.post(
             "/api/provider-status/check",
-            headers={"X-API-Key": "test-api-key"},
         )
     assert checked.status_code == 200
     assert repository.calls == 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -13,6 +14,12 @@ import requests
 from pydantic import BaseModel, ConfigDict
 
 from app.ecn.settings import DEFAULT_LLM_MODEL
+from app.integrations.service_bindings import (
+    BindingConfigurationError,
+    get_aicore_credentials,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderAvailability(StrEnum):
@@ -93,19 +100,39 @@ class AiCorePreflightConfig:
     llm_model: str = DEFAULT_LLM_MODEL
 
     @classmethod
-    def from_environ(
+    def from_binding(
         cls, environ: Mapping[str, str] | None = None
     ) -> "AiCorePreflightConfig":
-        """Load only required AI Core fields from an environment mapping."""
+        """Load the AI Core credentials from the bound ``aicore`` service.
+
+        Credentials come from :func:`app.integrations.service_bindings.get_aicore_credentials`
+        (Cloud Foundry ``VCAP_SERVICES``, or ``vcap-local.json`` on a laptop).
+        A missing or malformed binding does not raise: it yields blank fields,
+        so :attr:`complete` is False and the status reads
+        ``CONFIGURATION_MISSING`` instead of crashing the API at startup.
+
+        Args:
+            environ: Optional mapping for the non-secret ``LLM_MODEL`` setting;
+                defaults to ``os.environ``.
+
+        Returns:
+            Preflight configuration with secrets hidden from ``repr``.
+        """
         source = os.environ if environ is None else environ
+        llm_model = source.get("LLM_MODEL", DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+        try:
+            credentials = get_aicore_credentials()
+        except BindingConfigurationError as error:
+            # The message names the missing key only, never a credential value.
+            logger.warning("AI Core binding unavailable for preflight: %s", error)
+            return cls("", "", "", "", "", llm_model)
         return cls(
-            auth_url=source.get("AICORE_AUTH_URL", "").strip(),
-            client_id=source.get("AICORE_CLIENT_ID", "").strip(),
-            client_secret=source.get("AICORE_CLIENT_SECRET", "").strip(),
-            base_url=source.get("AICORE_BASE_URL", "").strip().rstrip("/"),
-            resource_group=source.get("AICORE_RESOURCE_GROUP", "").strip(),
-            llm_model=source.get("LLM_MODEL", DEFAULT_LLM_MODEL).strip()
-            or DEFAULT_LLM_MODEL,
+            auth_url=credentials.auth_url,
+            client_id=credentials.client_id,
+            client_secret=credentials.client_secret,
+            base_url=credentials.base_url.rstrip("/"),
+            resource_group=credentials.resource_group,
+            llm_model=llm_model,
         )
 
     @property

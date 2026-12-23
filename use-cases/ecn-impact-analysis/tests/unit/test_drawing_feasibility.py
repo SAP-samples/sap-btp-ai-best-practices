@@ -516,7 +516,6 @@ class _DrawingServiceFake:
 
 def test_drawing_route_returns_transient_safe_report(monkeypatch) -> None:
     """Expose a protected multipart endpoint independent from ECN ingestion."""
-    monkeypatch.setenv("API_KEY", "drawing-test-key")
     drawing_service = _DrawingServiceFake()
 
     @asynccontextmanager
@@ -528,7 +527,6 @@ def test_drawing_route_returns_transient_safe_report(monkeypatch) -> None:
     with TestClient(app) as client:
         response = client.post(
             "/api/drawing-feasibility/assessments",
-            headers={"X-API-Key": "drawing-test-key"},
             files={"drawing_file": ("drawing.png", b"\x89PNG\r\n\x1a\nsynthetic", "image/png")},
         )
 
@@ -542,7 +540,6 @@ def test_drawing_route_returns_transient_safe_report(monkeypatch) -> None:
 
 def test_drawing_route_rejects_extra_multipart_fields(monkeypatch) -> None:
     """Keep the transport contract to exactly one transient drawing file."""
-    monkeypatch.setenv("API_KEY", "drawing-test-key")
     drawing_service = _DrawingServiceFake()
 
     @asynccontextmanager
@@ -554,7 +551,6 @@ def test_drawing_route_rejects_extra_multipart_fields(monkeypatch) -> None:
     with TestClient(app) as client:
         response = client.post(
             "/api/drawing-feasibility/assessments",
-            headers={"X-API-Key": "drawing-test-key"},
             data={"unexpected": "metadata"},
             files={"drawing_file": ("drawing.png", b"\x89PNG\r\n\x1a\nsynthetic", "image/png")},
         )
@@ -566,7 +562,6 @@ def test_drawing_route_rejects_extra_multipart_fields(monkeypatch) -> None:
 
 def test_drawing_route_rejects_invalid_signature(monkeypatch) -> None:
     """Reject deceptive upload content before it reaches the assessment service."""
-    monkeypatch.setenv("API_KEY", "drawing-test-key")
     drawing_service = _DrawingServiceFake()
 
     @asynccontextmanager
@@ -578,7 +573,6 @@ def test_drawing_route_rejects_invalid_signature(monkeypatch) -> None:
     with TestClient(app) as client:
         response = client.post(
             "/api/drawing-feasibility/assessments",
-            headers={"X-API-Key": "drawing-test-key"},
             files={"drawing_file": ("drawing.pdf", b"not a pdf", "application/pdf")},
         )
 

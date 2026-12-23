@@ -19,6 +19,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from gen_ai_hub.proxy.langchain.openai import ChatOpenAI as SAPChatOpenAI
+from app.integrations.ai_core import get_genai_proxy_client
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -225,7 +226,10 @@ class AgentRuntime:
         Returns:
             A lazy LangChain-compatible Responses model.
         """
+        # proxy_client: credentials come from the AI Core service binding,
+        # never from AICORE_* environment variables.
         return ResponsesChatModel(
+            proxy_client=get_genai_proxy_client(),
             proxy_model_name=model_name or self.model_name,
             use_responses_api=True,
             max_completion_tokens=3000,
@@ -257,7 +261,7 @@ class AgentRuntime:
             ecn_row_id: ECN open on the detail page, or ``None`` for the
                 global chat (all stored ECNs, read-only).
             history: Prior browser turns ``[{role, content}]``.
-            actor_id: Hashed caller identity stored if a review is saved.
+            actor_id: Signed-in user id stored if a review is saved.
 
         Returns:
             Answer, consulted objects (open ECN only), ``consulted_ecns``

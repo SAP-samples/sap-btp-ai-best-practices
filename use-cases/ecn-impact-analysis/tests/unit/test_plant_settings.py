@@ -95,7 +95,6 @@ class _Repository:
 
 def _client(monkeypatch):
     """Build a test app whose container only holds the plant settings repository."""
-    monkeypatch.setenv("API_KEY", "test-api-key")
     services = SimpleNamespace(plant_settings_repository=_Repository())
 
     @asynccontextmanager
@@ -108,12 +107,11 @@ def _client(monkeypatch):
 
 def test_endpoint_round_trips_and_rejects_invalid_rows(monkeypatch) -> None:
     """PUT validates and stores; GET returns the stored rows; invalid input is a 400."""
-    headers = {"X-API-Key": "test-api-key"}
     with _client(monkeypatch) as client:
-        saved = client.put("/api/plant-settings", headers=headers, json={
+        saved = client.put("/api/plant-settings", json={
             "mappings": [_row("jb", "PL10", "Plant A")], "excluded_rule_states": ["To be Obsolete"]})
-        read = client.get("/api/plant-settings", headers=headers)
-        bad = client.put("/api/plant-settings", headers=headers, json={"mappings": [_row("JB", "", "x")]})
+        read = client.get("/api/plant-settings")
+        bad = client.put("/api/plant-settings", json={"mappings": [_row("JB", "", "x")]})
     assert saved.status_code == 200
     assert read.json()["mappings"] == [{"suffix": "JB", "plant_code": "PL10", "plant_name": "Plant A"}]
     assert bad.status_code == 400
