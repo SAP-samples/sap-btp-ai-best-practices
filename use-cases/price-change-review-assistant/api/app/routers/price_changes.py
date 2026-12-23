@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import base64
+import logging
 from datetime import datetime, timezone
 from urllib.parse import quote
 import uuid
@@ -21,7 +22,7 @@ from ..price_changes.batch_resolution import (
     PersistedDraftResult,
 )
 from ..price_changes.completion_model import CompletionModelClient
-from ..price_changes.db import create_hana_engine, hana_connection
+from ..price_changes.db import get_hana_engine, hana_connection
 from ..price_changes.extraction_service import ExtractionService
 from ..price_changes.gmail_service import (
     GmailFetchService,
@@ -46,18 +47,46 @@ from ..price_changes.s4_price_write import S4PriceApprovalService, is_successful
 from ..price_changes.settings import PriceChangeSettings
 from ..price_changes.token_usage import TokenUsageTracker
 from ..price_changes.tools import PriceChangeTools
-from ..security import get_api_key
+from ..security import AuthenticatedUser, require_user
 
-router = APIRouter(dependencies=[Depends(get_api_key)])
+# Every route requires a signed-in user holding $XSAPPNAME.User (see security.py).
+router = APIRouter(dependencies=[Depends(require_user)])
+security_logger = logging.getLogger("api.app.security_events")
+
+
+def log_security_event(action: str, user: AuthenticatedUser, **details: object) -> None:
+    """Log one structured line for a sensitive action (approve, reject, delete...).
+
+    Lines start with ``security_event`` so SAP Cloud Logging can filter them.
+    They name the validated user and the target record, never request bodies,
+    prices or tokens.
+
+    Args:
+        action: Short action name, e.g. ``approve_draft``.
+        user: Validated caller identity.
+        **details: Non-sensitive identifiers, e.g. ``draft_id``.
+
+    Returns:
+        None.
+    """
+    rendered = " ".join(f"{key}={value}" for key, value in details.items())
+    security_logger.info("security_event action=%s user=%s %s", action, user.user_id, rendered)
 
 
 def get_settings() -> PriceChangeSettings:
     return PriceChangeSettings.from_env()
 
 
-def get_connection(settings: PriceChangeSettings = Depends(get_settings)) -> Iterator[Connection]:
-    engine = create_hana_engine(settings)
-    with hana_connection(engine) as connection:
+def get_connection() -> Iterator[Connection]:
+    """Yield one transactional HANA connection per request.
+
+    Credentials come from the bound ``hana`` service; the engine (and its
+    connection pool) is shared by the whole process.
+
+    Yields:
+        Active SQLAlchemy connection, committed when the request succeeds.
+    """
+    with hana_connection(get_hana_engine()) as connection:
         yield connection
 
 
@@ -424,6 +453,7 @@ async def submit_manual_email_with_attachments(
     """Process one manually-entered email and browser-uploaded attachments.
 
     Args:
+        request: FastAPI request; its state holds the validated user.
         sender_email: Synthetic sender email address.
         subject: Synthetic email subject.
         body: Plain-text email body.
@@ -437,7 +467,9 @@ async def submit_manual_email_with_attachments(
     Returns:
         FetchSummary-compatible processing result for the manual email.
     """
-    request = ManualEmailRequest(sender_email=sender_email, subject=subject, body=body)
+    # Keep the FastAPI Request intact: its state carries the validated user for
+    # usage attribution, so the manual email gets its own variable.
+    manual_request = ManualEmailRequest(sender_email=sender_email, subject=subject, body=body)
     summary = FetchSummary()
     normalized_attachments: list[EmailAttachment] = []
     for upload in attachments or []:
@@ -465,7 +497,7 @@ async def submit_manual_email_with_attachments(
         progress_reporter = HanaProgressReporter(repo, processing_run_id)
     tools = PriceChangeTools(repo, s4_lookup_repository)
     received_at = datetime.now(timezone.utc)
-    email = manual_request_to_email(request, received_at)
+    email = manual_request_to_email(manual_request, received_at)
     try:
         process_price_change_email(
             email=email,
@@ -597,16 +629,22 @@ async def list_price_change_history(
 
 
 @router.delete("/price-change-history")
-async def reset_price_change_history(connection: Connection = Depends(get_connection)) -> dict[str, int]:
+async def reset_price_change_history(
+    connection: Connection = Depends(get_connection),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, int]:
     """Delete approved/rejected history and private audit records.
 
     Args:
         connection: HANA connection for persistence.
+        user: Validated caller, recorded in the security event log.
 
     Returns:
         Number of terminal history draft rows deleted.
     """
-    return PriceChangeRepository(connection).reset_price_change_history()
+    result = PriceChangeRepository(connection).reset_price_change_history()
+    log_security_event("delete_history", user, deleted=result)
+    return result
 
 
 @router.patch("/price-change-drafts/{draft_id}")
@@ -614,11 +652,25 @@ async def patch_price_change_draft(
     draft_id: str,
     request: DraftPatchRequest,
     connection: Connection = Depends(get_connection),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, object]:
+    """Apply reviewer edits to a draft and record who edited it.
+
+    Args:
+        draft_id: Draft id from the path.
+        request: Editable draft fields.
+        connection: HANA connection for persistence.
+        user: Validated caller, stored in ``last_edited_by``.
+
+    Returns:
+        Updated draft row.
+    """
     values = request.model_dump(exclude_unset=True)
     if "material_number" in values:
         values["material_code"] = values.pop("material_number")
-    return PriceChangeRepository(connection).patch_price_change_draft(draft_id, values)
+    draft = PriceChangeRepository(connection).patch_price_change_draft(draft_id, values, actor_id=user.user_id)
+    log_security_event("edit_draft", user, draft_id=draft_id, fields=sorted(values))
+    return draft
 
 
 @router.post("/price-change-drafts/{draft_id}/approve")
@@ -626,7 +678,22 @@ async def approve_price_change_draft(
     draft_id: str,
     connection: Connection = Depends(get_connection),
     s4_price_approval_service: S4PriceApprovalService = Depends(get_s4_price_approval_service),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, object]:
+    """Write the reviewed price to S/4 and mark the draft approved by the caller.
+
+    Args:
+        draft_id: Draft id from the path.
+        connection: HANA connection for persistence.
+        s4_price_approval_service: S/4 price writer.
+        user: Validated caller, stored in ``reviewed_by``.
+
+    Returns:
+        Approved draft row.
+
+    Raises:
+        HTTPException: 400 for validation errors, 424 when the S/4 write fails.
+    """
     repo = PriceChangeRepository(connection)
     try:
         draft = repo.get_price_change_draft(draft_id)
@@ -636,11 +703,14 @@ async def approve_price_change_draft(
         s4_write_result = s4_price_approval_service.approve_draft(draft)
         draft_after_attempt = repo.record_s4_write_attempt(draft_id, s4_write_result)
         if not is_successful_write_result(s4_write_result):
+            log_security_event("approve_draft_failed", user, draft_id=draft_id)
             raise HTTPException(
                 status_code=status.HTTP_424_FAILED_DEPENDENCY,
                 detail=build_s4_approval_failure_detail(draft_after_attempt, s4_write_result),
             )
-        return repo.approve_price_change_draft(draft_id)
+        approved = repo.approve_price_change_draft(draft_id, actor_id=user.user_id)
+        log_security_event("approve_draft", user, draft_id=draft_id)
+        return approved
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -649,5 +719,18 @@ async def approve_price_change_draft(
 async def reject_price_change_draft(
     draft_id: str,
     connection: Connection = Depends(get_connection),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, object]:
-    return PriceChangeRepository(connection).reject_price_change_draft(draft_id)
+    """Mark a draft rejected by the caller (no S/4 write).
+
+    Args:
+        draft_id: Draft id from the path.
+        connection: HANA connection for persistence.
+        user: Validated caller, stored in ``reviewed_by``.
+
+    Returns:
+        Rejected draft row.
+    """
+    rejected = PriceChangeRepository(connection).reject_price_change_draft(draft_id, actor_id=user.user_id)
+    log_security_event("reject_draft", user, draft_id=draft_id)
+    return rejected

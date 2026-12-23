@@ -1,0 +1,55 @@
+<!doctype html>
+<!--
+  Page shown after "Sign Out". The SAP Application Router ends the session at
+  /do/logout and redirects here (approuter/xs-app.json "logout.logoutPage").
+  This route is public (authenticationType "none"), so it must not load app
+  code or backend data.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/png" href="/images/SAP_logo_square.png" />
+    <title>Signed out - Email Price Classifier</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f5f6f7;
+        color: #1d2d3e;
+        font-family: "72", "72full", Arial, Helvetica, sans-serif;
+      }
+      main {
+        background: #ffffff;
+        border: 1px solid #d9e0e6;
+        border-radius: 12px;
+        padding: 36px 40px;
+        max-width: 420px;
+        margin: 16px;
+        text-align: center;
+        box-shadow: 0 2px 8px rgba(29, 45, 62, 0.08);
+      }
+      h1 { font-size: 22px; margin: 0 0 12px; }
+      p { color: #556b82; margin: 0 0 24px; line-height: 1.5; }
+      a {
+        display: inline-block;
+        background: #0070f2;
+        color: #ffffff;
+        text-decoration: none;
+        font-weight: 600;
+        padding: 10px 20px;
+        border-radius: 8px;
+      }
+      a:hover { background: #0057c2; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>You have signed out</h1>
+      <p>Your session has ended. Close this tab, or sign in again to continue.</p>
+      <a href="/">Sign in again</a>
+    </main>
+  </body>
+</html>

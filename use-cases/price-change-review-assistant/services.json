@@ -1,0 +1,58 @@
+{
+  "target": {
+    "api": "https://api.cf.eu10-005.hana.ondemand.com",
+    "org": "ai4u-dev",
+    "space": "build"
+  },
+  "services": {
+    "aicore": {
+      "name": "ai-core-internal-ai4u",
+      "label": "aicore",
+      "key": "email-price-classifier-local-aicore",
+      "local": true
+    },
+    "hana": {
+      "name": "email-price-classifier-hana",
+      "label": "user-provided",
+      "tags": [
+        "hana"
+      ],
+      "local": true
+    },
+    "destination": {
+      "name": "email-price-classifier-destination",
+      "label": "destination",
+      "key": "email-price-classifier-local-destination",
+      "local": true
+    },
+    "connectivity": {
+      "name": "email-price-classifier-connectivity",
+      "label": "connectivity",
+      "local": false
+    },
+    "xsuaa": {
+      "name": "email-price-classifier-xsuaa",
+      "label": "xsuaa",
+      "local": false,
+      "deployments": [
+        "private"
+      ]
+    },
+    "cloud-logging": {
+      "name": "Cloud Logging",
+      "label": "cloud-logging",
+      "local": false
+    },
+    "public-proxy": {
+      "name": "email-price-classifier-public-proxy",
+      "label": "user-provided",
+      "tags": [
+        "email-price-classifier-public-proxy"
+      ],
+      "local": false,
+      "deployments": [
+        "public"
+      ]
+    }
+  }
+}

@@ -196,6 +196,12 @@ function renderRows(tableBody, items, expandedRowId) {
                           <span class="review-cell-secondary">Confidence ${escapeHtml(formatConfidence(item.confidence))}</span>
                         </div>
                       </div>
+                      ${item.reviewedBy
+                        ? `<div class="email-metadata-line">
+                            <ui5-label>${escapeHtml(statusLabel(item.status))} by</ui5-label>
+                            <span>${escapeHtml(item.reviewedBy)}${item.reviewedAt ? ` (${formatDateTime(item.reviewedAt)})` : ""}</span>
+                          </div>`
+                        : ""}
                       <div class="email-metadata">
                         <div class="email-metadata-line">
                           <ui5-label>From</ui5-label>

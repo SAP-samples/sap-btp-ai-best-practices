@@ -8,6 +8,8 @@ from typing import Any, Callable
 
 import requests
 
+from ..integrations.service_bindings import load_local_vcap_services
+
 from .settings import PriceChangeSettings
 
 DEFAULT_RUNTIME_TOKEN_TTL_SECONDS = 300
@@ -43,7 +45,8 @@ def load_vcap_services(raw_vcap: str | None = None) -> dict[str, Any]:
 
     Args:
         raw_vcap: Optional raw JSON payload. When omitted, VCAP_SERVICES is read
-            from the process environment.
+            from the process environment, falling back to vcap-local.json for
+            local development.
 
     Returns:
         Parsed VCAP_SERVICES object.
@@ -52,11 +55,17 @@ def load_vcap_services(raw_vcap: str | None = None) -> dict[str, Any]:
         DestinationServiceError: If VCAP_SERVICES is missing or invalid JSON.
     """
     raw = raw_vcap if raw_vcap is not None else os.getenv("VCAP_SERVICES")
+    if not raw and raw_vcap is None:
+        # Local development: same structure from the gitignored vcap-local.json
+        # (never used in production or inside Cloud Foundry).
+        local_services = load_local_vcap_services()
+        if local_services:
+            return local_services
     if not raw:
         raise DestinationServiceError(
             "VCAP_SERVICES is required to resolve GMAIL_API_READONLY. "
-            "Bind the API app to the BTP Destination service or run locally with "
-            "`cds bind --exec -- uvicorn app.main:app --host 0.0.0.0`."
+            "Bind the API app to the BTP Destination service, or run "
+            "`python scripts/setup_local_bindings.py` to create vcap-local.json locally."
         )
     try:
         parsed = json.loads(raw)

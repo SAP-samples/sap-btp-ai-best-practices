@@ -192,9 +192,9 @@ class CompletionModelClient:
 
         user_payload = json.dumps(payload, ensure_ascii=True, default=str)
         if should_use_openai_responses_api(self.model_name):
-            from gen_ai_hub.proxy.native.openai import responses
+            from ..integrations.ai_core import get_openai_responses_client
 
-            return responses.parse(
+            return get_openai_responses_client().parse(
                 model=self.model_name,
                 instructions=COMPLETION_SYSTEM_PROMPT,
                 input=user_payload,

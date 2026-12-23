@@ -1,0 +1,95 @@
+---
+# Cloud Foundry deployment for the PUBLIC showcase of the email price
+# classifier (run via ./deploy.sh public). See docs/public-access.md.
+#
+# Same code, same service bindings as manifest.yaml (AI Core, HANA,
+# Destination, Connectivity, Cloud Logging), WITHOUT XSUAA sign-in:
+#   - email-price-classifier-api: FastAPI backend with AUTH_MODE=public.
+#     Every visitor is the fixed user "public". The PublicAccess middleware
+#     rejects any call without the router's proxy credential (403), only
+#     allows the reviewed operations (404 otherwise) and bounds request bodies.
+#   - email-price-classifier-ui: SAP Application Router with
+#     xs-app.public.json. Issues single-use request tickets and adds the proxy
+#     credential from the email-price-classifier-public-proxy binding.
+#
+# WARNING: anyone with the URL can approve drafts (writes prices to S/4),
+# delete history, fetch the bound mailbox and spend AI Core tokens. Both
+# deployments share the same HANA records. Stop the apps after demos:
+#   cf stop email-price-classifier-api && cf stop email-price-classifier-ui
+#
+# This deployment uses the default app names and routes
+# (email-price-classifier.cfapps...); the private one carries "-private", so
+# both can run side by side in the same space. Keep the UI at ONE instance: tickets and
+# rate limits live in its memory.
+applications:
+  - name: email-price-classifier-api
+    path: api
+    buildpack: python_buildpack
+    stack: cflinuxfs5
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    memory: 512M
+    health-check-type: http
+    health-check-http-endpoint: /api/health
+    routes:
+      - route: email-price-classifier-api.cfapps.eu10-005.hana.ondemand.com
+    # Same credential bindings as the private API, no XSUAA, plus the proxy
+    # credential checked by api/app/public_access.py.
+    services:
+      - name: "ai-core-internal-ai4u"
+        binding_name: aicore
+      - "email-price-classifier-hana"
+      - "email-price-classifier-destination"
+      - "email-price-classifier-connectivity"
+      - "email-price-classifier-public-proxy"
+      - "Cloud Logging"
+    env:
+      ALLOWED_ORIGIN: https://((ui_host))
+      API_BASE_URL: ((api_route))
+      APP_ENV: production
+      # Open showcase: every request runs as the fixed user "public".
+      AUTH_MODE: public
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      S4_CONNECTIVITY_MODE: btp
+      S4_DESTINATION_NAME: ((s4_destination_name))
+      S4_CLIENT: ((s4_client))
+      S4_VERIFY: ((s4_verify))
+      BTP_DEST_DEBUG: ((btp_dest_debug))
+      FETCH_MAX_DAYS: ((fetch_max_days))
+      GMAIL_MAILBOX_ID: me
+      GMAIL_DESTINATION_NAME: GMAIL_API_READONLY
+      GMAIL_DESTINATION_LEVEL: subaccount
+      GMAIL_REFRESH_TOKEN_PROPERTY: GMAIL_REFRESH_TOKEN
+      DESTINATION_SERVICE_NAME: "email-price-classifier-destination"
+      PRICE_CHANGE_EXTRACTOR_MODEL: ((extractor_model))
+      PRICE_CHANGE_ATTACHMENT_EXTRACTOR_MODEL: ((attachment_extractor_model))
+      PRICE_CHANGE_AGENT_MODEL: ((agent_model))
+      PRICE_CHANGE_AGENT_REASONING_EFFORT: ((agent_reasoning_effort))
+  - name: email-price-classifier-ui
+    # SAP Application Router without sign-in. deploy.sh copies the public UI
+    # build (VITE_DEPLOY_TARGET=public) into approuter/resources before push.
+    path: approuter
+    buildpack: nodejs_buildpack
+    stack: cflinuxfs5
+    command: npm start
+    memory: 256M
+    instances: 1
+    routes:
+      - route: email-price-classifier.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - "email-price-classifier-public-proxy"
+    env:
+      # Routes without sign-in (approuter/start.js reads this).
+      XS_APP_CONFIG: xs-app.public.json
+      # Origin checked by approuter/public-guard.js for writes.
+      PUBLIC_UI_ORIGIN: https://((ui_host))
+      # No user JWT exists; public-proxy.js adds the proxy credential instead.
+      # timeout (ms): long enough for LLM processing calls and streams (15 min).
+      destinations: >
+        [{"name": "email-price-classifier-api",
+          "url": "((api_route))",
+          "forwardAuthToken": false,
+          "timeout": 900000}]
+      # Minutes of inactivity before the anonymous router session ends.
+      SESSION_TIMEOUT: 30
+      # Maximum duration (ms) of one browser connection to the approuter.
+      INCOMING_CONNECTION_TIMEOUT: 900000

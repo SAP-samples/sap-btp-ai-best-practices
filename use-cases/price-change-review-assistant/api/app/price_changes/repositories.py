@@ -10,7 +10,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .models import AgentProposal, EmailAttachment, EmailAttachmentSummary, GmailEmail
-from .schema import ensure_email_attachments_table, ensure_processing_progress_tables
+from .schema import (
+    ensure_email_attachments_table,
+    ensure_price_change_draft_audit_columns,
+    ensure_processing_progress_tables,
+)
 
 
 REQUIRED_DRAFT_FIELDS = {
@@ -881,7 +885,23 @@ class PriceChangeRepository:
             row["attachments_json"] = json.dumps(cache[message_id], ensure_ascii=True)
         return rows
 
-    def patch_price_change_draft(self, draft_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    def patch_price_change_draft(
+        self,
+        draft_id: str,
+        values: dict[str, Any],
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Apply reviewer edits to an editable draft field set.
+
+        Args:
+            draft_id: Draft id.
+            values: Field values sent by the reviewer; unknown keys are ignored.
+            actor_id: Validated logon name of the signed-in user making the edit,
+                stored in ``last_edited_by`` for audit attribution.
+
+        Returns:
+            Updated draft row.
+        """
         allowed = {
             "supplier_id",
             "supplier_name",
@@ -904,8 +924,13 @@ class PriceChangeRepository:
         normalized = normalize_draft_review_state(merged)
         patch_values["status"] = normalized["status"]
         patch_values["validation_errors_json"] = normalized["validation_errors_json"]
+        now = datetime.now(timezone.utc)
+        if actor_id:
+            ensure_price_change_draft_audit_columns(self.connection)
+            patch_values["last_edited_by"] = actor_id
+            patch_values["last_edited_at"] = now
         assignments = ", ".join(f"{key} = :{key}" for key in patch_values)
-        params = {**patch_values, "draft_id": draft_id, "updated_at": datetime.now(timezone.utc)}
+        params = {**patch_values, "draft_id": draft_id, "updated_at": now}
         self.connection.execute(
             text(f"UPDATE price_change_drafts SET {assignments}, updated_at = :updated_at WHERE draft_id = :draft_id"),
             params,
@@ -949,12 +974,14 @@ class PriceChangeRepository:
         self,
         draft_id: str,
         s4_write_result: dict[str, Any] | None = None,
+        actor_id: str | None = None,
     ) -> dict[str, Any]:
         """Mark a draft approved after a verified user-triggered S/4 write.
 
         Args:
             draft_id: Draft id.
             s4_write_result: Successful S/4 write result to persist for audit.
+            actor_id: Validated logon name of the approving user (``reviewed_by``).
 
         Returns:
             Updated approved draft row.
@@ -965,26 +992,60 @@ class PriceChangeRepository:
             raise ValueError("; ".join(validation_errors))
         if s4_write_result is not None:
             self.record_s4_write_attempt(draft_id, s4_write_result)
-        self._set_draft_status(draft_id, "approved", [])
+        self._set_draft_status(draft_id, "approved", [], actor_id)
         return self.get_price_change_draft(draft_id)
 
-    def reject_price_change_draft(self, draft_id: str) -> dict[str, Any]:
+    def reject_price_change_draft(self, draft_id: str, actor_id: str | None = None) -> dict[str, Any]:
+        """Mark a draft rejected without any S/4 write.
+
+        Args:
+            draft_id: Draft id.
+            actor_id: Validated logon name of the rejecting user (``reviewed_by``).
+
+        Returns:
+            Updated rejected draft row.
+        """
         draft = self.get_price_change_draft(draft_id)
-        self._set_draft_status(draft_id, "rejected", draft_validation_errors(draft))
+        self._set_draft_status(draft_id, "rejected", draft_validation_errors(draft), actor_id)
         return self.get_price_change_draft(draft_id)
 
-    def _set_draft_status(self, draft_id: str, status: str, validation_errors: list[str]) -> None:
+    def _set_draft_status(
+        self,
+        draft_id: str,
+        status: str,
+        validation_errors: list[str],
+        actor_id: str | None = None,
+    ) -> None:
+        """Persist a terminal review status, and who set it when known.
+
+        Args:
+            draft_id: Draft id.
+            status: New status (``approved`` or ``rejected``).
+            validation_errors: Validation errors to store with the status.
+            actor_id: Validated logon name stored in ``reviewed_by``/``reviewed_at``.
+
+        Returns:
+            None.
+        """
+        now = datetime.now(timezone.utc)
+        params: dict[str, Any] = {
+            "draft_id": draft_id,
+            "status": status,
+            "validation_errors_json": json.dumps(validation_errors, ensure_ascii=True),
+            "updated_at": now,
+        }
+        reviewer_assignment = ""
+        if actor_id:
+            ensure_price_change_draft_audit_columns(self.connection)
+            reviewer_assignment = "reviewed_by = :reviewed_by, reviewed_at = :reviewed_at, "
+            params["reviewed_by"] = actor_id
+            params["reviewed_at"] = now
         self.connection.execute(
             text(
                 "UPDATE price_change_drafts SET status = :status, validation_errors_json = :validation_errors_json, "
-                "updated_at = :updated_at WHERE draft_id = :draft_id"
+                f"{reviewer_assignment}updated_at = :updated_at WHERE draft_id = :draft_id"
             ),
-            {
-                "draft_id": draft_id,
-                "status": status,
-                "validation_errors_json": json.dumps(validation_errors, ensure_ascii=True),
-                "updated_at": datetime.now(timezone.utc),
-            },
+            params,
         )
 
     def get_price_change_draft(self, draft_id: str) -> dict[str, Any]:

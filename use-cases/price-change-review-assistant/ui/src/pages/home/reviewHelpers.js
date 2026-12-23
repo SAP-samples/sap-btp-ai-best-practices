@@ -203,6 +203,10 @@ export function mapDraftFromApi(item) {
     validationErrors: parseJsonField(item.validation_errors_json, []),
     attachments: parseJsonField(item.attachments_json || item.attachments, []),
     s4WriteResult: item.s4_write_result || null,
+    // Audit attribution: validated logon names recorded by the API.
+    lastEditedBy: item.last_edited_by || null,
+    reviewedBy: item.reviewed_by || null,
+    reviewedAt: normalizeUtcDateTime(item.reviewed_at),
     originalEmail: {
       from: item.sender_email,
       subject: item.subject || "",

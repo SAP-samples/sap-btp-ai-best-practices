@@ -1,37 +1,81 @@
 ---
+# Cloud Foundry deployment for the email price classifier (run via ./deploy.sh).
+#
+# Two apps behind SAP BTP sign-in (XSUAA), see docs/user-authentication.md:
+#   - email-price-classifier-private-api: FastAPI backend. Validates the user JWT that
+#     the approuter forwards (AUTH_MODE=xsuaa). No shared API key exists.
+#   - email-price-classifier-private-ui: SAP Application Router (path: approuter).
+#     Signs users in, requires the email-price-classifier_User Role Collection,
+#     serves the built UI from approuter/resources and forwards /api/* with the
+#     signed-in user's JWT.
+#
+# This is the PRIVATE deployment (./deploy.sh or ./deploy.sh private). Its app
+# names and routes carry "-private". The open showcase without sign-in uses
+# the default names (email-price-classifier.cfapps...), see
+# manifest-public.yaml (./deploy.sh public) and docs/public-access.md.
 applications:
-  - name: email-price-classifier-api
+  - name: email-price-classifier-private-api
     path: api
     buildpack: python_buildpack
+    stack: cflinuxfs5
     command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     memory: 512M
     routes:
-      - route: email-price-classifier-api.cfapps.eu10-005.hana.ondemand.com
+      - route: email-price-classifier-private-api.cfapps.eu10-005.hana.ondemand.com
+    # Every credential comes from these bindings (VCAP_SERVICES); see
+    # docs/service-bindings.md. No secret is set with cf set-env.
     services:
+      - name: "ai-core-internal-ai4u"
+        binding_name: aicore
+      - "email-price-classifier-hana"
       - "email-price-classifier-destination"
+      - "email-price-classifier-connectivity"
+      - "email-price-classifier-xsuaa"
+      - "Cloud Logging"
     env:
       ALLOWED_ORIGIN: https://((ui_host))
       API_BASE_URL: ((api_route))
       APP_ENV: production
-      API_KEY: ((api_key))
+      AUTH_MODE: xsuaa
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      S4_CONNECTIVITY_MODE: btp
+      S4_DESTINATION_NAME: ((s4_destination_name))
+      S4_CLIENT: ((s4_client))
+      S4_VERIFY: ((s4_verify))
+      BTP_DEST_DEBUG: ((btp_dest_debug))
       FETCH_MAX_DAYS: ((fetch_max_days))
       GMAIL_MAILBOX_ID: me
       GMAIL_DESTINATION_NAME: GMAIL_API_READONLY
       GMAIL_DESTINATION_LEVEL: subaccount
       GMAIL_REFRESH_TOKEN_PROPERTY: GMAIL_REFRESH_TOKEN
       DESTINATION_SERVICE_NAME: "email-price-classifier-destination"
-      PRICE_CHANGE_EXTRACTOR_MODEL: gpt-4o-mini
-      PRICE_CHANGE_ATTACHMENT_EXTRACTOR_MODEL: gpt-5.4
-      PRICE_CHANGE_AGENT_MODEL: gpt-5.4
-      PRICE_CHANGE_AGENT_REASONING_EFFORT: low
-  - name: email-price-classifier-ui
-    path: ui
+      PRICE_CHANGE_EXTRACTOR_MODEL: ((extractor_model))
+      PRICE_CHANGE_ATTACHMENT_EXTRACTOR_MODEL: ((attachment_extractor_model))
+      PRICE_CHANGE_AGENT_MODEL: ((agent_model))
+      PRICE_CHANGE_AGENT_REASONING_EFFORT: ((agent_reasoning_effort))
+  - name: email-price-classifier-private-ui
+    # SAP Application Router. deploy.sh copies the built UI (ui/dist) into
+    # approuter/resources before cf push.
+    path: approuter
     buildpack: nodejs_buildpack
-    command: npx vite preview --host 0.0.0.0 --port $PORT
+    stack: cflinuxfs5
+    command: npm start
     memory: 256M
     routes:
-      - route: email-price-classifier.cfapps.eu10-005.hana.ondemand.com
+      - route: email-price-classifier-private.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - "email-price-classifier-xsuaa"
     env:
-      VITE_API_BASE_URL: ((api_route))
-      VITE_APP_HOST: ((ui_host))
-      VITE_API_KEY: ((api_key))
+      # Routes with XSUAA sign-in (approuter/start.js reads this; also its default).
+      XS_APP_CONFIG: xs-app.json
+      # forwardAuthToken: send the signed-in user's JWT to the API.
+      # timeout (ms): long enough for LLM processing calls and streams (15 min).
+      destinations: >
+        [{"name": "email-price-classifier-api",
+          "url": "((api_route))",
+          "forwardAuthToken": true,
+          "timeout": 900000}]
+      # Minutes of inactivity before the user must sign in again.
+      SESSION_TIMEOUT: 30
+      # Maximum duration (ms) of one browser connection to the approuter.
+      INCOMING_CONNECTION_TIMEOUT: 900000

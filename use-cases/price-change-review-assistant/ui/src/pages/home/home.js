@@ -9,7 +9,7 @@ import "@ui5/webcomponents-icons/dist/attachment.js";
 import "@ui5/webcomponents-icons/dist/delete.js";
 import "@ui5/webcomponents-icons/dist/download.js";
 
-import { API_BASE_URL, API_KEY, request, requestFormData } from "../../services/api.js";
+import { request, requestBlob, requestFormData } from "../../services/api.js";
 import {
   attachmentDownloadEndpoint,
   buildProcessingProgressView,
@@ -95,15 +95,8 @@ async function rejectPriceChangeDraft(draftId) {
  */
 async function downloadAttachmentFile(attachment) {
   const endpoint = attachmentDownloadEndpoint(attachment.attachment_id);
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    headers: {
-      "X-API-Key": API_KEY
-    }
-  });
-  if (!response.ok) {
-    throw new Error(`Download failed with HTTP ${response.status}`);
-  }
-  const blob = await response.blob();
+  // The approuter session cookie authenticates the call; no key is sent.
+  const blob = await requestBlob(endpoint);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

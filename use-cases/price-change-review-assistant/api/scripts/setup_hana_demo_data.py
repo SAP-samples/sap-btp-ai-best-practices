@@ -1,6 +1,10 @@
 """Create and load HANA demo tables for the Gmail price-change PoC.
 
-Examples:
+HANA credentials come from the bound ``hana`` service. On a laptop, first run
+``python scripts/setup_local_bindings.py`` from the repository root to write
+``vcap-local.json``.
+
+Examples (run from the api/ folder):
     python scripts/setup_hana_demo_data.py --seed-dir seed_data
 
     python scripts/setup_hana_demo_data.py --seed-dir ../data --drop-existing
@@ -25,7 +29,6 @@ from sqlalchemy.engine import Connection
 
 from app.price_changes.db import create_hana_engine, hana_connection
 from app.price_changes.schema import EMAIL_ATTACHMENTS_DDL, PROCESSING_EVENTS_DDL, PROCESSING_RUNS_DDL
-from app.price_changes.settings import PriceChangeSettings
 
 
 TABLES = [
@@ -177,7 +180,11 @@ DDL_STATEMENTS = [
         validation_errors_json NCLOB,
         raw_agent_output_json NCLOB,
         created_at TIMESTAMP,
-        updated_at TIMESTAMP
+        updated_at TIMESTAMP,
+        last_edited_by NVARCHAR(320),
+        last_edited_at TIMESTAMP,
+        reviewed_by NVARCHAR(320),
+        reviewed_at TIMESTAMP
     )
     """,
     ),
@@ -276,8 +283,8 @@ def upsert_materials(connection: Connection, rows: Iterable[dict[str, str]]) -> 
 def main() -> int:
     args = parse_args()
     load_dotenv()
-    settings = PriceChangeSettings.from_env()
-    engine = create_hana_engine(settings)
+    # Credentials come from the HANA service binding (vcap-local.json locally).
+    engine = create_hana_engine()
     suppliers = read_csv(args.seed_dir / "suppliers.csv")
     materials = read_csv(args.seed_dir / "materials.csv")
     with hana_connection(engine) as connection:

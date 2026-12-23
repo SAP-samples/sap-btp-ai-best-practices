@@ -3,7 +3,7 @@
 Examples:
     cd api && ../.venv/bin/python scripts/s4_connectivity_probe.py
     cd api && BTP_DEST_DEBUG=true ../.venv/bin/python scripts/s4_connectivity_probe.py --skip-http
-    cf run-task email-price-classifier-api --name s4-connectivity-probe --command \
+    cf run-task email-price-classifier-private-api --name s4-connectivity-probe --command \
       "python scripts/s4_connectivity_probe.py"
 """
 
@@ -35,7 +35,7 @@ for candidate in (API_ROOT, REPO_ROOT):
     if str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 
-from app.price_changes.s4_btp_connectivity import load_s4_btp_connectivity_config_from_env
+from app.price_changes.s4_btp_connectivity import load_s4_btp_connectivity_config
 from app.price_changes.s4_lookup import (
     BUSINESS_PARTNER_SERVICE_NAME,
     S4Client,
@@ -122,7 +122,7 @@ def print_mode_diagnostics() -> None:
             )
         return
 
-    btp_config = load_s4_btp_connectivity_config_from_env()
+    btp_config = load_s4_btp_connectivity_config()
     if btp_config is None:
         print("S4_PROBE mode=btp-destination config=missing")
         return

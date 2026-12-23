@@ -21,10 +21,19 @@
   </head>
   <body>
     <div id="app">
+      <!-- Shown by src/main.js when an API call returns 401 (session expired). -->
+      <ui5-message-strip id="session-expired-banner" design="Negative" hide-close-button hidden>
+        Your session has expired. Reload the page to sign in again.
+      </ui5-message-strip>
       <div class="app-shell">
         <aside class="side-nav" aria-label="Main navigation">
           <a class="side-nav-link" href="/home" data-route="home">Incoming Requests</a>
           <a class="side-nav-link" href="/past" data-route="past">Past Requests</a>
+          <!-- Filled from GET /api/me by src/main.js; hidden until a user is known. -->
+          <div class="side-nav-user" id="side-nav-user" hidden>
+            <span class="side-nav-user-name" id="side-nav-user-name"></span>
+            <a class="side-nav-signout" id="side-nav-signout" href="/do/logout" rel="external" hidden>Sign Out</a>
+          </div>
         </aside>
         <main class="content">
           <!-- Page content will be loaded dynamically here -->

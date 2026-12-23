@@ -150,11 +150,11 @@ def load_openai_responses_client() -> Any:
     """Load the SAP Gen AI Hub native OpenAI Responses client lazily.
 
     Returns:
-        Global Responses client routed through SAP Gen AI Hub.
+        Responses client authenticated with the AI Core service binding.
     """
-    from gen_ai_hub.proxy.native.openai import responses
+    from ..integrations.ai_core import get_openai_responses_client
 
-    return responses
+    return get_openai_responses_client()
 
 
 class OpenAIResponsesAttachmentExtractionClient:

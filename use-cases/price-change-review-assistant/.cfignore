@@ -1,0 +1,10 @@
+.venv
+venv/
+__pycache__
+google_tmp/
+*.pyc
+.pytest_cache/
+node_modules/
+api/.env
+vcap-local.json
+.vcap-local.json.*

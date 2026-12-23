@@ -1,0 +1,29 @@
+{
+  "xsappname": "email-price-classifier",
+  "tenant-mode": "dedicated",
+  "description": "Email price classifier: sign-in and access role",
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.User",
+      "description": "Review incoming price-change requests and approve or reject drafts"
+    }
+  ],
+  "role-templates": [
+    {
+      "name": "User",
+      "description": "Price-change reviewer",
+      "scope-references": ["$XSAPPNAME.User"]
+    }
+  ],
+  "role-collections": [
+    {
+      "name": "email-price-classifier_User",
+      "description": "Users allowed to sign in to the email price classifier",
+      "role-template-references": ["$XSAPPNAME.User"]
+    }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": ["https://*.cfapps.eu10-005.hana.ondemand.com/**"]
+  }
+}

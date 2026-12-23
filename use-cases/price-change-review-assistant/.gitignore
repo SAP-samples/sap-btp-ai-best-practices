@@ -159,3 +159,12 @@ outputs/parsed_test_emails.jsonl
 docs/S4 access.pdf
 
 data/new_excels
+
+# SAP Application Router: built UI copied by deploy.sh, dependencies, local credentials
+approuter/resources/
+approuter/node_modules/
+approuter/default-env.json
+
+# Local Cloud Foundry service bindings (credentials) written by scripts/setup_local_bindings.py
+vcap-local.json
+.vcap-local.json.*

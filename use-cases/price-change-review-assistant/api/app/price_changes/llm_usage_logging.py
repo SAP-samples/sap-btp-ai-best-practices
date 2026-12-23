@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -12,8 +11,6 @@ from typing import Any
 
 from .token_usage import normalize_token_usage
 
-USER_ID_HEADERS = ("x-client-user-id", "x-user-id", "x-forwarded-user", "x-authenticated-user")
-JWT_IDENTITY_CLAIMS = ("user_name", "email", "user_uuid", "sub")
 VALID_ACTOR_TYPES = {"human", "system", "batch", "unknown"}
 
 
@@ -71,25 +68,6 @@ def _hash_user(user_id: str | None) -> str | None:
     return hashlib.sha256(f"{salt}:{user_id}".encode("utf-8")).hexdigest()[:24]
 
 
-def _decode_jwt_payload(token: str) -> dict[str, Any]:
-    """Decode JWT claims for logging identity only, never authorization.
-
-    Args:
-        token: Bearer token value without the ``Bearer`` prefix.
-
-    Returns:
-        Decoded JWT payload dictionary, or an empty dictionary when decoding fails.
-    """
-    try:
-        payload = token.split(".")[1]
-        padded = payload + "=" * (-len(payload) % 4)
-        decoded = base64.urlsafe_b64decode(padded.encode("utf-8"))
-        parsed = json.loads(decoded.decode("utf-8"))
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception:
-        return {}
-
-
 def _header_value(headers: Any, name: str) -> str | None:
     """Read a case-insensitive header value from Starlette headers or a mapping.
 
@@ -111,26 +89,23 @@ def _header_value(headers: Any, name: str) -> str | None:
 
 
 def extract_user_id_from_request(request: Any) -> str | None:
-    """Extract a stable logging identity from request headers or JWT claims.
+    """Return the validated caller identity for usage attribution.
+
+    Only the identity that :func:`app.security.require_user` validated and put
+    in ``request.state.user`` is used. Client-supplied headers (for example
+    ``X-User-Id``) and unverified JWT claims are ignored, so a caller cannot
+    attribute LLM usage to somebody else.
 
     Args:
         request: FastAPI/Starlette request-like object.
 
     Returns:
-        User identity before hashing, or None when no identity is available.
+        Validated logon name before hashing, or None when no user was validated.
     """
-    headers = getattr(request, "headers", {}) or {}
-    for header in USER_ID_HEADERS:
-        value = _header_value(headers, header)
-        if value:
-            return value
-    authorization = _header_value(headers, "authorization")
-    if authorization and authorization.lower().startswith("bearer "):
-        claims = _decode_jwt_payload(authorization.split(" ", 1)[1].strip())
-        for claim in JWT_IDENTITY_CLAIMS:
-            if claims.get(claim):
-                return str(claims[claim])
-    return None
+    state = getattr(request, "state", None)
+    user = getattr(state, "user", None) if state is not None else None
+    user_id = getattr(user, "user_id", None)
+    return str(user_id) if user_id else None
 
 
 def extract_client_host_from_request(request: Any) -> str | None:

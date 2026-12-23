@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
+from ..integrations.ai_core import get_genai_proxy_client
+
 
 OPENAI_RESPONSES_MODEL_PATTERN = re.compile(r"^gpt-(?:[5-9]|\d{2,})(?:[.-].*)?$")
 
@@ -48,15 +50,15 @@ def make_genai_hub_chat_model(model_name: str) -> Any:
     Returns:
         LangChain-compatible chat model for OpenAI-compatible, Gemini, or Claude deployments.
     """
-    from gen_ai_hub.proxy import get_proxy_client
-
+    # Credentials come from the AI Core service binding, never from env vars.
+    proxy_client = get_genai_proxy_client()
     provider = infer_genai_model_provider(model_name)
     if provider == "gemini":
         from gen_ai_hub.proxy.langchain.google_genai import ChatGoogleGenerativeAI
 
         return ChatGoogleGenerativeAI(
             model=model_name,
-            proxy_client=get_proxy_client(),
+            proxy_client=proxy_client,
             temperature=0,
             max_tokens=4096,
         )
@@ -65,10 +67,11 @@ def make_genai_hub_chat_model(model_name: str) -> Any:
 
         return ChatBedrock(
             model=model_name,
+            proxy_client=proxy_client,
             temperature=0,
             model_kwargs={"max_tokens": 4096},
         )
 
     from gen_ai_hub.proxy.langchain.openai import ChatOpenAI
 
-    return ChatOpenAI(proxy_model_name=model_name, proxy_client=get_proxy_client())
+    return ChatOpenAI(proxy_model_name=model_name, proxy_client=proxy_client)

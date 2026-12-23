@@ -45,6 +45,49 @@ body {
   min-height: 400px;
 }
 
+/* Signed-in user and Sign Out link at the bottom of the side navigation. */
+.side-nav {
+  display: flex;
+  flex-direction: column;
+}
+
+.side-nav-user {
+  margin-top: auto;
+  padding: 0.75rem 0.85rem;
+  border-top: 1px solid var(--sapList_BorderColor, #d9e2ec);
+  font-family: var(--sapFontFamily, "72", Arial, sans-serif);
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.side-nav-user[hidden] {
+  display: none;
+}
+
+.side-nav-user-name {
+  color: var(--sapContent_LabelColor, #556b82);
+  overflow-wrap: anywhere;
+}
+
+.side-nav-signout {
+  color: #0a6ed1;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+#session-expired-banner {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: block;
+}
+
+#session-expired-banner[hidden] {
+  display: none;
+}
+
 /* Loading state */
 .content-loading {
   display: flex;
@@ -65,6 +108,7 @@ body {
 
   .side-nav {
     display: flex;
+    flex-direction: row;
     gap: 0.5rem;
     border-right: 0;
     border-bottom: 1px solid var(--sapList_BorderColor, #d9e2ec);

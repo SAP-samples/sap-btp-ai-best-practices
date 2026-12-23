@@ -1,0 +1,6 @@
+# Installed by the Node.js buildpack during Cloud Foundry staging.
+node_modules/
+# Local-only service credentials for running the approuter on a laptop.
+default-env.json
+# Unit tests do not need to be uploaded to Cloud Foundry.
+tests/

@@ -81,12 +81,11 @@ def decode_json_b64(value: str | None) -> dict[str, Any] | None:
 class PriceChangeSettings:
     """Runtime configuration for the price-change API.
 
+    Only non-secret settings live here. Credentials for HANA, AI Core,
+    Destination and Connectivity come from Cloud Foundry service bindings
+    (see app/integrations/service_bindings.py and docs/service-bindings.md).
+
     Attributes:
-        hana_address: SAP HANA host name.
-        hana_port: SAP HANA SQL port.
-        hana_user: SAP HANA database user.
-        hana_password: SAP HANA database password.
-        hana_encrypt: Whether HANA TLS encryption is enabled.
         google_credentials_json_b64: Deprecated base64 Google OAuth client JSON.
         google_token_json_b64: Deprecated base64 Google OAuth token JSON.
         fetch_max_days: Maximum Gmail lookback window.
@@ -101,24 +100,10 @@ class PriceChangeSettings:
         gmail_refresh_token_property: Destination Additional Property holding the Google refresh token.
         destination_service_name: Bound CF Destination service instance name.
         s4_destination_name: BTP destination name for S/4 OData access.
-        destination_service_uri: Destination service-key API URI for S/4 destination lookup.
-        destination_token_base_url: OAuth issuer for Destination service-key tokens.
-        destination_client_id: Destination service-key client id.
-        destination_client_secret: Destination service-key client secret.
-        connectivity_proxy_host: BTP Connectivity proxy host.
-        connectivity_proxy_port: BTP Connectivity proxy port.
-        connectivity_token_base_url: OAuth issuer for Connectivity service-key tokens.
-        connectivity_client_id: Connectivity service-key client id.
-        connectivity_client_secret: Connectivity service-key client secret.
         s4_connectivity_mode: S/4 connection mode, `auto`, `direct`, or `btp`.
         btp_dest_debug: Whether to emit extra non-secret BTP connectivity diagnostics.
     """
 
-    hana_address: str | None
-    hana_port: str | None
-    hana_user: str | None
-    hana_password: str | None
-    hana_encrypt: bool
     google_credentials_json_b64: str | None
     google_token_json_b64: str | None
     fetch_max_days: int
@@ -133,15 +118,6 @@ class PriceChangeSettings:
     gmail_refresh_token_property: str = "GMAIL_REFRESH_TOKEN"
     destination_service_name: str | None = "email-price-classifier-destination"
     s4_destination_name: str | None = None
-    destination_service_uri: str | None = None
-    destination_token_base_url: str | None = None
-    destination_client_id: str | None = None
-    destination_client_secret: str | None = None
-    connectivity_proxy_host: str | None = None
-    connectivity_proxy_port: str | None = None
-    connectivity_token_base_url: str | None = None
-    connectivity_client_id: str | None = None
-    connectivity_client_secret: str | None = None
     s4_connectivity_mode: str = "auto"
     btp_dest_debug: bool = False
 
@@ -153,11 +129,6 @@ class PriceChangeSettings:
             PriceChangeSettings populated with configured values and safe defaults.
         """
         return cls(
-            hana_address=os.getenv("HANA_ADDRESS"),
-            hana_port=os.getenv("HANA_PORT"),
-            hana_user=os.getenv("HANA_USER"),
-            hana_password=os.getenv("HANA_PASSWORD"),
-            hana_encrypt=os.getenv("HANA_ENCRYPT", "true").lower() == "true",
             google_credentials_json_b64=os.getenv("GOOGLE_CREDENTIALS_JSON_B64"),
             google_token_json_b64=os.getenv("GOOGLE_TOKEN_JSON_B64"),
             fetch_max_days=int(os.getenv("FETCH_MAX_DAYS", "7")),
@@ -186,15 +157,6 @@ class PriceChangeSettings:
                 "email-price-classifier-destination",
             ),
             s4_destination_name=os.getenv("S4_DESTINATION_NAME"),
-            destination_service_uri=os.getenv("DESTINATION_SERVICE_URI"),
-            destination_token_base_url=os.getenv("DESTINATION_TOKEN_BASE_URL"),
-            destination_client_id=os.getenv("DESTINATION_CLIENT_ID"),
-            destination_client_secret=os.getenv("DESTINATION_CLIENT_SECRET"),
-            connectivity_proxy_host=os.getenv("CONNECTIVITY_PROXY_HOST"),
-            connectivity_proxy_port=os.getenv("CONNECTIVITY_PROXY_PORT"),
-            connectivity_token_base_url=os.getenv("CONNECTIVITY_TOKEN_BASE_URL"),
-            connectivity_client_id=os.getenv("CONNECTIVITY_CLIENT_ID"),
-            connectivity_client_secret=os.getenv("CONNECTIVITY_CLIENT_SECRET"),
             s4_connectivity_mode=os.getenv("S4_CONNECTIVITY_MODE", "auto"),
             btp_dest_debug=parse_bool_env(os.getenv("BTP_DEST_DEBUG"), default=False),
         )

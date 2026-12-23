@@ -90,6 +90,18 @@ _email_attachments_schema_lock = Lock()
 _processing_progress_schema_ready = False
 _processing_progress_schema_lock = Lock()
 
+# Audit attribution columns on price_change_drafts: who last edited a draft and
+# who approved or rejected it (validated XSUAA logon name), with timestamps.
+PRICE_CHANGE_DRAFTS_TABLE = "price_change_drafts"
+PRICE_CHANGE_DRAFTS_AUDIT_COLUMNS = {
+    "LAST_EDITED_BY": "NVARCHAR(320)",
+    "LAST_EDITED_AT": "TIMESTAMP",
+    "REVIEWED_BY": "NVARCHAR(320)",
+    "REVIEWED_AT": "TIMESTAMP",
+}
+_draft_audit_columns_ready = False
+_draft_audit_columns_lock = Lock()
+
 
 def reset_email_attachments_schema_cache() -> None:
     """Reset the process-local attachment schema readiness cache.
@@ -282,3 +294,46 @@ def ensure_processing_progress_tables(connection: Connection) -> None:
         else:
             connection.execute(text(PROCESSING_EVENTS_DDL))
         _processing_progress_schema_ready = True
+
+
+def reset_draft_audit_columns_cache() -> None:
+    """Reset the process-local cache of the draft audit-column guard.
+
+    Returns:
+        None. The next guard call will inspect HANA again.
+    """
+    global _draft_audit_columns_ready
+    with _draft_audit_columns_lock:
+        _draft_audit_columns_ready = False
+
+
+def ensure_price_change_draft_audit_columns(connection: Connection) -> None:
+    """Add the audit attribution columns to price_change_drafts when missing.
+
+    Existing installations created the table before user sign-in existed, so
+    this guard runs ``ALTER TABLE ... ADD`` for each missing column, once per
+    API process. It is idempotent and needs no manual migration. When the table
+    does not exist yet, nothing happens: ``api/scripts/setup_hana_demo_data.py``
+    creates it with these columns.
+
+    Args:
+        connection: Active SQLAlchemy connection to SAP HANA.
+
+    Returns:
+        None. The columns exist when the function returns (if the table exists).
+    """
+    global _draft_audit_columns_ready
+    if _draft_audit_columns_ready:
+        return
+    with _draft_audit_columns_lock:
+        if _draft_audit_columns_ready:
+            return
+        if table_exists(connection, PRICE_CHANGE_DRAFTS_TABLE):
+            existing = table_columns(connection, PRICE_CHANGE_DRAFTS_TABLE)
+            for column_name, column_type in PRICE_CHANGE_DRAFTS_AUDIT_COLUMNS.items():
+                if column_name not in existing:
+                    # Names and types are module constants, never user input.
+                    connection.execute(
+                        text(f"ALTER TABLE {PRICE_CHANGE_DRAFTS_TABLE} ADD ({column_name} {column_type})")
+                    )
+        _draft_audit_columns_ready = True

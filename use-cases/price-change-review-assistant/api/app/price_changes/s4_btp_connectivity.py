@@ -4,28 +4,18 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
 
+from ..integrations.service_bindings import get_connectivity_credentials, get_destination_credentials
+
 
 DEFAULT_TOKEN_TTL_SECONDS = 300
 TOKEN_EXPIRY_SAFETY_SECONDS = 120
 REQUEST_TIMEOUT_SECONDS = 30
-S4_BTP_REQUIRED_ENV_VARS = (
-    "S4_DESTINATION_NAME",
-    "DESTINATION_SERVICE_URI",
-    "DESTINATION_TOKEN_BASE_URL",
-    "DESTINATION_CLIENT_ID",
-    "DESTINATION_CLIENT_SECRET",
-    "CONNECTIVITY_PROXY_HOST",
-    "CONNECTIVITY_PROXY_PORT",
-    "CONNECTIVITY_TOKEN_BASE_URL",
-    "CONNECTIVITY_CLIENT_ID",
-    "CONNECTIVITY_CLIENT_SECRET",
-)
 
 
 class S4BtpConnectivityError(RuntimeError):
@@ -77,12 +67,12 @@ class S4BtpConnectivityConfig:
     destination_service_uri: str
     destination_token_base_url: str
     destination_client_id: str
-    destination_client_secret: str
+    destination_client_secret: str = field(repr=False)
     connectivity_proxy_host: str
     connectivity_proxy_port: str
     connectivity_token_base_url: str
     connectivity_client_id: str
-    connectivity_client_secret: str
+    connectivity_client_secret: str = field(repr=False)
     fallback_sap_client: str | None
     verify: bool
     debug: bool = False
@@ -194,36 +184,49 @@ def sanitize_text(value: str) -> str:
     return sanitized[:500]
 
 
-def load_s4_btp_connectivity_config_from_env(
+def load_s4_btp_connectivity_config(
     env: Mapping[str, str] | None = None,
 ) -> S4BtpConnectivityConfig | None:
-    """Load optional S/4 BTP connectivity config from environment variables.
+    """Build the S/4 BTP connectivity config from service bindings.
+
+    Credentials come from the bound Destination service (selected by
+    ``DESTINATION_SERVICE_NAME`` when several are bound) and the bound
+    Connectivity service, see :mod:`app.integrations.service_bindings`. Only
+    non-secret values come from the environment: ``S4_DESTINATION_NAME``,
+    ``S4_CLIENT``, ``S4_VERIFY`` and ``BTP_DEST_DEBUG``.
 
     Args:
-        env: Optional environment mapping. Defaults to os.environ.
+        env: Optional environment mapping for the non-secret values. Defaults
+            to os.environ.
 
     Returns:
-        Complete config when all required values are present, otherwise None.
+        Complete config when the destination name and both bindings are
+        present, otherwise None.
+
+    Raises:
+        BindingConfigurationError: A binding exists but is incomplete or ambiguous.
     """
-    source = env or os.environ
-    values = {
-        name: str(source.get(name, "")).strip()
-        for name in S4_BTP_REQUIRED_ENV_VARS
-    }
-    if not all(values.values()):
+    source = os.environ if env is None else env
+    destination_name = str(source.get("S4_DESTINATION_NAME", "")).strip()
+    if not destination_name:
+        return None
+    destination_service_name = str(source.get("DESTINATION_SERVICE_NAME", "")).strip() or None
+    destination = get_destination_credentials(destination_service_name)
+    connectivity = get_connectivity_credentials()
+    if destination is None or connectivity is None:
         return None
     fallback_sap_client = str(source.get("S4_CLIENT", "")).strip() or None
     return S4BtpConnectivityConfig(
-        destination_name=values["S4_DESTINATION_NAME"],
-        destination_service_uri=values["DESTINATION_SERVICE_URI"],
-        destination_token_base_url=values["DESTINATION_TOKEN_BASE_URL"],
-        destination_client_id=values["DESTINATION_CLIENT_ID"],
-        destination_client_secret=values["DESTINATION_CLIENT_SECRET"],
-        connectivity_proxy_host=values["CONNECTIVITY_PROXY_HOST"],
-        connectivity_proxy_port=values["CONNECTIVITY_PROXY_PORT"],
-        connectivity_token_base_url=values["CONNECTIVITY_TOKEN_BASE_URL"],
-        connectivity_client_id=values["CONNECTIVITY_CLIENT_ID"],
-        connectivity_client_secret=values["CONNECTIVITY_CLIENT_SECRET"],
+        destination_name=destination_name,
+        destination_service_uri=destination.uri,
+        destination_token_base_url=destination.token_base_url,
+        destination_client_id=destination.client_id,
+        destination_client_secret=destination.client_secret,
+        connectivity_proxy_host=connectivity.proxy_host,
+        connectivity_proxy_port=connectivity.proxy_port,
+        connectivity_token_base_url=connectivity.token_base_url,
+        connectivity_client_id=connectivity.client_id,
+        connectivity_client_secret=connectivity.client_secret,
         fallback_sap_client=fallback_sap_client,
         verify=parse_bool_env(source.get("S4_VERIFY"), default=True),
         debug=parse_bool_env(source.get("BTP_DEST_DEBUG"), default=False),

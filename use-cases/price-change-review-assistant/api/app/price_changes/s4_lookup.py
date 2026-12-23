@@ -11,10 +11,11 @@ from typing import Any
 import requests
 import urllib3
 
+from ..integrations.service_bindings import is_production
 from .s4_btp_connectivity import (
     S4BtpConnectivityClient,
     S4RuntimeContext,
-    load_s4_btp_connectivity_config_from_env,
+    load_s4_btp_connectivity_config,
 )
 
 try:
@@ -196,10 +197,10 @@ def btp_s4_config_from_env() -> S4Config:
     Raises:
         S4ConfigError: If required BTP settings are missing.
     """
-    btp_config = load_s4_btp_connectivity_config_from_env()
+    btp_config = load_s4_btp_connectivity_config()
     if btp_config is None:
         raise S4ConfigError(
-            "S4_CONNECTIVITY_MODE=btp requires complete S/4 Destination and Connectivity environment variables."
+            "S/4 BTP mode requires S4_DESTINATION_NAME plus bound Destination and Connectivity services."
         )
     btp_client = S4BtpConnectivityClient(btp_config)
     return S4Config(
@@ -215,11 +216,19 @@ def btp_s4_config_from_env() -> S4Config:
 def load_s4_config(env_file: str | Path | None = None) -> S4Config:
     """Load S/4 connection settings for the API package.
 
+    With ``APP_ENV=production`` only BTP mode is allowed (Destination and
+    Connectivity service bindings). Direct mode (``S4_BASE_URL``,
+    ``S4_USERNAME``, ``S4_PASSWORD`` from ``.env``) is for laptops and CLI
+    scripts only.
+
     Args:
         env_file: Optional explicit `.env` path.
 
     Returns:
-        S/4 configuration from environment variables.
+        S/4 configuration.
+
+    Raises:
+        S4ConfigError: The selected mode is missing settings or is not allowed.
     """
     if env_file is not None:
         load_dotenv(env_file, override=False)
@@ -230,7 +239,17 @@ def load_s4_config(env_file: str | Path | None = None) -> S4Config:
         load_dotenv(repo_root / ".env", override=False)
 
     connectivity_mode = normalize_connectivity_mode(os.getenv("S4_CONNECTIVITY_MODE"))
-    btp_config = load_s4_btp_connectivity_config_from_env()
+    if is_production():
+        # Deployed apps reach S/4 only through the Destination + Connectivity
+        # bindings; user/password credentials in env vars are refused.
+        if connectivity_mode == "direct":
+            raise S4ConfigError(
+                "S4_CONNECTIVITY_MODE=direct is not allowed when APP_ENV=production; "
+                "bind the Destination and Connectivity services instead."
+            )
+        return btp_s4_config_from_env()
+
+    btp_config = load_s4_btp_connectivity_config()
     direct_config_available = direct_s4_config_is_complete()
 
     if connectivity_mode == "direct":
