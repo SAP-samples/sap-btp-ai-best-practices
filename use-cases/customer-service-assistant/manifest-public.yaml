@@ -1,0 +1,73 @@
+# PUBLIC showcase deployment WITHOUT sign-in. Deployed with:
+#   ./deploy.sh public
+#
+# Keeps the original app names and routes. Anyone with the URL can use every
+# operation of the private app (full parity), on the same HANA, AI Core and
+# Destination bindings: approve sends real emails through the Gmail
+# destination, fetch-new reads the configured mailbox, clear history deletes
+# the shared history. Stop both apps after demos:
+#   cf stop shipment-document-request-agent-api && cf stop shipment-document-request-agent-ui
+#
+# Protection layers (README.md#public-showcase): single-use tickets and budgets in
+# the Application Router (approuter/public-guard.js), a server-side proxy
+# credential (approuter/public-proxy.js, user-provided service
+# shipment-document-request-agent-public-proxy) checked by the API's
+# PublicAccess middleware (api/app/public_access.py) with an operation
+# allowlist. They stop direct API calls and scripted abuse; they do not
+# identify people. The private deployment with sign-in is manifest.yaml.
+---
+applications:
+  - name: shipment-document-request-agent-api
+    path: api
+    buildpack: python_buildpack
+    stack: cflinuxfs5
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    memory: 512M
+    health-check-type: http
+    health-check-http-endpoint: /api/health
+    routes:
+      - route: shipment-document-request-agent-api.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - "shipment-document-request-agent-public-proxy"
+      - name: "ai-core-internal-ai4u"
+        binding_name: aicore
+      - "shipment-document-request-agent-hana"
+      - "shipment-document-request-destination"
+      - "Cloud Logging"
+    env:
+      APP_ENV: production
+      # Fixed user "public"; PublicAccess middleware on, API docs off.
+      AUTH_MODE: public
+      FETCH_MAX_DAYS: ((fetch_max_days))
+      GMAIL_MAILBOX_ID: me
+      GMAIL_DESTINATION_NAME: GMAIL_API_READONLY
+      GMAIL_DESTINATION_LEVEL: subaccount
+      GMAIL_REFRESH_TOKEN_PROPERTY: GMAIL_REFRESH_TOKEN
+      DESTINATION_SERVICE_NAME: "shipment-document-request-destination"
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      DOCUMENT_REQUEST_EXTRACTOR_MODEL: gpt-6-luna
+      DOCUMENT_REQUEST_AGENT_MODEL: gpt-6-luna
+      DOCUMENT_REQUEST_FROM_EMAIL: ((document_request_from_email))
+  - name: shipment-document-request-agent-ui
+    path: approuter
+    buildpack: nodejs_buildpack
+    stack: cflinuxfs5
+    command: npm start
+    memory: 256M
+    # Tickets and rate limits live in memory: keep ONE instance.
+    instances: 1
+    routes:
+      - route: shipment-document-request-agent.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - "shipment-document-request-agent-public-proxy"
+    env:
+      XS_APP_CONFIG: xs-app.public.json
+      PUBLIC_UI_ORIGIN: https://shipment-document-request-agent.cfapps.eu10-005.hana.ondemand.com
+      # No user JWT exists; public-proxy.js adds the proxy credential instead.
+      destinations: >
+        [{"name": "shipment-document-request-agent-api",
+          "url": "https://shipment-document-request-agent-api.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": false,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000

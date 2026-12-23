@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import mimetypes
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -13,7 +14,9 @@ import requests
 
 from .btp_destination import BtpDestinationClient, DestinationAuthenticationError, RuntimeDestination
 from .models import DocumentAttachment, GmailEmail
-from .settings import DocumentRequestSettings
+from .settings import DEFAULT_FETCH_MAX_MESSAGES, DocumentRequestSettings
+
+logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 30
 GMAIL_DRAFT_AUTH_SCOPES = (
@@ -135,11 +138,17 @@ def parse_email_date(raw_date: str) -> datetime | None:
         raw_date: Raw Date header value.
 
     Returns:
-        Parsed datetime, or None when the header is empty.
+        Parsed datetime, or None when the header is empty or malformed. A bad
+        header from one sender must not abort the whole fetch batch.
     """
     if not raw_date:
         return None
-    parsed = parsedate_to_datetime(raw_date)
+    try:
+        parsed = parsedate_to_datetime(raw_date)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if parsed is None:
+        return None
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
 
 
@@ -482,18 +491,26 @@ class GmailDestinationApiClient:
 class GmailFetchService:
     """Fetch Gmail inbox message references and full messages for processing."""
 
-    def __init__(self, service: GmailDestinationApiClient, mailbox_id: str = "me") -> None:
+    def __init__(
+        self,
+        service: GmailDestinationApiClient,
+        mailbox_id: str = "me",
+        max_messages: int = DEFAULT_FETCH_MAX_MESSAGES,
+    ) -> None:
         """Initialize the fetch service.
 
         Args:
             service: Gmail API client.
             mailbox_id: Gmail mailbox id, usually "me".
+            max_messages: Upper bound of messages listed per fetch run
+                (``FETCH_MAX_MESSAGES``), limiting memory, Gmail calls and LLM cost.
         """
         self.service = service
         self.mailbox_id = mailbox_id
+        self.max_messages = max(1, int(max_messages))
 
     def list_inbox_message_refs(self, query: str) -> list[dict[str, str]]:
-        """List all inbox message references matching a Gmail query.
+        """List inbox message references matching a Gmail query, up to ``max_messages``.
 
         Args:
             query: Gmail search query.
@@ -504,15 +521,23 @@ class GmailFetchService:
         message_refs: list[dict[str, str]] = []
         page_token: str | None = None
         while True:
+            remaining = self.max_messages - len(message_refs)
             result = self.service.list_messages(
                 user_id=self.mailbox_id,
                 label_ids=["INBOX"],
                 query=query,
-                max_results=500,
+                max_results=max(1, min(500, remaining)),
                 page_token=page_token,
             )
             message_refs.extend(result.get("messages", []))
             page_token = result.get("nextPageToken")
+            if len(message_refs) >= self.max_messages:
+                if page_token or len(message_refs) > self.max_messages:
+                    logger.warning(
+                        "Gmail fetch capped at %s messages (FETCH_MAX_MESSAGES); older messages are skipped",
+                        self.max_messages,
+                    )
+                return message_refs[: self.max_messages]
             if not page_token:
                 return message_refs
 

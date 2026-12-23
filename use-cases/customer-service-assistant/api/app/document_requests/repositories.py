@@ -650,40 +650,51 @@ class DocumentRequestRepository:
         ).scalar()
         return status in ACTIVE_DRAFT_STATUSES
 
-    def mark_draft_sent(self, draft_id: str, sent_message_id: str | None) -> dict[str, Any]:
-        """Mark a draft approved after Gmail sends it.
+    def mark_draft_sent(self, draft_id: str, sent_message_id: str | None, actor_id: str) -> dict[str, Any]:
+        """Mark a draft approved after Gmail sends it and record the reviewer.
 
         Args:
             draft_id: Review draft id.
             sent_message_id: Gmail sent message id when available.
+            actor_id: Validated user id of the reviewer (stored as ``decided_by``).
 
         Returns:
             Updated draft row.
         """
+        now = datetime.now(timezone.utc)
         self.connection.execute(
             text(
                 "UPDATE document_email_drafts SET status = 'approved', sent_message_id = :sent_message_id, "
+                "decided_by = :decided_by, decided_at = :decided_at, "
                 "updated_at = :updated_at WHERE draft_id = :draft_id"
             ),
-            {"draft_id": draft_id, "sent_message_id": sent_message_id, "updated_at": datetime.now(timezone.utc)},
+            {
+                "draft_id": draft_id,
+                "sent_message_id": sent_message_id,
+                "decided_by": actor_id,
+                "decided_at": now,
+                "updated_at": now,
+            },
         )
         return self.get_draft(draft_id)
 
-    def mark_draft_rejected(self, draft_id: str) -> dict[str, Any]:
-        """Mark a draft rejected.
+    def mark_draft_rejected(self, draft_id: str, actor_id: str) -> dict[str, Any]:
+        """Mark a draft rejected and record the reviewer.
 
         Args:
             draft_id: Review draft id.
+            actor_id: Validated user id of the reviewer (stored as ``decided_by``).
 
         Returns:
             Updated draft row.
         """
+        now = datetime.now(timezone.utc)
         self.connection.execute(
             text(
-                "UPDATE document_email_drafts SET status = 'rejected', updated_at = :updated_at "
-                "WHERE draft_id = :draft_id"
+                "UPDATE document_email_drafts SET status = 'rejected', decided_by = :decided_by, "
+                "decided_at = :decided_at, updated_at = :updated_at WHERE draft_id = :draft_id"
             ),
-            {"draft_id": draft_id, "updated_at": datetime.now(timezone.utc)},
+            {"draft_id": draft_id, "decided_by": actor_id, "decided_at": now, "updated_at": now},
         )
         return self.get_draft(draft_id)
 

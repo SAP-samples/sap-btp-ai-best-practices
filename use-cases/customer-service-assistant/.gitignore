@@ -138,3 +138,11 @@ data/*
 api/.cdsrc-private.json
 .DS_Store
 google_tmp/
+# Local Cloud Foundry service bindings (credentials, written by scripts/setup_local_bindings.py)
+vcap-local.json
+.vcap-local.json.*
+
+# SAP Application Router: built UI copied by deploy.sh, local credentials
+approuter/resources/
+approuter/node_modules/
+approuter/default-env.json

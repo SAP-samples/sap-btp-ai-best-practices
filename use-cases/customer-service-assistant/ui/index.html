@@ -21,6 +21,11 @@
   </head>
   <body>
     <div id="app">
+      <!-- Shown when an API call returns 401 (outside .content, which the router re-renders). -->
+      <div id="session-banner" class="session-banner" role="alert" hidden>
+        <span>Your session has expired.</span>
+        <ui5-button id="session-banner-reload" design="Emphasized">Sign in again</ui5-button>
+      </div>
       <ui5-navigation-layout id="nl1" mode="Collapsed">
         <ui5-shellbar slot="header" notifications-count="72" show-notifications>
           <ui5-button icon="menu2" slot="startButton" id="startButton"></ui5-button>
@@ -32,9 +37,7 @@
 
           <ui5-shellbar-item icon="sys-help" text="Help"></ui5-shellbar-item>
           <ui5-toggle-button icon="sap-icon://da" tooltip="Joule" slot="assistant"></ui5-toggle-button>
-          <ui5-avatar slot="profile">
-            <img src="/images/avatars/man_avatar_3.png" />
-          </ui5-avatar>
+          <ui5-avatar slot="profile" initials="U"></ui5-avatar>
         </ui5-shellbar>
 
         <ui5-side-navigation id="sn1" slot="sideContent">

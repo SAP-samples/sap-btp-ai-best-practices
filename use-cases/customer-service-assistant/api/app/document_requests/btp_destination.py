@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 import requests
 
+from ..integrations.service_bindings import (
+    BindingConfigurationError,
+    DestinationCredentials,
+    get_destination_credentials,
+)
 from .settings import DocumentRequestSettings
 
 DEFAULT_RUNTIME_TOKEN_TTL_SECONDS = 300
@@ -36,89 +40,6 @@ class RuntimeDestination:
     url: str
     headers: dict[str, str]
     expires_at: datetime | None
-
-
-def load_vcap_services(raw_vcap: str | None = None) -> dict[str, Any]:
-    """Load and parse the Cloud Foundry VCAP_SERVICES payload.
-
-    Args:
-        raw_vcap: Optional raw JSON payload. When omitted, VCAP_SERVICES is read
-            from the process environment.
-
-    Returns:
-        Parsed VCAP_SERVICES object.
-
-    Raises:
-        DestinationServiceError: If VCAP_SERVICES is missing or invalid JSON.
-    """
-    raw = raw_vcap if raw_vcap is not None else os.getenv("VCAP_SERVICES")
-    if not raw:
-        raise DestinationServiceError(
-            "VCAP_SERVICES is required to resolve the configured Gmail destination. "
-            "Bind the API app to the BTP Destination service or run locally with "
-            "`cds bind --exec -- uvicorn app.main:app --host 0.0.0.0`."
-        )
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise DestinationServiceError(f"VCAP_SERVICES is not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise DestinationServiceError("VCAP_SERVICES must decode to a JSON object.")
-    return parsed
-
-
-def find_destination_binding(
-    vcap_services: dict[str, Any],
-    destination_service_name: str | None,
-) -> dict[str, Any]:
-    """Find the bound SAP BTP Destination service instance.
-
-    Args:
-        vcap_services: Parsed VCAP_SERVICES object.
-        destination_service_name: Optional CF service instance name to select.
-
-    Returns:
-        The matching VCAP service binding object.
-
-    Raises:
-        DestinationServiceError: If no matching destination binding is present.
-    """
-    candidates: list[dict[str, Any]] = []
-    destination_bindings: list[dict[str, Any]] = []
-    for service_label, instances in vcap_services.items():
-        if not isinstance(instances, list):
-            continue
-        for instance in instances:
-            if not isinstance(instance, dict):
-                continue
-            label = str(instance.get("label", ""))
-            tags = instance.get("tags", [])
-            name = str(instance.get("name", ""))
-            has_destination_tag = isinstance(tags, list) and "destination" in tags
-            is_destination = service_label == "destination" or label == "destination" or has_destination_tag
-            if not is_destination:
-                continue
-            destination_bindings.append(instance)
-            if destination_service_name and name != destination_service_name:
-                continue
-            candidates.append(instance)
-
-    if not candidates:
-        if destination_service_name and len(destination_bindings) == 1:
-            return destination_bindings[0]
-        if destination_service_name:
-            raise DestinationServiceError(
-                "No bound Destination service instance named "
-                f"{destination_service_name!r} was found in VCAP_SERVICES."
-            )
-        raise DestinationServiceError("No bound Destination service instance was found in VCAP_SERVICES.")
-    if len(candidates) > 1 and not destination_service_name:
-        names = ", ".join(str(candidate.get("name", "<unnamed>")) for candidate in candidates)
-        raise DestinationServiceError(
-            "Multiple Destination service bindings were found. "
-            f"Set DESTINATION_SERVICE_NAME to one of: {names}."
-        )
-    return candidates[0]
 
 
 def extract_destination_property(destination_config: dict[str, Any], property_name: str) -> str:
@@ -350,31 +271,50 @@ class BtpDestinationClient:
         if cached and cached.expires_at and cached.expires_at > self.now():
             return cached
 
-        vcap = load_vcap_services()
-        binding = find_destination_binding(vcap, self.destination_service_name)
-        service_token = self._fetch_destination_service_token(binding)
-        destination_config = self._fetch_destination_config(binding, service_token)
+        credentials = self._destination_credentials()
+        service_token = self._fetch_destination_service_token(credentials)
+        destination_config = self._fetch_destination_config(credentials, service_token)
         refresh_token = extract_destination_property(destination_config, self.refresh_token_property)
-        runtime_destination = self._consume_runtime_destination(binding, service_token, refresh_token)
+        runtime_destination = self._consume_runtime_destination(credentials, service_token, refresh_token)
         self._cached_runtime_destination = runtime_destination
         return runtime_destination
 
-    def _fetch_destination_service_token(self, binding: dict[str, Any]) -> str:
+    def _destination_credentials(self) -> DestinationCredentials:
+        """Read the bound Destination service credentials.
+
+        Returns:
+            DestinationCredentials from the ``destination`` service binding.
+
+        Raises:
+            DestinationServiceError: No Destination service is bound, or the
+                binding is incomplete or ambiguous (value-free message).
+        """
+        try:
+            credentials = get_destination_credentials(self.destination_service_name)
+        except BindingConfigurationError as exc:
+            raise DestinationServiceError(str(exc)) from None
+        if credentials is None:
+            raise DestinationServiceError(
+                "No Destination service is bound. Bind the API app to the BTP Destination service "
+                "or run scripts/setup_local_bindings.py to create vcap-local.json locally."
+            )
+        return credentials
+
+    def _fetch_destination_service_token(self, credentials: DestinationCredentials) -> str:
         """Fetch a client-credentials token for the Destination service.
 
         Args:
-            binding: Destination service binding from VCAP_SERVICES.
+            credentials: Destination service binding credentials.
 
         Returns:
             Bearer token for the Destination service REST API.
         """
-        credentials = self._binding_credentials(binding)
-        token_url = f"{credentials['url'].rstrip('/')}/oauth/token"
+        token_url = f"{credentials.token_base_url}/oauth/token"
         response = self.session.request(
             "POST",
             token_url,
             data={"grant_type": "client_credentials"},
-            auth=(credentials["clientid"], credentials["clientsecret"]),
+            auth=(credentials.client_id, credentials.client_secret),
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
@@ -385,20 +325,19 @@ class BtpDestinationClient:
             raise DestinationServiceError("Destination service token response did not include access_token.")
         return str(access_token)
 
-    def _fetch_destination_config(self, binding: dict[str, Any], service_token: str) -> dict[str, Any]:
+    def _fetch_destination_config(self, credentials: DestinationCredentials, service_token: str) -> dict[str, Any]:
         """Read destination configuration to obtain the stored refresh token.
 
         Args:
-            binding: Destination service binding from VCAP_SERVICES.
+            credentials: Destination service binding credentials.
             service_token: Bearer token for the Destination service API.
 
         Returns:
             Destination configuration object.
         """
-        credentials = self._binding_credentials(binding)
         collection = destination_level_to_v1_collection(self.destination_level)
         url = (
-            f"{credentials['uri'].rstrip('/')}/destination-configuration/v1/"
+            f"{credentials.uri}/destination-configuration/v1/"
             f"{collection}/{self.destination_name}"
         )
         response = self.session.request(
@@ -419,24 +358,23 @@ class BtpDestinationClient:
 
     def _consume_runtime_destination(
         self,
-        binding: dict[str, Any],
+        credentials: DestinationCredentials,
         service_token: str,
         refresh_token: str,
     ) -> RuntimeDestination:
         """Consume the destination with X-refresh-token to obtain Gmail auth.
 
         Args:
-            binding: Destination service binding from VCAP_SERVICES.
+            credentials: Destination service binding credentials.
             service_token: Bearer token for the Destination service API.
             refresh_token: Google refresh token from the destination Additional Property.
 
         Returns:
             RuntimeDestination for Gmail API calls.
         """
-        credentials = self._binding_credentials(binding)
         level_suffix = destination_level_to_v2_suffix(self.destination_level)
         url = (
-            f"{credentials['uri'].rstrip('/')}/destination-configuration/v2/"
+            f"{credentials.uri}/destination-configuration/v2/"
             f"destinations/{self.destination_name}@{level_suffix}"
         )
         response = self.session.request(
@@ -485,26 +423,6 @@ class BtpDestinationClient:
             expires_in = DEFAULT_RUNTIME_TOKEN_TTL_SECONDS
         cache_seconds = max(1, expires_in - TOKEN_EXPIRY_SAFETY_SECONDS)
         return self.now() + timedelta(seconds=cache_seconds)
-
-    def _binding_credentials(self, binding: dict[str, Any]) -> dict[str, str]:
-        """Validate and return Destination service binding credentials.
-
-        Args:
-            binding: Destination service binding from VCAP_SERVICES.
-
-        Returns:
-            Binding credentials with required string fields.
-        """
-        credentials = binding.get("credentials")
-        if not isinstance(credentials, dict):
-            raise DestinationServiceError("Destination service binding has no credentials object.")
-        required = ["clientid", "clientsecret", "url", "uri"]
-        missing = [name for name in required if not credentials.get(name)]
-        if missing:
-            raise DestinationServiceError(
-                "Destination service binding is missing credential fields: " + ", ".join(missing)
-            )
-        return {name: str(credentials[name]) for name in required}
 
     def _raise_for_destination_error(self, response: requests.Response, action: str) -> None:
         """Raise an application-specific error for failed Destination responses.

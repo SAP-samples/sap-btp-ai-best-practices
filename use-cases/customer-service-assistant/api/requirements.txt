@@ -19,6 +19,9 @@ langchain-core>=1.3.0
 langgraph>=1.1.9
 pydantic>=2.13.3
 
+# User authentication (validates XSUAA JWTs; brings pyjwt, cryptography, cachetools)
+sap-xssec>=4.5.0
+
 # SAP HANA access
 sqlalchemy>=2.0.49
 sqlalchemy-hana>=4.5.0

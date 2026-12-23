@@ -8,7 +8,6 @@ logging stay identical for every call.
 from __future__ import annotations
 
 import time
-from importlib import import_module
 from typing import Any
 
 from ..observability.llm_usage_logging import TokenUsage, emit_llm_usage_event, extract_token_usage
@@ -19,14 +18,21 @@ REASONING_EFFORT = "low"
 
 
 def default_responses_client() -> Any:
-    """Return the SAP Gen AI Hub native OpenAI Responses client.
+    """Return the SAP Gen AI Hub Responses client authenticated by the AI Core binding.
 
-    Imported lazily so unit tests can run without AI Core credentials.
+    The client is built once per process from the ``aicore`` service binding
+    (``app.integrations.ai_core``), so no ``AICORE_*`` environment variable is
+    read. Imported lazily so unit tests can run without AI Core credentials.
 
     Returns:
-        The gen_ai_hub ``responses`` client module object.
+        Responses resource exposing ``create(**kwargs)``.
+
+    Raises:
+        BindingConfigurationError: AI Core is not bound or the binding is incomplete.
     """
-    return import_module("gen_ai_hub.proxy.native.openai").responses
+    from ..integrations.ai_core import get_openai_responses_client
+
+    return get_openai_responses_client()
 
 
 def create_response_text(responses_client: Any, *, model: str, instructions: str, user_input: str) -> str:

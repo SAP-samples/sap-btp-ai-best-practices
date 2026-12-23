@@ -1,38 +1,68 @@
+# PRIVATE deployment with SAP BTP sign-in (XSUAA). Deployed with:
+#   ./deploy.sh            (same as ./deploy.sh private)
+#
+# Browser -> shipment-document-request-agent-private-ui (SAP Application Router:
+# sign-in, Role Collection check, CSRF) -> /api/* with the user's JWT ->
+# shipment-document-request-agent-private-api (FastAPI, validates the JWT).
+# The public showcase without sign-in is manifest-public.yaml.
+#
+# Every credential comes from the service bindings below (VCAP_SERVICES);
+# instance names are listed in services.json. See README.md#service-bindings and
+# README.md#user-sign-in.
 ---
 applications:
-  - name: shipment-document-request-agent-api
+  - name: shipment-document-request-agent-private-api
     path: api
     buildpack: python_buildpack
     stack: cflinuxfs5
     command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     memory: 512M
+    health-check-type: http
+    health-check-http-endpoint: /api/health
     routes:
-      - route: shipment-document-request-agent-api.cfapps.eu10-004.hana.ondemand.com
+      - route: shipment-document-request-agent-private-api.cfapps.eu10-005.hana.ondemand.com
     services:
+      - "shipment-document-request-agent-xsuaa"
+      - name: "ai-core-internal-ai4u"
+        binding_name: aicore
+      - "shipment-document-request-agent-hana"
       - "shipment-document-request-destination"
+      - "Cloud Logging"
     env:
-      ALLOWED_ORIGIN: https://((ui_host))
-      API_BASE_URL: ((api_route))
       APP_ENV: production
-      API_KEY: ((api_key))
+      # Validate the user JWT forwarded by the approuter. Fails closed; never "local" here.
+      AUTH_MODE: xsuaa
       FETCH_MAX_DAYS: ((fetch_max_days))
       GMAIL_MAILBOX_ID: me
       GMAIL_DESTINATION_NAME: GMAIL_API_READONLY
       GMAIL_DESTINATION_LEVEL: subaccount
       GMAIL_REFRESH_TOKEN_PROPERTY: GMAIL_REFRESH_TOKEN
       DESTINATION_SERVICE_NAME: "shipment-document-request-destination"
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
       DOCUMENT_REQUEST_EXTRACTOR_MODEL: gpt-6-luna
       DOCUMENT_REQUEST_AGENT_MODEL: gpt-6-luna
       DOCUMENT_REQUEST_FROM_EMAIL: ((document_request_from_email))
-  - name: shipment-document-request-agent-ui
-    path: ui
+  - name: shipment-document-request-agent-private-ui
+    # SAP Application Router. deploy.sh copies the built SPA (ui/dist) into
+    # approuter/resources before cf push.
+    path: approuter
     buildpack: nodejs_buildpack
     stack: cflinuxfs5
-    command: npx vite preview --host 0.0.0.0 --port $PORT
+    command: npm start
     memory: 256M
     routes:
-      - route: shipment-document-request-agent.cfapps.eu10-004.hana.ondemand.com
+      - route: shipment-document-request-agent-private.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - "shipment-document-request-agent-xsuaa"
     env:
-      VITE_API_BASE_URL: ((api_route))
-      VITE_APP_HOST: ((ui_host))
-      VITE_API_KEY: ((api_key))
+      # Routes with XSUAA sign-in (xs-app.public.json is the public showcase).
+      XS_APP_CONFIG: xs-app.json
+      # forwardAuthToken: send the signed-in user's JWT to the API.
+      # timeout (ms): background runs start quickly, but keep room for slow calls.
+      destinations: >
+        [{"name": "shipment-document-request-agent-api",
+          "url": "https://shipment-document-request-agent-private-api.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": true,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000

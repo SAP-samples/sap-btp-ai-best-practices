@@ -1,0 +1,19 @@
+{
+  "welcomeFile": "/home",
+  "authenticationMethod": "none",
+  "routes": [
+    {
+      "source": "^/api/(.*)$",
+      "target": "/api/$1",
+      "destination": "shipment-document-request-agent-api",
+      "authenticationType": "none",
+      "csrfProtection": false
+    },
+    {
+      "source": "^/(?!api(?:/|$)|docs(?:/|$)|redoc(?:/|$)|openapi[.]json$)(.*)$",
+      "target": "/$1",
+      "localDir": "resources",
+      "authenticationType": "none"
+    }
+  ]
+}

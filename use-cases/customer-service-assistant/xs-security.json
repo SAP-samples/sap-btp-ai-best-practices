@@ -1,0 +1,18 @@
+{
+  "xsappname": "shipment-document-request-agent",
+  "tenant-mode": "dedicated",
+  "description": "shipment-document-request-agent: sign-in and access role",
+  "scopes": [
+    { "name": "$XSAPPNAME.User", "description": "Access the application" }
+  ],
+  "role-templates": [
+    { "name": "User", "description": "Standard application user", "scope-references": ["$XSAPPNAME.User"] }
+  ],
+  "role-collections": [
+    { "name": "shipment-document-request-agent_User", "description": "Users allowed to sign in to shipment-document-request-agent", "role-template-references": ["$XSAPPNAME.User"] }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": ["https://*.cfapps.eu10-005.hana.ondemand.com/**"]
+  }
+}

@@ -6,6 +6,9 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+# Upper bound of Gmail messages one fetch run lists and processes.
+DEFAULT_FETCH_MAX_MESSAGES = 200
+
 
 def decode_json_b64(value: str | None) -> dict[str, Any] | None:
     """Decode a base64-encoded JSON object from an environment variable.
@@ -29,14 +32,17 @@ def decode_json_b64(value: str | None) -> dict[str, Any] | None:
 class DocumentRequestSettings:
     """Runtime configuration for the Customer Service Assistant API.
 
+    Only non-secret settings live here. Credentials (HANA, AI Core,
+    Destination, XSUAA) come from Cloud Foundry service bindings, see
+    ``app.integrations.service_bindings``.
+
     Attributes:
-        hana_address: SAP HANA host name.
-        hana_port: SAP HANA SQL port.
-        hana_user: SAP HANA database user.
-        hana_password: SAP HANA database password.
-        hana_encrypt: Whether HANA TLS encryption is enabled.
         fetch_max_days: Maximum Gmail lookback window.
         fetch_max_workers: Emails processed in parallel during one background run.
+        fetch_max_messages: Maximum Gmail messages listed and processed per fetch run.
+        allow_country_document_fallback: Select documents by country when an
+            email names no sales order (off by default: country-wide selection
+            could attach documents of other orders).
         extractor_model: Fast model used for email classification and extraction.
         agent_model: Full model reserved for agent orchestration prompts.
         gmail_mailbox_id: Gmail mailbox id, usually "me".
@@ -47,13 +53,10 @@ class DocumentRequestSettings:
         from_email: Optional From header for draft messages.
     """
 
-    hana_address: str | None
-    hana_port: str | None
-    hana_user: str | None
-    hana_password: str | None
-    hana_encrypt: bool
     fetch_max_days: int
     fetch_max_workers: int
+    fetch_max_messages: int
+    allow_country_document_fallback: bool
     extractor_model: str
     agent_model: str
     gmail_mailbox_id: str
@@ -71,13 +74,11 @@ class DocumentRequestSettings:
             DocumentRequestSettings populated with configured values and defaults.
         """
         return cls(
-            hana_address=os.getenv("HANA_ADDRESS"),
-            hana_port=os.getenv("HANA_PORT"),
-            hana_user=os.getenv("HANA_USER"),
-            hana_password=os.getenv("HANA_PASSWORD"),
-            hana_encrypt=os.getenv("HANA_ENCRYPT", "true").lower() == "true",
             fetch_max_days=int(os.getenv("FETCH_MAX_DAYS", "7")),
             fetch_max_workers=max(1, int(os.getenv("FETCH_MAX_WORKERS", "4"))),
+            fetch_max_messages=max(1, int(os.getenv("FETCH_MAX_MESSAGES", str(DEFAULT_FETCH_MAX_MESSAGES)))),
+            allow_country_document_fallback=os.getenv("ALLOW_COUNTRY_DOCUMENT_FALLBACK", "false").strip().lower()
+            == "true",
             extractor_model=os.getenv("DOCUMENT_REQUEST_EXTRACTOR_MODEL", "gpt-6-luna"),
             agent_model=os.getenv("DOCUMENT_REQUEST_AGENT_MODEL", "gpt-6-luna"),
             gmail_mailbox_id=os.getenv("GMAIL_MAILBOX_ID", "me"),

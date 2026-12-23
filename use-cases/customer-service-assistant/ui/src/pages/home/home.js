@@ -5,7 +5,8 @@ import "@ui5/webcomponents/dist/Label.js";
 import "@ui5/webcomponents/dist/TextArea.js";
 import "@ui5/webcomponents/dist/Toast.js";
 
-import { API_BASE_URL, API_KEY, request } from "../../services/api.js";
+import { request, requestBlob } from "../../services/api.js";
+import { openDocumentBlob } from "../shared/documentPreview.js";
 import {
   draftDecisionPayload,
   formatFileSize,
@@ -371,16 +372,14 @@ export default function initHomePage() {
         event.preventDefault();
         event.stopPropagation();
         const documentId = link.dataset.documentId;
-        const response = await fetch(
-          `${API_BASE_URL}/api/document-requests/documents/${documentId}`,
-          { headers: { "X-API-Key": API_KEY } }
-        );
-        if (!response.ok) {
+        let blob;
+        try {
+          blob = await requestBlob(`/api/document-requests/documents/${encodeURIComponent(documentId)}`);
+        } catch {
           showToast("Failed to load document preview");
           return;
         }
-        const blob = await response.blob();
-        window.open(URL.createObjectURL(blob), "_blank");
+        openDocumentBlob(blob, link.textContent.trim());
       });
     });
   };

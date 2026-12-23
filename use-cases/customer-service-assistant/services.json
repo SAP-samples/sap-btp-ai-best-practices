@@ -1,0 +1,53 @@
+{
+  "target": {
+    "api": "https://api.cf.eu10-005.hana.ondemand.com",
+    "org": "ai4u-dev",
+    "space": "build"
+  },
+  "services": {
+    "aicore": {
+      "name": "ai-core-internal-ai4u",
+      "label": "aicore",
+      "key": "shipment-document-request-agent-local-aicore",
+      "local": true
+    },
+    "hana": {
+      "name": "shipment-document-request-agent-hana",
+      "label": "user-provided",
+      "tags": [
+        "hana"
+      ],
+      "local": true
+    },
+    "destination": {
+      "name": "shipment-document-request-destination",
+      "label": "destination",
+      "key": "shipment-document-request-agent-local-destination",
+      "local": true
+    },
+    "xsuaa": {
+      "name": "shipment-document-request-agent-xsuaa",
+      "label": "xsuaa",
+      "local": false,
+      "deployments": [
+        "private"
+      ]
+    },
+    "cloud-logging": {
+      "name": "Cloud Logging",
+      "label": "cloud-logging",
+      "local": false
+    },
+    "public-proxy": {
+      "name": "shipment-document-request-agent-public-proxy",
+      "label": "user-provided",
+      "tags": [
+        "shipment-document-request-agent-public-proxy"
+      ],
+      "local": false,
+      "deployments": [
+        "public"
+      ]
+    }
+  }
+}

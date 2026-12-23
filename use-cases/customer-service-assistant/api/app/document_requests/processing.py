@@ -3,7 +3,7 @@
 One email goes through: store source email -> LLM extraction -> agent
 (HANA lookup, LLM reply composition, Gmail draft, persist draft row).
 
-Design choices (see docs/background-email-processing.md):
+Design choices (see README.md#background-email-processing):
 
 - Every email uses its own short HANA transactions. A failure on one email
   is recorded on that email only; already processed emails stay committed.
@@ -30,7 +30,7 @@ from sqlalchemy.engine import Engine
 
 from ..observability.llm_usage_logging import llm_call_context
 from .agent import DocumentRequestAgent, build_failed_proposal
-from .db import hana_connection
+from ..integrations.hana_db import hana_connection
 from .gmail_service import build_gmail_query, build_gmail_query_start, email_from_message
 from .models import FetchSummary, GmailEmail
 from .repositories import DocumentRequestRepository

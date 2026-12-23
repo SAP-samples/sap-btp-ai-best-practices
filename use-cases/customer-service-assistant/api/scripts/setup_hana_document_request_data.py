@@ -6,6 +6,11 @@ Supports two data source modes:
   2. Explicit source override: reads from another scenario-shaped folder when
      --source-dir is provided.
 
+HANA credentials come from the bound "hana" service. On a laptop, create
+vcap-local.json first (repository root):
+
+    .venv/bin/python scripts/setup_local_bindings.py
+
 Examples:
     cd api
     python scripts/setup_hana_document_request_data.py
@@ -32,26 +37,16 @@ from dotenv import load_dotenv
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from app.document_requests.db import create_hana_engine, hana_connection
+from app.document_requests.schema import TABLES, create_tables, table_exists
+from app.integrations.hana_db import get_hana_engine, hana_connection
 from app.document_requests.scenario_emails import (
     ParsedScenarioEmail,
     normalize_line_identifier,
     parse_scenario_email,
 )
-from app.document_requests.settings import DocumentRequestSettings
 
-TABLES = [
-    "document_email_drafts",
-    "document_request_extractions",
-    "document_request_emails",
-    "document_request_fetch_state",
-    "shipment_documents",
-    "sales_order_item_details",
-    "sales_order_status_lines",
-    "scenario_source_emails",
-    "order_status",
-]
 
+# Tables whose rows the setup script reloads (workflow history is kept).
 SEED_DATA_TABLES = [
     "shipment_documents",
     "sales_order_item_details",
@@ -60,199 +55,6 @@ SEED_DATA_TABLES = [
     "order_status",
 ]
 
-DDL_STATEMENTS = [
-    (
-        "shipment_documents",
-        """
-        CREATE COLUMN TABLE shipment_documents (
-            document_id NVARCHAR(255) PRIMARY KEY,
-            client_country NVARCHAR(10),
-            sales_order_id NVARCHAR(40),
-            outbound_delivery_id NVARCHAR(40),
-            document_type NVARCHAR(80),
-            file_name NVARCHAR(500),
-            mime_type NVARCHAR(255),
-            file_size_bytes INTEGER,
-            raw_text NCLOB,
-            file_content BLOB,
-            source_path NVARCHAR(1000),
-            is_active BOOLEAN,
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP
-        )
-        """,
-    ),
-    (
-        "scenario_source_emails",
-        """
-        CREATE COLUMN TABLE scenario_source_emails (
-            scenario_email_id NVARCHAR(255) PRIMARY KEY,
-            scenario_id NVARCHAR(80),
-            source_path NVARCHAR(1000),
-            subject NVARCHAR(1000),
-            sender NVARCHAR(500),
-            email_date TIMESTAMP,
-            body_preview NCLOB,
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP
-        )
-        """,
-    ),
-    (
-        "sales_order_status_lines",
-        """
-        CREATE COLUMN TABLE sales_order_status_lines (
-            status_line_id NVARCHAR(255) PRIMARY KEY,
-            scenario_id NVARCHAR(80),
-            scenario_email_id NVARCHAR(255),
-            order_date NVARCHAR(40),
-            order_time NVARCHAR(40),
-            client_country NVARCHAR(10),
-            route_id NVARCHAR(80),
-            sales_order_id NVARCHAR(40),
-            outbound_delivery_id NVARCHAR(40),
-            document_type_code NVARCHAR(80),
-            line_number NVARCHAR(40),
-            product_id NVARCHAR(80),
-            batch_number NVARCHAR(80),
-            quantity_ordered NVARCHAR(80),
-            quantity_packed NVARCHAR(80),
-            dangerous_goods NVARCHAR(40),
-            pick_date NVARCHAR(80),
-            pack_box NVARCHAR(120),
-            status_pick NVARCHAR(80),
-            status_gi NVARCHAR(80),
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP
-        )
-        """,
-    ),
-    (
-        "sales_order_item_details",
-        """
-        CREATE COLUMN TABLE sales_order_item_details (
-            item_detail_id NVARCHAR(255) PRIMARY KEY,
-            scenario_id NVARCHAR(80),
-            scenario_email_id NVARCHAR(255),
-            sales_order_id NVARCHAR(40),
-            customer_ref NVARCHAR(255),
-            order_type NVARCHAR(80),
-            item_number NVARCHAR(40),
-            sold_to_name NVARCHAR(500),
-            quantity NVARCHAR(80),
-            uom NVARCHAR(40),
-            product_id NVARCHAR(80),
-            lot_number NVARCHAR(80),
-            description NVARCHAR(1000),
-            line_weight_kg NVARCHAR(80),
-            invoice_id NVARCHAR(80),
-            invoice_date NVARCHAR(80),
-            foreign_amount NVARCHAR(80),
-            commodity_code NVARCHAR(80),
-            commodity_description NVARCHAR(500),
-            country_of_origin NVARCHAR(80),
-            expiry_date NVARCHAR(80),
-            manufacturing_date NVARCHAR(80),
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP
-        )
-        """,
-    ),
-    (
-        "order_status",
-        """
-        CREATE COLUMN TABLE order_status (
-            sales_order_id NVARCHAR(40) PRIMARY KEY,
-            client_country NVARCHAR(10),
-            picking_status NVARCHAR(40),
-            packing_status NVARCHAR(40),
-            pgi_status NVARCHAR(40),
-            shipped BOOLEAN,
-            shipped_date NVARCHAR(40),
-            back_order BOOLEAN,
-            expected_completion NVARCHAR(40)
-        )
-        """,
-    ),
-    (
-        "document_request_fetch_state",
-        """
-        CREATE COLUMN TABLE document_request_fetch_state (
-            mailbox_id NVARCHAR(255) PRIMARY KEY,
-            last_successful_fetch_at TIMESTAMP,
-            last_started_at TIMESTAMP,
-            last_finished_at TIMESTAMP,
-            last_status NVARCHAR(40),
-            summary_json NCLOB,
-            error_message NCLOB
-        )
-        """,
-    ),
-    (
-        "document_request_emails",
-        """
-        CREATE COLUMN TABLE document_request_emails (
-            gmail_message_id NVARCHAR(255) PRIMARY KEY,
-            thread_id NVARCHAR(255),
-            rfc_message_id NVARCHAR(500),
-            sender_name NVARCHAR(255),
-            sender_email NVARCHAR(320),
-            subject NVARCHAR(1000),
-            email_date TIMESTAMP,
-            body NCLOB,
-            fetched_at TIMESTAMP,
-            processed_at TIMESTAMP,
-            processing_status NVARCHAR(40),
-            error_message NCLOB
-        )
-        """,
-    ),
-    (
-        "document_request_extractions",
-        """
-        CREATE COLUMN TABLE document_request_extractions (
-            extraction_id NVARCHAR(80) PRIMARY KEY,
-            gmail_message_id NVARCHAR(255),
-            model_name NVARCHAR(255),
-            raw_model_output NCLOB,
-            normalized_json NCLOB,
-            is_document_request BOOLEAN,
-            client_country NVARCHAR(10),
-            sales_order_id NVARCHAR(40),
-            reason NCLOB,
-            confidence DECIMAL(6, 5),
-            status NVARCHAR(40),
-            validation_errors NCLOB,
-            created_at TIMESTAMP
-        )
-        """,
-    ),
-    (
-        "document_email_drafts",
-        """
-        CREATE COLUMN TABLE document_email_drafts (
-            draft_id NVARCHAR(80) PRIMARY KEY,
-            gmail_message_id NVARCHAR(255),
-            extraction_id NVARCHAR(80),
-            gmail_draft_id NVARCHAR(255),
-            gmail_draft_message_id NVARCHAR(255),
-            sent_message_id NVARCHAR(255),
-            client_country NVARCHAR(10),
-            to_email NVARCHAR(320),
-            subject NVARCHAR(1000),
-            body NCLOB,
-            status NVARCHAR(40),
-            selected_documents_json NCLOB,
-            confidence DECIMAL(6, 5),
-            explanation NCLOB,
-            validation_errors_json NCLOB,
-            raw_agent_output_json NCLOB,
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP
-        )
-        """,
-    ),
-]
 
 SCENARIO_MAPPING: dict[str, dict[str, str | None]] = {
     "scenario1": {
@@ -315,18 +117,6 @@ def document_id_for_path(path: Path) -> str:
     return f"doc-{slugify(str(path.with_suffix('')))}-{slugify(path.suffix.lstrip('.'))}"
 
 
-def table_exists(connection: Connection, table_name: str) -> bool:
-    """Return True when a table exists in the current HANA schema."""
-    result = connection.execute(
-        text(
-            "SELECT table_name FROM sys.tables "
-            "WHERE schema_name = CURRENT_SCHEMA AND table_name = :table_name"
-        ),
-        {"table_name": table_name.upper()},
-    ).mappings().first()
-    return result is not None
-
-
 def drop_tables(connection: Connection) -> None:
     """Drop feature tables in dependency order."""
     for table_name in TABLES:
@@ -344,51 +134,47 @@ def clear_seed_data(connection: Connection) -> None:
         connection.execute(text(f"DELETE FROM {table_name}"))
 
 
-def create_tables(connection: Connection) -> None:
-    """Create feature tables that do not already exist."""
-    for table_name, statement in DDL_STATEMENTS:
-        if not table_exists(connection, table_name):
-            connection.execute(text(statement))
-    ensure_order_status_columns(connection)
-
-
-def column_exists(connection: Connection, table_name: str, column_name: str) -> bool:
-    """Return True when a column exists on a HANA table.
-
-    Args:
-        connection: Active HANA connection.
-        table_name: Table name to inspect.
-        column_name: Column name to inspect.
-
-    Returns:
-        True when the column exists.
-    """
-    result = connection.execute(
-        text(
-            "SELECT column_name FROM sys.table_columns WHERE schema_name = CURRENT_SCHEMA "
-            "AND table_name = :table_name AND column_name = :column_name"
-        ),
-        {"table_name": table_name.upper(), "column_name": column_name.upper()},
-    ).mappings().first()
-    return result is not None
-
-
-def ensure_order_status_columns(connection: Connection) -> None:
-    """Add new order_status columns when upgrading an existing HANA schema.
-
-    Args:
-        connection: Active HANA connection.
-    """
-    if table_exists(connection, "order_status") and not column_exists(connection, "order_status", "client_country"):
-        connection.execute(text("ALTER TABLE order_status ADD (client_country NVARCHAR(10))"))
-
-
 def get_scenario_from_path(path: Path) -> str | None:
     """Extract scenario name from a file path (e.g. 'scenario1')."""
     for part in path.parts:
         if part in SCENARIO_MAPPING:
             return part
     return None
+
+
+# Files larger than this are skipped with a warning (shipment PDFs are far smaller).
+MAX_SOURCE_FILE_BYTES = 20 * 1024 * 1024
+
+
+def is_safe_source_file(path: Path, source_dir: Path, max_bytes: int = MAX_SOURCE_FILE_BYTES) -> bool:
+    """Return True when a source file may be loaded.
+
+    Symlinks are refused, and so is any path whose resolved location is
+    outside ``source_dir`` (a link in a parent folder could otherwise pull in
+    arbitrary files). Files larger than ``max_bytes`` are skipped so one huge
+    file cannot exhaust memory.
+
+    Args:
+        path: Candidate file.
+        source_dir: Scenario source folder.
+        max_bytes: Maximum accepted file size.
+
+    Returns:
+        True for a regular, in-folder file within the size limit.
+    """
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        root = source_dir.resolve()
+        resolved = path.resolve()
+        if resolved != root and root not in resolved.parents:
+            return False
+        if path.stat().st_size > max_bytes:
+            print(f"  Skipping {path.name}: larger than {max_bytes // (1024 * 1024)} MB")
+            return False
+    except OSError:
+        return False
+    return True
 
 
 def iter_scenario_files(source_dir: Path) -> list[Path]:
@@ -400,8 +186,8 @@ def iter_scenario_files(source_dir: Path) -> list[Path]:
     paths = sorted(
         path
         for path in source_dir.rglob("*")
-        if path.is_file()
-        and path.suffix.lower() == ".pdf"
+        if path.suffix.lower() == ".pdf"
+        and is_safe_source_file(path, source_dir)
         and not path.name.startswith("~$")
         and get_scenario_from_path(path) is not None
     )
@@ -432,7 +218,7 @@ def iter_scenario_email_files(source_dir: Path) -> list[Path]:
     return sorted(
         path
         for path in source_dir.glob("scenario*/*.eml")
-        if path.is_file() and not path.name.startswith("~$")
+        if not path.name.startswith("~$") and is_safe_source_file(path, source_dir)
     )
 
 
@@ -695,8 +481,9 @@ def main() -> None:
     """Run HANA table setup and scenario document loading."""
     args = parse_args()
     load_dotenv()
-    settings = DocumentRequestSettings.from_env()
-    engine = create_hana_engine(settings)
+    # HANA credentials come from the bound "hana" service: VCAP_SERVICES on
+    # Cloud Foundry, or vcap-local.json written by scripts/setup_local_bindings.py.
+    engine = get_hana_engine()
     with hana_connection(engine) as connection:
         if args.drop_existing:
             drop_tables(connection)

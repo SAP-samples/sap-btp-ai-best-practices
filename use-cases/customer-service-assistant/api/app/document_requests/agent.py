@@ -20,6 +20,7 @@ class AgentState(TypedDict, total=False):
     repository: Any
     gmail_client: Any
     composer: Any
+    allow_country_fallback: bool
     mailbox_id: str
     from_email: str | None
     proposal: DraftEmailProposal
@@ -34,11 +35,12 @@ def resolve_document_request(
     extraction_id: str,
     repository: Any,
     composer: Any | None = None,
+    allow_country_fallback: bool = False,
 ) -> DraftEmailProposal:
     """Resolve extracted request fields into a draft email proposal.
 
-    Uses sales_order_id when available (preferred path). Falls back to
-    country-based lookup for backward compatibility.
+    Uses sales_order_id when available (preferred path). The country-based
+    lookup runs only when ``allow_country_fallback`` is enabled.
 
     Args:
         email: Normalized source Gmail message.
@@ -46,6 +48,7 @@ def resolve_document_request(
         extraction_id: Persisted extraction id.
         repository: Repository exposing document lookup methods.
         composer: Optional response composer using retrieved HANA context.
+        allow_country_fallback: Allow country-wide document selection without a sales order.
 
     Returns:
         DraftEmailProposal for UI review.
@@ -73,6 +76,7 @@ def resolve_document_request(
         sales_order_id=extraction.sales_order_id,
         line_item_number=normalized_line,
         order_status=order_status,
+        allow_country_fallback=allow_country_fallback,
     )
 
     if not email.sender_email:
@@ -189,6 +193,7 @@ def _resolve_node(state: AgentState) -> dict[str, DraftEmailProposal]:
             extraction_id=state["extraction_id"],
             repository=state["repository"],
             composer=state.get("composer"),
+            allow_country_fallback=bool(state.get("allow_country_fallback")),
         )
     }
 
@@ -275,6 +280,7 @@ class DocumentRequestAgent:
         mailbox_id: str,
         from_email: str | None,
         composer: Any | None = None,
+        allow_country_fallback: bool = False,
     ) -> None:
         """Initialize the agent.
 
@@ -284,12 +290,14 @@ class DocumentRequestAgent:
             mailbox_id: Gmail mailbox id, usually "me".
             from_email: Optional From header for created drafts.
             composer: Response composer for grounded email bodies.
+            allow_country_fallback: Allow country-wide document selection without a sales order.
         """
         self.repository = repository
         self.gmail_client = gmail_client
         self.mailbox_id = mailbox_id
         self.from_email = from_email
         self.composer = composer or TemplateResponseComposer()
+        self.allow_country_fallback = allow_country_fallback
         self.graph = build_document_request_graph()
 
     def resolve_email(
@@ -316,6 +324,7 @@ class DocumentRequestAgent:
                 "repository": self.repository,
                 "gmail_client": self.gmail_client,
                 "composer": self.composer,
+                "allow_country_fallback": self.allow_country_fallback,
                 "mailbox_id": self.mailbox_id,
                 "from_email": self.from_email,
             }

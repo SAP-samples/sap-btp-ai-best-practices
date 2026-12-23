@@ -27,3 +27,24 @@ body {
 .content {
   transition: opacity 0s ease-in-out;
 }
+
+/* Session-expired banner (ui/src/modules/userSession.js) */
+.session-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+  background: var(--sapErrorBackground, #ffeaf4);
+  color: var(--sapNegativeTextColor, #aa0808);
+  font-family: var(--sapFontFamily, "72", Arial, sans-serif);
+}
+
+.session-banner[hidden] {
+  display: none;
+}

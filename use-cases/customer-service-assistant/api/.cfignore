@@ -1,0 +1,12 @@
+# Files that must never be uploaded with the API app (cf push uses the
+# .cfignore inside the app path, not the one at the repository root).
+.env
+.env.*
+vcap-local.json
+.vcap-local.json.*
+.cdsrc-private.json
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

@@ -45,14 +45,19 @@ def row_matches_identifier(row: dict[str, Any], identifier: str) -> bool:
 
     Returns:
         True when file name or raw text contains the normalized identifier.
+        False for identifiers without letters or digits: an empty normalized
+        value would otherwise be a substring of every document.
     """
+    needle = normalize_identifier(identifier)
+    if not needle:
+        return False
     haystack = " ".join(
         [
             str(row.get("file_name") or ""),
             str(row.get("raw_text") or ""),
         ]
     )
-    return normalize_identifier(identifier) in normalize_identifier(haystack)
+    return needle in normalize_identifier(haystack)
 
 
 def choose_documents_for_request(
@@ -63,6 +68,7 @@ def choose_documents_for_request(
     sales_order_id: str | None = None,
     line_item_number: str | None = None,
     order_status: OrderStatus | None = None,
+    allow_country_fallback: bool = False,
 ) -> tuple[list[DocumentAttachment], list[str]]:
     """Select HANA documents for a request using sales order logic.
 
@@ -72,7 +78,9 @@ def choose_documents_for_request(
       - If a specific line item is requested: only packing list
       - Otherwise (full order, PGI complete): all available documents
 
-    Falls back to country-based lookup when no sales_order_id is given.
+    Without a sales_order_id, a country-based lookup is used only when
+    ``allow_country_fallback`` is True (``ALLOW_COUNTRY_DOCUMENT_FALLBACK``);
+    otherwise no document is attached and the draft goes to human review.
 
     Args:
         repository: Object exposing document query methods.
@@ -82,6 +90,7 @@ def choose_documents_for_request(
         sales_order_id: Sales order number for order-based lookup.
         line_item_number: Specific line item when only partial docs needed.
         order_status: Order status to decide whether docs can be sent.
+        allow_country_fallback: Allow country-wide selection without a sales order.
 
     Returns:
         Tuple of selected attachments and validation errors.
@@ -94,6 +103,9 @@ def choose_documents_for_request(
             order_status=order_status,
             requested_documents=requested_documents,
         )
+
+    if not allow_country_fallback:
+        return [], ["A sales order number is required to select documents"]
 
     if not client_country:
         return [], ["sales_order_id or client_country is required"]
@@ -111,7 +123,7 @@ def choose_documents_for_request(
 
     for request in requested_documents:
         document_type = request.get("document_type")
-        identifiers = [str(item) for item in request.get("identifiers") or [] if str(item).strip()]
+        identifiers = [str(item) for item in request.get("identifiers") or [] if normalize_identifier(str(item))]
         type_rows = [row for row in rows if not document_type or row.get("document_type") == document_type]
         if not type_rows:
             errors.append(f"No {document_type or 'requested'} documents are available for {client_country}")
@@ -161,7 +173,9 @@ def _choose_documents_by_sales_order(
     """
     errors: list[str] = []
 
-    if order_status and order_status.pgi_status != "completed":
+    # Fail closed: documents are released only when the goods issue (PGI) is
+    # known to be completed. A missing status row means "not confirmed".
+    if order_status is None or order_status.pgi_status != "completed":
         return [], []
 
     if line_item_number:

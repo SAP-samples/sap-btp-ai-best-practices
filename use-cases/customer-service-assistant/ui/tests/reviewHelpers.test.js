@@ -32,12 +32,12 @@ test("mapDraftFromApi normalizes active draft rows", () => {
     body: "Attached.",
     status: "ready_for_review",
     selected_documents_json: JSON.stringify([
-      { document_id: "doc-1", file_name: "Invoice_2741747.PDF", document_type: "invoice", size_bytes: 2048 }
+      { document_id: "doc-1", file_name: "Invoice_8800147.PDF", document_type: "invoice", size_bytes: 2048 }
     ]),
     validation_errors_json: "[]",
     sender_email: "customer@example.com",
     original_subject: "Documents",
-    original_body: "Please send invoice 2741747.",
+    original_body: "Please send invoice 8800147.",
     email_date: "2026-04-03 11:10:57",
     confidence: "0.9",
     explanation: "Selected 1 document."
@@ -45,8 +45,8 @@ test("mapDraftFromApi normalizes active draft rows", () => {
 
   assert.equal(item.rowId, "draft-1");
   assert.equal(item.country, "GB");
-  assert.equal(item.attachments[0].fileName, "Invoice_2741747.PDF");
-  assert.equal(item.originalEmail.body, "Please send invoice 2741747.");
+  assert.equal(item.attachments[0].fileName, "Invoice_8800147.PDF");
+  assert.equal(item.originalEmail.body, "Please send invoice 8800147.");
 });
 
 test("summarizeFetchResult describes processed emails", () => {
@@ -76,10 +76,10 @@ test("validateManualEmail requires from subject and body", () => {
 
 test("manualEmailPayload trims manual email fields", () => {
   assert.deepEqual(
-    manualEmailPayload({ from: " Customer <customer@example.com> ", subject: " Order 5030000237 ", body: " Please advise. " }),
+    manualEmailPayload({ from: " Customer <customer@example.com> ", subject: " Order 6090004185 ", body: " Please advise. " }),
     {
       from: "Customer <customer@example.com>",
-      subject: "Order 5030000237",
+      subject: "Order 6090004185",
       body: "Please advise."
     }
   );
