@@ -1,7 +1,7 @@
 # Client profile: client-specific constants used by the DPP mapping and publication.
 #
 # The committed values are FAKE: they match the anonymized sample data
-# (data/anonymized/). To run the importer on real
+# (data/3.1 SAMPLE DATA/). To run the importer on real
 # client exports, point the CLIENT_PROFILE_PATH environment variable to a private YAML
 # file with the same structure (keep it out of git, e.g. next to the private data).
 #

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -24,6 +25,7 @@ from typing import Any, Callable
 from app.config import Settings
 from app.kg.domain import ImportStatus, new_id
 from app.kg.hana import HanaRepository
+from app.kg.job_errors import public_error_message
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,56 @@ ProgressCallback = Callable[[int, int], None]
 # Application-owned staging directory for generated zip archives. Sibling of the
 # upload staging dirs in app.kg.uploads.
 EXPORT_STAGING_BASE = Path(tempfile.gettempdir()) / "dpp-kg-export"
+
+# Batch exports allowed to be queued or running at the same time; a further
+# request gets 429 (finding #12: each export reads every selected product).
+MAX_ACTIVE_EXPORT_JOBS = 1
+
+
+class ExportBusyError(RuntimeError):
+    """Another batch export is still queued or running."""
+
+
+# Generated archives are deleted after this age (finding #21); the download
+# route then answers 410 and the user re-runs the export.
+EXPORT_RETENTION_SECONDS = 24 * 3600
+
+
+def purge_expired_exports(
+    max_age_seconds: float = EXPORT_RETENTION_SECONDS,
+    *,
+    base: Path | None = None,
+    now: float | None = None,
+) -> int:
+    """Delete generated export archives older than ``max_age_seconds``.
+
+    Runs on API start and before every new batch export, so the staging
+    directory cannot fill the instance disk with old archives.
+
+    Args:
+        max_age_seconds: Maximum archive age in seconds.
+        base: Staging directory; defaults to ``EXPORT_STAGING_BASE``.
+        now: Current time as a UNIX timestamp (tests); defaults to the clock.
+
+    Returns:
+        Number of archives deleted.
+    """
+
+    directory = base or EXPORT_STAGING_BASE
+    if not directory.is_dir():
+        return 0
+    cutoff = (now if now is not None else time.time()) - max_age_seconds
+    deleted = 0
+    for archive in directory.glob("dpp-export-*.zip"):
+        try:
+            if archive.is_file() and archive.stat().st_mtime < cutoff:
+                archive.unlink()
+                deleted += 1
+        except OSError:
+            logger.warning("Could not delete expired export archive %s", archive.name)
+    if deleted:
+        logger.info("Deleted %d expired export archive(s)", deleted)
+    return deleted
 
 
 class ExportBackend:
@@ -62,6 +114,7 @@ class ExportBackend:
         envelope: bool,
         include_missing: bool,
         model_ids: list[str] | None,
+        requested_by: str | None = None,
     ) -> dict[str, Any]:
         """Create one queued batch-export job.
 
@@ -71,6 +124,9 @@ class ExportBackend:
             include_missing: Whether non-AVAILABLE fields are included.
             model_ids: Explicit product-model ids, or ``None`` for the whole
                 database (resolved when the job runs).
+            requested_by: User id that requested the job (XSUAA logon name,
+                ``local-developer``, ``public`` or ``cli``); used for the
+                owner check on reads and for audit attribution.
 
         Returns:
             The persisted queued job row.
@@ -82,7 +138,20 @@ class ExportBackend:
             envelope=envelope,
             include_missing=include_missing,
             model_ids=model_ids,
+            requested_by=requested_by,
         )
+
+    def check_capacity(self) -> None:
+        """Refuse a new batch export while another one is queued or running.
+
+        Raises:
+            ExportBusyError: ``MAX_ACTIVE_EXPORT_JOBS`` jobs are active.
+        """
+
+        if self.repository.count_active_export_jobs() >= MAX_ACTIVE_EXPORT_JOBS:
+            raise ExportBusyError(
+                "Another batch export is still running; try again when it has finished."
+            )
 
     def get_export_job(self, job_id: str) -> dict[str, Any]:
         """Return one durable batch-export job for polling."""
@@ -125,6 +194,7 @@ class ExportBackend:
             envelope = bool(job.get("envelope"))
             include_missing = bool(job.get("include_missing"))
 
+            purge_expired_exports()
             EXPORT_STAGING_BASE.mkdir(parents=True, exist_ok=True)
             zip_path = EXPORT_STAGING_BASE / f"dpp-export-{job_id}.zip"
 
@@ -169,7 +239,7 @@ class ExportBackend:
                                 type(error).__name__,
                             )
                             failed.append(
-                                {"model_id": model_id, "error": str(error)[:500]}
+                                {"model_id": model_id, "error": public_error_message(error, "Product export")}
                             )
                         if index % step == 0 or index == total:
                             self.repository.update_export_progress(
@@ -248,7 +318,7 @@ class ExportBackend:
             self.repository.complete_export_job(
                 job_id,
                 ImportStatus.FAILED,
-                error_message=str(error)[:4000],
+                error_message=public_error_message(error, "Batch export"),
             )
         except Exception:
             logger.exception("Could not persist failure for export job %s", job_id)

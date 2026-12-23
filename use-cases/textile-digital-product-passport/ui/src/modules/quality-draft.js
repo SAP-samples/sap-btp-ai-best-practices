@@ -55,3 +55,21 @@ export function pendingDraftCorrection(draft, reportValue, materialValue) {
   if (!reportChanged && !materialsChanged) return null;
   return { report_number: reportNumber || null, material_ids: materialIds };
 }
+
+/**
+ * Text shown under a draft for the reviewer: the resolution finding followed
+ * by the server's verdict-consistency warnings (contradictory verdicts in the
+ * extracted data, security finding #9), one per line.
+ *
+ * @param {{finding?: string|null, review_warnings?: string[]}|null} draft Draft from the API.
+ * @returns {string} Plain text for a `ui5-text` element (empty when nothing to show).
+ */
+export function draftReviewText(draft) {
+  if (!draft) return "";
+  const lines = [];
+  if (draft.finding) lines.push(draft.finding);
+  for (const warning of draft.review_warnings || []) {
+    lines.push(`Check: ${warning}`);
+  }
+  return lines.join("\n");
+}

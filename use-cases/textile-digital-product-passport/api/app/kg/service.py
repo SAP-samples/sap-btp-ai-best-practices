@@ -41,6 +41,7 @@ from app.kg.field_values import (
     project_assertion_values,
 )
 from app.kg.hana import HanaRepository
+from app.kg.job_errors import UploadUnavailableError, public_error_message
 from app.kg.mapping import build_import_payload
 from app.kg.read_service import KnowledgeGraphReadService
 from app.kg.related_queries import (
@@ -230,6 +231,7 @@ class KnowledgeGraphBackend:
         adapter: str,
         import_id: str | None = None,
         manifest: Sequence[dict[str, Any]] = (),
+        requested_by: str | None = None,
     ) -> dict[str, Any]:
         """Create one queued import bound to an explicit server-side input.
 
@@ -239,6 +241,9 @@ class KnowledgeGraphBackend:
             adapter: Durable transport identifier used for idempotency.
             import_id: Optional preallocated UUID used by multipart staging.
             manifest: File metadata retained for upload governance.
+            requested_by: User id that requested the job (XSUAA logon name,
+                ``local-developer``, ``public`` or ``cli``); used for the
+                owner check on reads and for audit attribution.
 
         Returns:
             Persisted queued import job.
@@ -253,6 +258,7 @@ class KnowledgeGraphBackend:
             input_kind=input_kind,
             source_root=str(resolved),
             manifest=manifest,
+            requested_by=requested_by,
         )
 
     def get_import(self, import_id: str) -> dict[str, Any]:
@@ -286,7 +292,7 @@ class KnowledgeGraphBackend:
                 input_kind = import_input["input_kind"]
                 source_root = Path(import_input["source_root"])
                 if not source_root.is_dir():
-                    raise FileNotFoundError(
+                    raise UploadUnavailableError(
                         "Import files are unavailable after restart; upload the "
                         "source bundle again"
                     )
@@ -499,7 +505,7 @@ class KnowledgeGraphBackend:
                         record_count=len(payload.records) if payload else 0,
                         assertion_count=len(payload.assertions) if payload else 0,
                         graph_iris=release_graph_iris,
-                        error_message=str(error)[:4000],
+                        error_message=public_error_message(error, "Import"),
                     )
                     terminal = True
                 except Exception:
@@ -648,8 +654,17 @@ class KnowledgeGraphBackend:
 
         Returns:
             Versioned DPP projection with public values and evidence details.
+
+        Raises:
+            ValueError: ``variant_id`` is not a variant of ``model_id``.
+            KeyError: No active release or no DPP for the model.
         """
 
+        # A variant of another model would mix that product's data in (finding #7).
+        if variant_id is not None and (
+            variant_id == model_id or not _belongs_to_model(variant_id, model_id)
+        ):
+            raise ValueError("Variant identifier does not belong to the requested model")
         if projection_context is None:
             active = self.repository.get_release(as_of=as_of)
             if active is None:

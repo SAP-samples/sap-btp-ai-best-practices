@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Mapping
+from typing import Callable, Mapping
 
 from app.kg.domain import (
     FieldAssertion,
@@ -173,14 +173,93 @@ def _map_zdpp_category_joins(
             )
     return assertions
 
+def _unique_join_index(
+    import_id: str,
+    records: list[_MappedRecord],
+    logical_source: str,
+    key_column: str,
+    value_columns: tuple[str, ...],
+    findings: list[ValidationFinding],
+    *,
+    include: Callable[[_MappedRecord], bool] | None = None,
+) -> dict[str, _MappedRecord]:
+    """Index join records by key, dropping keys whose rows disagree.
+
+    A join key (purchasing info record, purchase order, supplier) must map to
+    one value. Before, a dict comprehension silently kept the last row, so a
+    duplicated key with different values produced an APPROVED fact from an
+    arbitrary row (finding #10). Now a key whose rows differ in any of
+    ``value_columns`` is left out of the index (its joined facts are skipped)
+    and reported as a WARNING finding ``AMBIGUOUS_JOIN_KEY``. Exact duplicates
+    keep the previous behaviour (the last row is used).
+
+    Args:
+        import_id: Import the findings belong to.
+        records: All mapped records of the import.
+        logical_source: Source table to index (for example ``"EKKO"``).
+        key_column: Column holding the join key.
+        value_columns: Columns the joined facts read.
+        findings: Import findings, extended in place.
+        include: Optional extra row filter.
+
+    Returns:
+        Key -> the record to join.
+    """
+
+    groups: dict[str, list[_MappedRecord]] = {}
+    for item in records:
+        if item.logical_source != logical_source or (include and not include(item)):
+            continue
+        key = _text(item.envelope.values.get(key_column))
+        if key:
+            groups.setdefault(key, []).append(item)
+    index: dict[str, _MappedRecord] = {}
+    for key, items in groups.items():
+        distinct = {
+            tuple(_text(item.envelope.values.get(column)) for column in value_columns)
+            for item in items
+        }
+        if len(distinct) > 1:
+            findings.append(
+                ValidationFinding.create(
+                    import_id,
+                    FindingSeverity.WARNING,
+                    "AMBIGUOUS_JOIN_KEY",
+                    (
+                        f"{logical_source} {key_column} {key!r} has {len(distinct)} "
+                        f"different values for {', '.join(value_columns)}; facts joined "
+                        "through it are skipped."
+                    ),
+                    snapshot_id=items[0].snapshot.snapshot_id,
+                    record_id=items[0].record.record_id,
+                )
+            )
+            continue
+        index[key] = items[-1]
+    return index
+
+
 def _map_s4_joins(
     import_id: str,
     records: list[_MappedRecord],
     contracts: Mapping[str, FieldContract],
     recorded_at: datetime,
+    findings: list[ValidationFinding] | None = None,
 ) -> list[FieldAssertion]:
-    """Map documented PO-origin and supplier joins outside source adapters."""
+    """Map documented PO-origin and supplier joins outside source adapters.
 
+    Args:
+        import_id: Import identifier.
+        records: All mapped records of the import.
+        contracts: Field contracts by id.
+        recorded_at: Ingestion timestamp.
+        findings: Import findings; ambiguous join keys are reported here.
+
+    Returns:
+        Origin (F053), manufacturer name (F055) and country (F057) assertions.
+    """
+
+    findings = findings if findings is not None else []
     assertions: list[FieldAssertion] = []
     ekpo = [
         item
@@ -188,31 +267,26 @@ def _map_s4_joins(
         if item.logical_source == "EKPO"
         and not _is_deleted(item.envelope.values.get("Deletion Indicator"))
     ]
-    eina_by_info = {
-        _text(item.envelope.values.get("Purchasing Info Rec.")): item
-        for item in records
-        if item.logical_source == "EINA"
-        and _text(item.envelope.values.get("Purchasing Info Rec."))
-    }
-    ekko_by_po = {
-        _text(item.envelope.values.get("Purchasing Document")): item
-        for item in records
-        if item.logical_source == "EKKO"
-        and _text(item.envelope.values.get("Purchasing Document"))
-    }
-    lfa1_by_supplier = {
-        _text(item.envelope.values.get("Supplier")): item
-        for item in records
-        if item.logical_source == "LFA1"
-        and _text(item.envelope.values.get("Supplier"))
-    }
+    eina_by_info = _unique_join_index(
+        import_id, records, "EINA", "Purchasing Info Rec.", ("Ctry/Reg. of Origin",), findings
+    )
+    ekko_by_po = _unique_join_index(
+        import_id, records, "EKKO", "Purchasing Document", ("Supplier",), findings
+    )
+    lfa1_by_supplier = _unique_join_index(
+        import_id, records, "LFA1", "Supplier", ("Name#1", "Country/Region Key#1"), findings
+    )
     wl_by_po = {
-        _text(item.envelope.values.get("Purchasing Document")): _text(
-            item.envelope.values.get("Ref. to other suplr")
-        )
-        for item in records
-        if item.logical_source == "EKPA"
-        and _text(item.envelope.values.get("Partner Function")) == "WL"
+        key: _text(item.envelope.values.get("Ref. to other suplr"))
+        for key, item in _unique_join_index(
+            import_id,
+            records,
+            "EKPA",
+            "Purchasing Document",
+            ("Ref. to other suplr",),
+            findings,
+            include=lambda item: _text(item.envelope.values.get("Partner Function")) == "WL",
+        ).items()
     }
 
     for item in ekpo:

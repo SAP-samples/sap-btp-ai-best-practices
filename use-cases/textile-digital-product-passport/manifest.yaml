@@ -1,47 +1,58 @@
 ---
-# Cloud Foundry deployment for the Textile Digital Product Passport cockpit.
-# The API reads its SAP AI Core credentials from a service binding to an
-# existing AI Core instance (service "aicore"); its name is the variable
-# aicore_instance, set by deploy.sh (AICORE_INSTANCE). No AI Core secret is
-# stored in this file.
+# PRIVATE deployment of the Textile Digital Product Passport cockpit:
+# SAP BTP sign-in (XSUAA) through the SAP Application Router.
+# Deploy with: ./deploy.sh private   (see docs/user-authentication.md)
+#
+# The public showcase without sign-in is manifest-public.yaml
+# (./deploy.sh public); it keeps the default app names textile-dpp and
+# textile-dpp-api, so this deployment uses the "-private" suffix.
+#
+# No credential is stored in this file or passed as a variable: SAP AI Core,
+# SAP HANA, XSUAA and the usage-hash salt are service bindings
+# (docs/service-bindings.md). Do NOT add AICORE_AUTH_URL, AICORE_CLIENT_ID,
+# AICORE_CLIENT_SECRET, AICORE_BASE_URL, HANA_* or API_KEY to env: the AI Core
+# SDK prefers env vars over the binding, and secrets in env leak via cf env.
 applications:
-  - name: textile-dpp-api
+  - name: textile-dpp-private-api
     path: api
     buildpack: python_buildpack
+    stack: cflinuxfs5
     command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     memory: 512M
     disk_quota: 2G
+    health-check-type: http
+    health-check-http-endpoint: /api/health
     routes:
-      - route: textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
+      - route: textile-dpp-private-api.cfapps.eu10-005.hana.ondemand.com
     services:
-      # SAP AI Core: the Gen AI Hub SDK reads client id, secret, token URL and
-      # API URL from this binding (VCAP_SERVICES). Do NOT add AICORE_AUTH_URL,
-      # AICORE_CLIENT_ID, AICORE_CLIENT_SECRET or AICORE_BASE_URL to env: the
-      # SDK prefers env vars over the binding, so they would hide it.
-      - ((aicore_instance))
+      # SAP AI Core instance (AICORE_INSTANCE in deploy.sh, default "aicore").
+      # binding_name lets the API find it even when several AI Core
+      # instances are bound.
+      - name: ((aicore_instance))
+        binding_name: aicore
+      # User-provided service tagged "hana": host, port, user, password,
+      # schema (scripts/setup_local_bindings.py hana-ups --with-schema).
+      - textile-dpp-hana
+      # Validates the user JWT forwarded by the Application Router.
+      - textile-dpp-xsuaa
+      # Salt for hashing user ids in persisted LLM usage events.
+      - textile-dpp-usage-salt
+      - Cloud Logging
     env:
-      ALLOWED_ORIGIN: https://textile-dpp.cfapps.eu10-005.hana.ondemand.com
-      API_BASE_URL: https://textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
       APP_ENV: production
-      API_KEY: ((api_key))
+      # Fails closed: without the XSUAA binding every protected call is 500.
+      # Never "local" here.
+      AUTH_MODE: xsuaa
+      ALLOWED_ORIGIN: https://textile-dpp-private.cfapps.eu10-005.hana.ondemand.com
       # The binding has no resource group; the SDK takes it from this variable.
       AICORE_RESOURCE_GROUP: ((aicore_resource_group))
-      HANA_ADDRESS: ((hana_address))
-      HANA_PORT: ((hana_port))
-      HANA_USER: ((hana_user))
-      HANA_PASSWORD: ((hana_password))
-      HANA_ENCRYPT: ((hana_encrypt))
-      # Schema for the application tables; empty = HANA_USER's own schema.
-      HANA_SCHEMA: ((hana_schema))
-      # Salt for hashing user ids in the persisted LLM usage events (token
-      # dashboard). Keep secret; without it hashing falls back to an empty salt.
-      LOG_USER_HASH_SALT: ((log_user_hash_salt))
       # KG / LLM configuration surfaced so the deployed cockpit is tunable
       # without a rebuild.
       # Terra passed the quality-report extraction completeness gate.
       DOCUMENT_PROCESSING_MODEL: "gpt-6.1-sol"
       KG_BASE_IRI: "urn:dpp:kg:"
       DPP_UPLOAD_MAX_BYTES: "52428800"
+      QUALITY_PDF_MAX_BYTES: "15728640"
       # The KG AGENT and its Claude Sonnet fallback live in
       # api/app/agents/kg/config/agent.yaml. Leave these blank to use YAML;
       # set them only to override without rebuilding the application.
@@ -51,14 +62,42 @@ applications:
       KG_AGENT_FALLBACK_MODEL: ""
       KG_SPARQL_ROW_LIMIT: "100"
       KG_SPARQL_BATCH_SIZE: "400"
-  - name: textile-dpp-ui
-    path: ui
+      KG_SPARQL_TIMEOUT_SECONDS: "60"
+  - name: textile-dpp-private
+    # SAP Application Router: signs users in through XSUAA, serves the built
+    # UI (deploy.sh copies ui/dist into approuter/resources) and forwards
+    # /api/* to the API with the signed-in user's JWT.
+    path: approuter
+    stack: cflinuxfs5
     buildpack: nodejs_buildpack
-    command: npm run build && npx vite preview --host 0.0.0.0 --port $PORT
-    memory: 512M
+    command: npm start
+    memory: 256M
     routes:
-      - route: textile-dpp.cfapps.eu10-005.hana.ondemand.com
+      - route: textile-dpp-private.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - textile-dpp-xsuaa
     env:
-      VITE_API_BASE_URL: https://textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
-      VITE_APP_HOST: textile-dpp.cfapps.eu10-005.hana.ondemand.com
-      VITE_API_KEY: ((api_key))
+      # Routes with XSUAA sign-in (approuter/xs-app.json).
+      XS_APP_CONFIG: xs-app.json
+      # The name must match "destination" in approuter/xs-app.json.
+      # forwardAuthToken sends the user's JWT; the timeout (ms) covers long
+      # agent and extraction calls.
+      destinations: >
+        [{"name": "textile-dpp-api",
+          "url": "https://textile-dpp-private-api.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": true,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000
+      # Browser security headers on every response (docs/browser-hardening.md).
+      # CSP: scripts only from this origin; inline styles are needed by UI5
+      # Web Components; the "72" font comes from cdn.jsdelivr.net. The
+      # Referrer-Policy must keep the same-origin Origin header on writes
+      # (public-guard.js checks it), so "same-origin", not "no-referrer".
+      httpHeaders: >
+        [{"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: https://cdn.jsdelivr.net; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"},
+         {"Strict-Transport-Security": "max-age=31536000; includeSubDomains"},
+         {"X-Content-Type-Options": "nosniff"},
+         {"X-Frame-Options": "DENY"},
+         {"Referrer-Policy": "same-origin"},
+         {"Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()"}]

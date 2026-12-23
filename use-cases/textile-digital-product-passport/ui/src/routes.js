@@ -26,5 +26,8 @@ export const routes = [
  */
 export const aliases = {
   "/home": "/portfolio",
-  "/dashboard": "/portfolio"
+  "/dashboard": "/portfolio",
+  // Old bookmarks of the former static deployment; the Application Router
+  // redirects "/" to /portfolio (welcomeFile in approuter/xs-app*.json).
+  "/index.html": "/portfolio"
 };

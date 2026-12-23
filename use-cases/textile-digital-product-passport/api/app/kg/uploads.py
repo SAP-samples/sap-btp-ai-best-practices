@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Literal
@@ -29,6 +30,15 @@ UPLOAD_STAGING_BASE = Path(tempfile.gettempdir()) / "dpp-kg-imports"
 QUALITY_UPLOAD_STAGING_BASE = Path(tempfile.gettempdir()) / "dpp-kg-quality"
 
 UploadRole = Literal["contract", "preferred", "alternative"]
+
+# Decompression-bomb limits for uploaded XLSX workbooks (finding #26). An XLSX
+# file is a zip archive; the import parses its XML parts in memory. The sample
+# bundle's largest workbook expands to 16 MB with a ratio of about 15.
+MAX_WORKBOOK_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+MAX_WORKBOOK_ENTRIES = 10_000
+MAX_WORKBOOK_ENTRY_RATIO = 100
+# Entries below this size are not ratio-checked (tiny XML parts compress well).
+WORKBOOK_RATIO_MIN_BYTES = 1024 * 1024
 
 
 class UploadValidationError(ValueError):
@@ -92,6 +102,45 @@ def _validated_name(upload: UploadFile, role: UploadRole) -> str:
     if not name.lower().endswith(".xlsx"):
         raise UploadValidationError(f"Alternative file must be XLSX: {name}")
     return name
+
+
+def validate_workbook_archive(path: Path, name: str) -> None:
+    """Reject XLSX files that are not zip archives or expand too much.
+
+    Reads only the zip directory (sizes declared by each entry), never the
+    content, so the check itself cannot be used for amplification.
+
+    Args:
+        path: Staged workbook file.
+        name: Uploaded filename, used in the error message.
+
+    Raises:
+        UploadValidationError: The file is not a valid XLSX zip archive, has
+            more than ``MAX_WORKBOOK_ENTRIES`` entries, expands beyond
+            ``MAX_WORKBOOK_UNCOMPRESSED_BYTES``, or has an entry larger than
+            ``WORKBOOK_RATIO_MIN_BYTES`` with a compression ratio above
+            ``MAX_WORKBOOK_ENTRY_RATIO``.
+    """
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+    except (zipfile.BadZipFile, OSError) as error:
+        raise UploadValidationError(f"Workbook is not a valid XLSX file: {name}") from error
+    if len(entries) > MAX_WORKBOOK_ENTRIES:
+        raise UploadValidationError(f"Workbook has too many parts: {name}")
+    total = 0
+    for entry in entries:
+        total += entry.file_size
+        if total > MAX_WORKBOOK_UNCOMPRESSED_BYTES:
+            raise UploadValidationError(
+                f"Workbook expands beyond {MAX_WORKBOOK_UNCOMPRESSED_BYTES} bytes: {name}"
+            )
+        if (
+            entry.file_size > WORKBOOK_RATIO_MIN_BYTES
+            and entry.file_size > MAX_WORKBOOK_ENTRY_RATIO * max(entry.compress_size, 1)
+        ):
+            raise UploadValidationError(f"Workbook has an implausible compression ratio: {name}")
 
 
 def _destination(root: Path, role: UploadRole, name: str) -> Path:
@@ -180,6 +229,8 @@ async def stage_export_bundle(
                         )
                     digest.update(chunk)
                     stream.write(chunk)
+            if name.lower().endswith(".xlsx"):
+                validate_workbook_archive(destination, name)
             manifest.append(
                 {
                     "role": role,

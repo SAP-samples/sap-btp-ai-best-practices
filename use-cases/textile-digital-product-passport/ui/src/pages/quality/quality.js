@@ -22,7 +22,7 @@ import {
   rejectQualityJob
 } from "../../services/api.js";
 import { mountAgentChat } from "../../modules/agent-chat.js";
-import { parseMaterialIds, pendingDraftCorrection } from "../../modules/quality-draft.js";
+import { draftReviewText, parseMaterialIds, pendingDraftCorrection } from "../../modules/quality-draft.js";
 
 const REVIEW = "AWAITING_REVIEW";
 const TERMINAL = new Set(["SUCCEEDED", "FAILED", "REJECTED"]);
@@ -260,7 +260,7 @@ function renderCard(jobId) {
     dom.reportInput.value = model.draft.report_number || "";
     dom.materialInput.value = (model.draft.material_ids || []).join(", ");
     renderResolved(dom.resolvedList, model.draft.resolved || []);
-    dom.findingText.textContent = model.draft.finding || "";
+    dom.findingText.textContent = draftReviewText(model.draft);
     dom.reviewPopulated = true;
   }
 
@@ -323,7 +323,7 @@ async function applyCorrection(jobId, payload) {
   model.draft = await patchQualityDraft(jobId, payload);
   dom.notice.style.display = "none";
   renderResolved(dom.resolvedList, model.draft.resolved || []);
-  dom.findingText.textContent = model.draft.finding || "";
+  dom.findingText.textContent = draftReviewText(model.draft);
   state.chat?.refreshSubjectLabel?.();
 }
 

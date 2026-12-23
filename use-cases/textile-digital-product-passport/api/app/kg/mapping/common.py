@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
@@ -25,7 +26,9 @@ from app.kg.domain import (
 )
 from app.kg.field_values import validate_contract_shape
 
-MAPPING_VERSION = "dpp-mapping-v16"
+logger = logging.getLogger(__name__)
+
+MAPPING_VERSION = "dpp-mapping-v17"
 CARE_COLUMNS = (
     ("1", "WASH", "wash"),
     ("2", "BLEACH", "bleach"),
@@ -292,12 +295,48 @@ def _unit(value: Any) -> str | None:
 
 
 def _model_id(value: Any) -> str | None:
-    """Resolve a product model while preserving the source identifier digits."""
+    """Resolve the product model of a source material identifier.
+
+    A 16-character variant resolves to its 13-character model; a 13-character
+    model and shorter identifiers (for example 10-digit component materials)
+    stay as they are. Product ids are digits, occasionally with a letter (the
+    sample bundle has one such model), so letters and digits are accepted.
+    Any other identifier of 13 or more characters (14, 15, 17+ characters or
+    other symbols) is not a product and returns ``None``: truncating it to 13
+    characters would merge distinct products into one model (finding #46).
+
+    Args:
+        value: Source cell value.
+
+    Returns:
+        Model identifier, the short identifier itself, or ``None``.
+    """
 
     identifier = _text(value)
     if identifier is None:
         return None
-    return identifier[:13] if len(identifier) >= 13 else identifier
+    if len(identifier) < 13 or (len(identifier) == 13 and identifier.isalnum()):
+        return identifier
+    if len(identifier) == 16 and identifier.isalnum():
+        return identifier[:13]
+    _warn_unsupported_identifier(identifier)
+    return None
+
+
+_UNSUPPORTED_IDENTIFIER_LENGTHS: set[int] = set()
+
+
+def _warn_unsupported_identifier(identifier: str) -> None:
+    """Log once per length that identifiers of that shape are ignored."""
+
+    if len(identifier) in _UNSUPPORTED_IDENTIFIER_LENGTHS:
+        return
+    _UNSUPPORTED_IDENTIFIER_LENGTHS.add(len(identifier))
+    logger.warning(
+        "Ignoring source material identifiers of length %d: only 13-character "
+        "models and 16-character variants are products",
+        len(identifier),
+    )
 
 
 def _fact_views(base_view: ViewKind) -> tuple[ViewKind, ViewKind]:
@@ -382,11 +421,40 @@ def _assertions_for_fact(
 
 def _care_indexes(
     records: Iterable[_MappedRecord],
+    *,
+    import_id: str | None = None,
+    findings: list[ValidationFinding] | None = None,
 ) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]]:
-    """Build internal-to-standard code and English care-label indexes."""
+    """Build internal-to-standard code and English care-label indexes.
+
+    A care-code key defined twice with different values is ambiguous: the
+    index used to keep the last row, so a duplicated row could silently
+    redefine a care symbol (finding #13). Such keys are now left out (the
+    care symbols that need them are not decoded) and, when ``findings`` is
+    given, reported once as a WARNING ``AMBIGUOUS_CARE_CODE``. Identical
+    duplicates are fine.
+
+    Args:
+        records: All mapped records of the import.
+        import_id: Import the findings belong to (with ``findings``).
+        findings: Optional import findings, extended in place. Pass it from
+            one caller only, so each conflict is reported once.
+
+    Returns:
+        ``(internal_to_standard, english_labels)`` keyed by
+        ``(care_type, code)``.
+    """
 
     internal_to_standard: dict[tuple[str, str], str] = {}
     english_labels: dict[tuple[str, str], str] = {}
+    conflicts: dict[tuple[str, tuple[str, str]], _MappedRecord] = {}
+
+    def _put(index: dict[tuple[str, str], str], table: str, key: tuple[str, str], value: str, mapped: _MappedRecord) -> None:
+        previous = index.get(key)
+        if previous is not None and previous != value:
+            conflicts.setdefault((table, key), mapped)
+        index[key] = value
+
     for mapped in records:
         values = mapped.envelope.values
         if mapped.logical_source == "WRF_CARE_CODES":
@@ -394,7 +462,7 @@ def _care_indexes(
             internal = _text(values.get("Int. Textile Care Code"))
             standard = _text(values.get("Std. Textile Care Code"))
             if care_type and internal and standard is not None:
-                internal_to_standard[(care_type, internal)] = standard
+                _put(internal_to_standard, "WRF_CARE_CODES", (care_type, internal), standard, mapped)
         elif (
             mapped.logical_source == "WRF_CCODES_REG_T"
             and _text(values.get("Language Key")) == "EN"
@@ -403,7 +471,24 @@ def _care_indexes(
             standard = _text(values.get("Std. Textile Care Code"))
             label = _text(values.get("Description"))
             if care_type and standard is not None and label:
-                english_labels[(care_type, standard)] = label
+                _put(english_labels, "WRF_CCODES_REG_T", (care_type, standard), label, mapped)
+    for (table, key), mapped in conflicts.items():
+        index = internal_to_standard if table == "WRF_CARE_CODES" else english_labels
+        index.pop(key, None)
+        if findings is not None and import_id is not None:
+            findings.append(
+                ValidationFinding.create(
+                    import_id,
+                    FindingSeverity.WARNING,
+                    "AMBIGUOUS_CARE_CODE",
+                    (
+                        f"{table} defines care type {key[0]!r} code {key[1]!r} with "
+                        "different values; it is not used to decode care labels."
+                    ),
+                    snapshot_id=mapped.snapshot.snapshot_id,
+                    record_id=mapped.record.record_id,
+                )
+            )
     return internal_to_standard, english_labels
 
 
@@ -483,6 +568,11 @@ def _fibre_qualifier(description: str) -> str | None:
     return None
 
 
+# Bounds of certificate-text matching (finding #32: quadratic matching cost).
+MAX_CERTIFICATE_TEXT_CHARS = 4000
+MAX_CERTIFICATE_PERCENTAGES = 50
+
+
 def _certificate_material_claims(
     text: str,
     descriptions: Mapping[str, tuple[str, Any]],
@@ -497,9 +587,16 @@ def _certificate_material_claims(
         Ordered claims containing the percentage, normalized material name,
         matching fibre codes/descriptions, and nearby organic/recycled qualifier.
         Percentages without an unambiguous vocabulary material are omitted.
+
+    Notes:
+        Matching compares every percentage with every material mention, so
+        the text is cut to ``MAX_CERTIFICATE_TEXT_CHARS`` and at most
+        ``MAX_CERTIFICATE_PERCENTAGES`` percentages are matched (finding
+        #32). Real certificate lines are far shorter.
     """
 
-    percentages = list(CERTIFICATE_PERCENTAGE.finditer(text))
+    text = text[:MAX_CERTIFICATE_TEXT_CHARS]
+    percentages = list(CERTIFICATE_PERCENTAGE.finditer(text))[:MAX_CERTIFICATE_PERCENTAGES]
     if not percentages:
         return []
 

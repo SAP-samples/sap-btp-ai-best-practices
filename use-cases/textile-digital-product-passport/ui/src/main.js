@@ -26,6 +26,7 @@ import "@ui5/webcomponents/dist/Icon.js";
 /* App Modules */
 import { handleNavigation } from "./modules/navigation.js";
 import { pageRouter } from "./modules/router.js";
+import { initUserSession } from "./modules/user-session.js";
 
 document.addEventListener("DOMContentLoaded", async () => {
   try {
@@ -37,6 +38,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // Initialize navigation
     handleNavigation();
+
+    // Signed-in user, Sign Out and session-expiry banner (not awaited: the
+    // pages must not wait for GET /api/me).
+    initUserSession();
 
     // Wait a moment for UI5 components to fully register and render
     await new Promise((resolve) => setTimeout(resolve, 100));

@@ -57,7 +57,10 @@ class FieldAuthorityRepository(ImportRepository):
                 cursor.close()
 
     def set_field_authority(
-        self, edits: Mapping[str, str], comments: Mapping[str, str | None] | None = None
+        self,
+        edits: Mapping[str, str],
+        comments: Mapping[str, str | None] | None = None,
+        updated_by: str | None = None,
     ) -> int:
         """Upsert the authoritative source for one or more fields.
 
@@ -67,6 +70,9 @@ class FieldAuthorityRepository(ImportRepository):
                 row is committed.
             comments: Optional field_id -> comment overrides. Fields absent here
                 keep their existing comment (``NULL`` on first insert).
+            updated_by: User id of the editor (XSUAA logon name, or the fixed
+                ``local-developer`` / ``public`` identity), stored in
+                ``UPDATED_BY`` for audit attribution.
 
         Returns:
             Number of fields written.
@@ -95,22 +101,23 @@ class FieldAuthorityRepository(ImportRepository):
                             """
                             UPSERT "DPP_KG_FIELD_AUTHORITY"
                               ("FIELD_ID", "AUTHORITATIVE_SOURCE", "SOURCE_COMMENT",
-                               "UPDATED_AT")
-                            VALUES (?, ?, ?, CURRENT_UTCTIMESTAMP)
+                               "UPDATED_BY", "UPDATED_AT")
+                            VALUES (?, ?, ?, ?, CURRENT_UTCTIMESTAMP)
                             WITH PRIMARY KEY
                             """,
-                            (fid, source, comment),
+                            (fid, source, comment, updated_by),
                         )
                     else:
                         # Preserve any existing comment: only touch source + time.
                         cursor.execute(
                             """
                             UPSERT "DPP_KG_FIELD_AUTHORITY"
-                              ("FIELD_ID", "AUTHORITATIVE_SOURCE", "UPDATED_AT")
-                            VALUES (?, ?, CURRENT_UTCTIMESTAMP)
+                              ("FIELD_ID", "AUTHORITATIVE_SOURCE", "UPDATED_BY",
+                               "UPDATED_AT")
+                            VALUES (?, ?, ?, CURRENT_UTCTIMESTAMP)
                             WITH PRIMARY KEY
                             """,
-                            (fid, source),
+                            (fid, source, updated_by),
                         )
                 connection.commit()
                 return len(normalized)

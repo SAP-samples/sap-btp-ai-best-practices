@@ -58,13 +58,18 @@ class FieldCriticalityRepository(ImportRepository):
             finally:
                 cursor.close()
 
-    def set_field_criticality(self, edits: Mapping[str, str]) -> int:
+    def set_field_criticality(
+        self, edits: Mapping[str, str], updated_by: str | None = None
+    ) -> int:
         """Upsert the criticality level for one or more fields.
 
         Args:
             edits: field_id -> level (``NONE``/``MODEL``/``VARIANT``, any case).
                 Each pair is validated before any row is written; an invalid
                 value raises before the batch commits.
+            updated_by: User id of the editor (XSUAA logon name, or the fixed
+                ``local-developer`` / ``public`` identity), stored in
+                ``UPDATED_BY`` for audit attribution.
 
         Returns:
             Number of fields written.
@@ -87,11 +92,11 @@ class FieldCriticalityRepository(ImportRepository):
                     cursor.execute(
                         """
                         UPSERT "DPP_KG_CRITICALITY_SETTINGS"
-                          ("FIELD_ID", "CRITICALITY", "UPDATED_AT")
-                        VALUES (?, ?, CURRENT_UTCTIMESTAMP)
+                          ("FIELD_ID", "CRITICALITY", "UPDATED_BY", "UPDATED_AT")
+                        VALUES (?, ?, ?, CURRENT_UTCTIMESTAMP)
                         WITH PRIMARY KEY
                         """,
-                        (fid, level),
+                        (fid, level, updated_by),
                     )
                 connection.commit()
                 return len(normalized)
@@ -101,7 +106,9 @@ class FieldCriticalityRepository(ImportRepository):
             finally:
                 cursor.close()
 
-    def set_field_not_applicable(self, edits: Mapping[str, bool]) -> int:
+    def set_field_not_applicable(
+        self, edits: Mapping[str, bool], updated_by: str | None = None
+    ) -> int:
         """Set whether an empty value is "not applicable" for one or more fields.
 
         Existing rows keep their criticality; only the flag changes. A field
@@ -111,6 +118,9 @@ class FieldCriticalityRepository(ImportRepository):
         Args:
             edits: field_id -> flag. ``True`` reports an empty value as
                 ``NOT_APPLICABLE`` (not a gap); ``False`` restores ``MISSING``.
+            updated_by: User id of the editor (XSUAA logon name, or the fixed
+                ``local-developer`` / ``public`` identity), stored in
+                ``UPDATED_BY`` for audit attribution.
 
         Returns:
             Number of fields written.
@@ -138,19 +148,21 @@ class FieldCriticalityRepository(ImportRepository):
                         """
                         UPDATE "DPP_KG_CRITICALITY_SETTINGS"
                         SET "EMPTY_NOT_APPLICABLE" = ?,
+                            "UPDATED_BY" = ?,
                             "UPDATED_AT" = CURRENT_UTCTIMESTAMP
                         WHERE "FIELD_ID" = ?
                         """,
-                        (flag, fid),
+                        (flag, updated_by, fid),
                     )
                     if cursor.rowcount == 0:
                         cursor.execute(
                             """
                             INSERT INTO "DPP_KG_CRITICALITY_SETTINGS"
-                              ("FIELD_ID", "CRITICALITY", "EMPTY_NOT_APPLICABLE")
-                            VALUES (?, 'NONE', ?)
+                              ("FIELD_ID", "CRITICALITY", "EMPTY_NOT_APPLICABLE",
+                               "UPDATED_BY")
+                            VALUES (?, 'NONE', ?, ?)
                             """,
-                            (fid, flag),
+                            (fid, flag, updated_by),
                         )
                 connection.commit()
                 return len(normalized)

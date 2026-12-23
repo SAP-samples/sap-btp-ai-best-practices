@@ -24,6 +24,7 @@ from typing import Any, Callable
 from app.config import Settings, get_settings
 from app.kg.domain import ImportStatus, new_id
 from app.kg.hana import HanaRepository
+from app.kg.job_errors import public_error_message
 from app.kg.quality.extraction import (
     QualityExtractionService,
     QualityExtractionSettings,
@@ -47,6 +48,14 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int, str], None]
 _TOTAL_STAGES = 6
+
+# Pending extractions allowed per QUALITY_REPORT_BATCH_SIZE slot before new
+# uploads get 429 (finding #44: bounded queue, memory and LLM fan-out).
+PENDING_JOBS_PER_SLOT = 4
+
+
+class QualityQueueFullError(RuntimeError):
+    """Too many quality reports are already waiting for extraction."""
 
 # Process-wide cap on how many PDF extractions run at once. Each HTTP upload
 # schedules its own synchronous background task (run in Starlette's threadpool);
@@ -98,6 +107,26 @@ class QualityBackend:
         except RuntimeError:
             self._async_loop = None
 
+    def max_pending_jobs(self) -> int:
+        """Return how many extractions may wait or run at the same time."""
+
+        return PENDING_JOBS_PER_SLOT * self.settings.quality_report_batch_size
+
+    def check_queue_capacity(self) -> None:
+        """Refuse a new upload while the extraction queue is full.
+
+        Raises:
+            QualityQueueFullError: ``max_pending_jobs()`` jobs are already
+                queued or running.
+        """
+
+        pending = self.repository.count_pending_quality_jobs()
+        if pending >= self.max_pending_jobs():
+            raise QualityQueueFullError(
+                f"{pending} quality reports are already being extracted; "
+                "upload more when some have finished."
+            )
+
     def create_quality_job(
         self,
         *,
@@ -105,6 +134,7 @@ class QualityBackend:
         pdf_sha256: str,
         mime_type: str | None = None,
         job_id: str | None = None,
+        requested_by: str | None = None,
     ) -> dict[str, Any]:
         """Create one queued quality-report job.
 
@@ -114,6 +144,9 @@ class QualityBackend:
             mime_type: Document MIME type, if known.
             job_id: Preallocated job id (shared with upload staging); a new UUID
                 is generated when omitted.
+            requested_by: User id that requested the job (XSUAA logon name,
+                ``local-developer``, ``public`` or ``cli``); used for the
+                owner check on reads and for audit attribution.
 
         Returns:
             The persisted queued job row.
@@ -124,6 +157,7 @@ class QualityBackend:
             pdf_filename=pdf_filename,
             pdf_sha256=pdf_sha256,
             mime_type=mime_type,
+            requested_by=requested_by,
         )
 
     def get_quality_job(self, job_id: str) -> dict[str, Any]:
@@ -547,7 +581,7 @@ class QualityBackend:
             self.repository.complete_quality_job(
                 job_id,
                 ImportStatus.FAILED,
-                error_message=str(error)[:4000],
+                error_message=public_error_message(error, "Quality report extraction"),
             )
         except Exception:
             logger.exception("Could not persist failure for quality job %s", job_id)

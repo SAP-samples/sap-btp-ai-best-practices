@@ -157,10 +157,15 @@ class AgentRuntime:
             "available_skills": [],
             "active_model": "primary",
         }
-        final = await self.graph.ainvoke(
-            initial,
-            {"recursion_limit": self.config.recursion_limit},
-            context=runtime_context,
+        # Bounded by the step limit and an overall timeout (finding #43);
+        # asyncio.TimeoutError reaches the service, which answers 504.
+        final = await asyncio.wait_for(
+            self.graph.ainvoke(
+                initial,
+                {"recursion_limit": self.config.recursion_limit},
+                context=runtime_context,
+            ),
+            timeout=self.config.invocation_timeout_seconds,
         )
         messages = list(final["messages"])
         output_text = _message_text(_last_final_ai_message(messages))

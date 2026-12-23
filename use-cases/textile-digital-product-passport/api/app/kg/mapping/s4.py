@@ -76,7 +76,9 @@ def map_s4_direct_records(
     """Map product master, purchasing, care, and recycling observations."""
 
     assertions: list[FieldAssertion] = []
-    internal_to_standard, english_labels = _care_indexes(records)
+    internal_to_standard, english_labels = _care_indexes(
+        records, import_id=import_id, findings=findings
+    )
     known_models = _known_model_ids(records)
     cn_codes_by_model = _active_cn_codes(records)
     models_without_cn_code = sum(

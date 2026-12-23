@@ -5,3 +5,7 @@ __pycache__
 .pytest_cache
 .env
 .git
+
+# Local Cloud Foundry service bindings (credentials, never committed)
+vcap-local.json
+.vcap-local.json.*

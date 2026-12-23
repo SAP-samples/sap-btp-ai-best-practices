@@ -18,7 +18,8 @@ works end to end.
 |---|---|---|
 | `ui/` | UI5 Web Components, Vite | Cockpit: portfolio readiness, product DPP, quality reports, export, field sources, LLM cost |
 | `api/` | Python 3.12, FastAPI | Import, readiness, export, quality-report extraction, KG assistant |
-| SAP HANA Cloud | Relational tables + Knowledge Graph (RDF / SPARQL) | `DPP_KG_*` tables (in `HANA_SCHEMA` when set) and named graphs under `KG_BASE_IRI`. The API creates the missing schema and tables on start |
+| `approuter/` | SAP Application Router | Serves the built UI, signs users in through SAP BTP (XSUAA) and forwards `/api/*` with the user's token (private deployment); ticket guard and proxy credential in the public showcase |
+| SAP HANA Cloud | Relational tables + Knowledge Graph (RDF / SPARQL) | `DPP_KG_*` tables (in the `schema` of the HANA binding when set) and named graphs under `KG_BASE_IRI`. The API creates the missing schema and tables on start |
 | SAP Generative AI Hub (SAP AI Core) | OpenAI-compatible Responses API | Structured extraction of quality-report PDFs; tool-calling KG assistant |
 
 Main concepts:
@@ -39,13 +40,13 @@ Main concepts:
 - Python 3.12 and Node.js 20.19 or later (required by Vite 7).
 - An SAP HANA Cloud instance with the Knowledge Graph engine (triple store) enabled, and a
   database user with the `SPARQL QUERY` and `SPARQL UPDATE` system privileges that can create
-  tables in its own schema, or create (or use) the schema named in `HANA_SCHEMA`.
-- An SAP AI Core service instance (offering `aicore`) in Cloud Foundry for
-  deployments, and (for local development) a service key for access to SAP
-  Generative AI Hub, with deployments for the models named in `api/.env`
-  (`DOCUMENT_PROCESSING_MODEL`) and in `api/app/agents/kg/config/agent.yaml` (KG
-  assistant).
-- For deployment: the Cloud Foundry CLI and a space in SAP BTP, Cloud Foundry environment.
+  tables in its own schema, or create (or use) the schema named in the HANA binding.
+- An SAP AI Core service instance (offering `aicore`) in Cloud Foundry, with
+  deployments for the models named in `api/.env` (`DOCUMENT_PROCESSING_MODEL`) and in
+  `api/app/agents/kg/config/agent.yaml` (KG assistant).
+- The Cloud Foundry CLI and a space in SAP BTP, Cloud Foundry environment. All
+  credentials (AI Core, HANA, XSUAA) come from service bindings, also for local runs.
+- For the private deployment: the SAP BTP CLI (`btp`) to assign the Role Collection.
 
 ## Local setup
 
@@ -56,7 +57,7 @@ Main concepts:
    .venv/bin/python -m pip install -r api/requirements.txt
    ```
 
-2. Create the API configuration and fill in your credentials:
+2. Create the API configuration (non-secret settings only):
 
    ```bash
    cp api/.env.example api/.env
@@ -66,29 +67,40 @@ Main concepts:
    |---|---|
    | `AICORE_INSTANCE` | Name of the SAP AI Core service instance that `deploy.sh` binds the API to. Optional, default `aicore` |
    | `AICORE_RESOURCE_GROUP` | SAP AI Core resource group holding the model deployments (required both locally and for `deploy.sh`) |
-   | `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET`, `AICORE_BASE_URL` | SAP AI Core service-key values for **local runs only** (`cf create-service-key` / `cf service-key` on the instance: `url`, `clientid`, `clientsecret`, `serviceurls.AI_API_URL`). In Cloud Foundry these come from the bound `aicore` service instance (`VCAP_SERVICES`). `invalid_client / Bad credentials` means the key was rotated or deleted: create a new one |
-   | `HANA_ADDRESS`, `HANA_PORT`, `HANA_USER`, `HANA_PASSWORD`, `HANA_ENCRYPT` | SAP HANA Cloud connection |
-| `HANA_SCHEMA` | Optional schema for the application tables, created on start if missing (for example `TEXTILE_DPP`). Empty = the `HANA_USER`'s own schema |
-   | `API_KEY` | Shared secret. Every `/api/v1/*` call must send it in the `X-API-Key` header |
+   | `AUTH_MODE` | `local` on a laptop: every request is the fixed user `local-developer` (refused with `APP_ENV=production`). The deployments set `xsuaa` or `public` |
    | `ALLOWED_ORIGIN` | Origin of the UI (CORS), `http://localhost:5173` for local development |
    | `KG_BASE_IRI` | Base IRI of the named graphs, default `urn:dpp:kg:` |
    | `DOCUMENT_PROCESSING_MODEL` | Gen AI Hub model used to extract quality reports |
    | `KG_AGENT_PROVIDER`, `KG_AGENT_MODEL` (+ `_FALLBACK_`) | Optional override of the assistant model set in `api/app/agents/kg/config/agent.yaml` |
    | `DPP_UPLOAD_MAX_BYTES` | Maximum total size of one import upload (default 50 MiB) |
    | `QUALITY_REPORT_BATCH_SIZE`, `EXPORT_BATCH_WORKERS` | Parallelism of PDF extraction and batch export |
-   | `LOG_USER_HASH_SALT` | Salt for hashing user ids in the stored LLM usage events |
    | `CLIENT_PROFILE_PATH` | Optional path to your own client profile (brand codes, economic operator, BOM plant). Default: `api/app/kg/client_profile.yaml`, which matches the sample data |
 
-3. Create the UI configuration:
+3. Write the local service bindings. The API reads AI Core and HANA credentials only from
+   Cloud Foundry service bindings; on a laptop this command copies them into the
+   gitignored `vcap-local.json` (mode 0600, never printed, never deployed):
+
+   ```bash
+   cf login
+   .venv/bin/python scripts/setup_local_bindings.py local
+   ```
+
+   It needs the AI Core instance and the HANA user-provided service `textile-dpp-hana`
+   in the targeted space (step 3 of [Deploy](#deploy-to-sap-btp-cloud-foundry) creates
+   the HANA service). Run it again when AI Core calls log `invalid_client / Bad
+   credentials` (rotated service key); `... setup_local_bindings.py status` shows the
+   file's age.
+
+4. Create the UI configuration:
 
    ```bash
    cp ui/.env.example ui/.env
    ```
 
-   Set `VITE_API_BASE_URL` to the API URL (`http://127.0.0.1:8000/` locally) and
-   `VITE_API_KEY` to the same value as `API_KEY` in `api/.env`.
+   Set `VITE_API_BASE_URL` to the API URL (`http://127.0.0.1:8000/` locally). The UI
+   holds no key or other credential.
 
-4. Install the UI dependencies:
+5. Install the UI dependencies:
 
    ```bash
    cd ui && npm install
@@ -180,13 +192,17 @@ because it caches graph reads in memory.
 
 ## API
 
-All `/api/v1/*` routes require the `X-API-Key` header. The OpenAPI UI at `/docs` lists every
-request and response model.
+Every route except `GET /api/health` requires a signed-in user: in the private deployment
+the Application Router forwards the user's XSUAA token, which the API validates;
+locally `AUTH_MODE=local` signs every request in as
+`local-developer`. The OpenAPI UI at `/docs` lists every request and response model (it is
+off in the public showcase).
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/api/health` | Process liveness (no API key) |
-| `GET` | `/api/ready` | HANA, active-release and LLM readiness (no API key) |
+| `GET` | `/api/health` | Process liveness (no sign-in) |
+| `GET` | `/api/me` | Signed-in user; also issues the CSRF token |
+| `GET` | `/api/ready` | HANA, active-release and LLM readiness |
 | `POST` | `/api/v1/imports` | Upload an export bundle and start an asynchronous import |
 | `GET` | `/api/v1/imports/{import_id}` | Import progress, counts, result and diagnostics |
 | `GET` | `/api/v1/products`, `/api/v1/products/resolve` | List products; resolve a material id to a model or variant |
@@ -215,12 +231,11 @@ reasoning settings.
 
 ### curl examples
 
-Start the API, then set these shell variables. The model and variant ids exist in the sample
+Start the API with `AUTH_MODE=local`, then set these shell variables. The model and variant ids exist in the sample
 data.
 
 ```bash
 export API_BASE_URL="http://127.0.0.1:8000"
-export API_KEY="the API_KEY value from api/.env"
 export SOURCE_ROOT="$(pwd)/data/3.1 SAMPLE DATA"
 export CONTRACT_FILE="$(ls "${SOURCE_ROOT}"/*.xlsx)"
 export MODEL_ID="3252815300420"
@@ -229,7 +244,7 @@ export VARIANT_ID="3252815300420005"
 
 The examples format JSON with Python, so `jq` is not needed.
 
-Check health and readiness (no API key):
+Check readiness:
 
 ```bash
 curl -sS "${API_BASE_URL}/api/ready" | .venv/bin/python -m json.tool
@@ -252,7 +267,7 @@ for SOURCE_FILE in \
   IMPORT_FORM+=(-F "alternative_files=@${SOURCE_FILE}")
 done
 
-curl -sS -X POST -H "X-API-Key: ${API_KEY}" "${IMPORT_FORM[@]}" \
+curl -sS -X POST "${IMPORT_FORM[@]}" \
   "${API_BASE_URL}/api/v1/imports" | .venv/bin/python -m json.tool
 ```
 
@@ -262,15 +277,14 @@ when a multipart group is missing and `409` while another import runs. Poll the 
 
 ```bash
 export IMPORT_ID="the returned import_id"
-curl -sS -H "X-API-Key: ${API_KEY}" \
-  "${API_BASE_URL}/api/v1/imports/${IMPORT_ID}" | .venv/bin/python -m json.tool
+curl -sS "${API_BASE_URL}/api/v1/imports/${IMPORT_ID}" | .venv/bin/python -m json.tool
 ```
 
 Read the DPP of one variant (`view` is `current`, `printed_label` or `differences`; `as_of`
 is an optional ISO-8601 timestamp):
 
 ```bash
-curl -sS --get -H "X-API-Key: ${API_KEY}" \
+curl -sS --get \
   --data-urlencode "view=current" \
   --data-urlencode "variant_id=${VARIANT_ID}" \
   "${API_BASE_URL}/api/v1/dpp/${MODEL_ID}" | .venv/bin/python -m json.tool
@@ -279,14 +293,14 @@ curl -sS --get -H "X-API-Key: ${API_KEY}" \
 Read the history of one field (`F014` as an example):
 
 ```bash
-curl -sS --get -H "X-API-Key: ${API_KEY}" --data-urlencode "view=current" \
+curl -sS --get --data-urlencode "view=current" \
   "${API_BASE_URL}/api/v1/dpp/${MODEL_ID}/fields/F014/history" | .venv/bin/python -m json.tool
 ```
 
 Ask the assistant about a product:
 
 ```bash
-curl -sS -X POST -H "X-API-Key: ${API_KEY}" -H "Content-Type: application/json" \
+curl -sS -X POST -H "Content-Type: application/json" \
   --data "{
     \"message\": \"What is the product name and country of origin?\",
     \"context_id\": null,
@@ -302,22 +316,30 @@ variant question, set `subject.type` to `variant` and use `${VARIANT_ID}`.
 
 ## Deploy to SAP BTP, Cloud Foundry
 
-Deployment is a manual step:
+Two deployments of the same code run side by side. Deployment is always a manual step:
 
-1. Fill `api/.env` as described in [Local setup](#local-setup). `deploy.sh` reads
-   `AICORE_INSTANCE`, `AICORE_RESOURCE_GROUP` and the `HANA_*` values from `api/.env`; the AI Core
-   client id, secret, and URLs come from the service binding on Cloud Foundry,
-   not from `api/.env`.
-2. In `manifest.yaml`, change the application names, the routes and the `ALLOWED_ORIGIN`,
-   `API_BASE_URL`, `VITE_API_BASE_URL` and `VITE_APP_HOST` values to your landscape.
-3. Make sure the target space has an SAP AI Core service instance (offering `aicore`)
-   whose resource group holds the model deployments, and an SAP Cloud Logging instance
-   named `Cloud Logging`. Set the AI Core instance name in `AICORE_INSTANCE` in
-   `api/.env` (default `aicore`) or per run with `AICORE_INSTANCE=<name> ./deploy.sh`.
-   The SAP AI SDK prefers the `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`,
-   `AICORE_CLIENT_SECRET` and `AICORE_BASE_URL` environment variables over the binding,
-   so do not add them to `manifest.yaml`; `deploy.sh` removes them from the API app if an
-   earlier deployment left them there.
+| Command | Manifest | Apps | Sign-in |
+|---|---|---|---|
+| `./deploy.sh private` (default) | `manifest.yaml` | `textile-dpp-private` (UI, Application Router), `textile-dpp-private-api` | SAP BTP (XSUAA), Role Collection `textile-dpp_User` |
+| `./deploy.sh public` | `manifest-public.yaml` | `textile-dpp`, `textile-dpp-api` | None: open showcase with ticket guard, proxy credential and API allowlist, full parity on the same HANA data |
+
+1. Set `AICORE_INSTANCE` (default `aicore`) and `AICORE_RESOURCE_GROUP` in `api/.env`.
+   `deploy.sh` reads only these two values from it; no secret is read, passed to
+   `cf push` or set with `cf set-env`.
+2. To use another landscape, change the app names, routes, `ALLOWED_ORIGIN`, the
+   approuter `destinations` URL and `PUBLIC_UI_ORIGIN` in the manifests, the domain in
+   `deploy.sh` and the redirect URI in `xs-security.json`.
+3. The target space needs: the AI Core instance (offering `aicore`), an SAP Cloud
+   Logging instance named `Cloud Logging`, and the HANA user-provided service
+   `textile-dpp-hana`. Create the HANA service once from the old `HANA_*` values in
+   `api/.env`:
+
+   ```bash
+   .venv/bin/python scripts/setup_local_bindings.py hana-ups --with-schema
+   ```
+
+   `deploy.sh` creates the rest itself: XSUAA (private), the proxy credential
+   (public) and the usage-hash salt (both).
 4. Log in and deploy:
 
    ```bash
@@ -325,13 +347,26 @@ Deployment is a manual step:
    ```
 
    ```bash
-   ./deploy.sh
+   ./deploy.sh private
    ```
 
-`deploy.sh` generates a random `API_KEY` for the deployment, reads HANA credentials
-and `AICORE_RESOURCE_GROUP` from `api/.env`, runs `cf push` for the API and UI
-applications in `manifest.yaml` (binding `textile-dpp-api` to `AICORE_INSTANCE`),
-unsets any legacy `AICORE_*` credential variables on the API app, binds it to
-`Cloud Logging`, and restarts it. The API creates its HANA tables on its first start.
-Then load the data as described in [Load the sample data](#load-the-sample-data), with
-`api/.env` pointing to the same HANA instance.
+5. Private: assign the Role Collection to each user, who signs in again afterwards:
+
+   ```bash
+   btp assign security/role-collection textile-dpp_User --to-user <user-email> --subaccount <subaccount-id>
+   ```
+
+6. Public (optional): `./deploy.sh public` asks you to type `public` to confirm. Stop
+   the public apps after demos:
+
+   ```bash
+   cf stop textile-dpp-api && cf stop textile-dpp
+   ```
+
+`deploy.sh` checks the services of the chosen deployment, unsets credential variables
+left by earlier deployments (`API_KEY`, `HANA_*`, `AICORE_*` client values,
+`LOG_USER_HASH_SALT`, `VITE_API_KEY`), builds the UI into `approuter/resources` for
+same-origin calls and runs `cf push --redact-env`. The API creates its HANA tables on
+its first start. Then load the data as described in
+[Load the sample data](#load-the-sample-data), with `vcap-local.json` pointing to the
+same HANA instance.

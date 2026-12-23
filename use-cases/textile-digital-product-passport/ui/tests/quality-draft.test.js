@@ -53,3 +53,13 @@ test("missing draft treats any typed value as an edit", () => {
   });
   assert.equal(pendingDraftCorrection(null, "", ""), null);
 });
+
+test("draftReviewText lists the finding and every review warning", async () => {
+  const { draftReviewText } = await import("../src/modules/quality-draft.js");
+  assert.equal(draftReviewText(null), "");
+  assert.equal(draftReviewText({ finding: null, review_warnings: [] }), "");
+  assert.equal(
+    draftReviewText({ finding: "2 products resolved.", review_warnings: ["A is failed but n.d."] }),
+    "2 products resolved.\nCheck: A is failed but n.d."
+  );
+});

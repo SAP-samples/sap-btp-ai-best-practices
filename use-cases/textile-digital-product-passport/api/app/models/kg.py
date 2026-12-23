@@ -100,10 +100,17 @@ class QualityJobResponse(ApiModel):
 ExportJobState = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 
 
+# Largest explicit batch-export selection (finding #40); larger exports use
+# all_products=true.
+MAX_EXPORT_SELECTION = 5000
+
+
 class ExportBatchRequest(ApiModel):
     """Batch DPP-export request: an explicit selection or the whole database."""
 
-    model_ids: list[str] | None = None
+    model_ids: (
+        list[Annotated[str, StringConstraints(max_length=32)]] | None
+    ) = Field(default=None, max_length=MAX_EXPORT_SELECTION)
     all_products: bool = False
     view: ReadinessView = "authoritative"
     envelope: bool = False
@@ -148,6 +155,8 @@ class QualityDraftResponse(ApiModel):
     resolved: list[QualityResolvedLink] = Field(default_factory=list)
     product_resolved: bool = False
     finding: str | None = None
+    # Contradictory verdicts found in the extracted data (finding #9).
+    review_warnings: list[str] = Field(default_factory=list)
 
 
 class QualityOverrideRequest(BaseModel):
@@ -480,13 +489,13 @@ class FieldAuthorityListResponse(ApiModel):
 class FieldAuthorityEditRequest(BaseModel):
     """Reviewer edits to the authoritative source of one or more fields."""
 
-    edits: dict[str, str] = Field(default_factory=dict)
+    edits: dict[str, str] = Field(default_factory=dict, max_length=96)
 
 
 class FieldCriticalityEditRequest(BaseModel):
     """Reviewer edits to the criticality level of one or more fields."""
 
-    edits: dict[str, str] = Field(default_factory=dict)
+    edits: dict[str, str] = Field(default_factory=dict, max_length=96)
 
 
 class FieldNotApplicableEditRequest(BaseModel):
@@ -496,7 +505,7 @@ class FieldNotApplicableEditRequest(BaseModel):
     ``False`` restores the default ``MISSING`` gap behaviour.
     """
 
-    edits: dict[str, bool] = Field(default_factory=dict)
+    edits: dict[str, bool] = Field(default_factory=dict, max_length=96)
 
 
 class FieldAuthorityUpdateResponse(ApiModel):

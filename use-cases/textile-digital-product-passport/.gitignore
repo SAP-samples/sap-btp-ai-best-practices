@@ -119,7 +119,6 @@ dmypy.json
 node_modules/
 npm-debug.log
 yarn-error.log
-package-lock.json
 yarn.lock
 lerna-debug.log
 .pnpm-debug.log
@@ -131,3 +130,12 @@ artifacts/*
 tests/outputs/*
 outputs/
 one-pager/.tools/
+
+# Local Cloud Foundry service bindings (credentials, never committed)
+vcap-local.json
+.vcap-local.json.*
+
+# SAP Application Router: built UI copied in by deploy.sh, local deps and env
+approuter/resources/
+approuter/node_modules/
+approuter/default-env.json

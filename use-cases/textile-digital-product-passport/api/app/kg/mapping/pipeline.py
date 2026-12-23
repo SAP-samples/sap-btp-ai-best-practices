@@ -18,6 +18,7 @@ from app.kg.domain import (
     utc_now,
 )
 
+from app.kg.mapping.contract_checks import contract_enum_findings
 from app.kg.mapping.certificates import map_certificate_records
 from app.kg.mapping.common import (
     MAPPING_VERSION,
@@ -116,6 +117,8 @@ def map_record_envelopes(
     }
     mapped_records: list[_MappedRecord] = []
     findings: list[ValidationFinding] = []
+    # Unknown governance-column values in the workbook (finding #35).
+    findings.extend(contract_enum_findings(import_id, field_contracts))
     for envelope in source_records:
         locator = _relative_locator(envelope.source)
         snapshot = descriptors[
@@ -216,7 +219,7 @@ def map_record_envelopes(
         )
     )
     assertions.extend(
-        _map_s4_joins(import_id, mapped_records, contracts, recorded)
+        _map_s4_joins(import_id, mapped_records, contracts, recorded, findings)
     )
     unique_assertions: dict[str, FieldAssertion] = {}
     for assertion in assertions:

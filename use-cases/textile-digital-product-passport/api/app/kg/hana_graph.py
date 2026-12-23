@@ -79,7 +79,10 @@ class GraphRepository(GovernanceRepository):
 
         with self.connection() as connection:
             raw, meta = self._sparql_raw(
-                connection, query, accept=_SPARQL_JSON_ACCEPT_HEADER
+                connection,
+                query,
+                accept=_SPARQL_JSON_ACCEPT_HEADER,
+                timeout_seconds=self.settings.sparql_timeout_seconds,
             )
         try:
             data = json.loads(raw)
@@ -128,12 +131,30 @@ class GraphRepository(GovernanceRepository):
 
     @staticmethod
     def _sparql_raw(
-        connection: dbapi.Connection, query: str, accept: str
+        connection: dbapi.Connection,
+        query: str,
+        accept: str,
+        timeout_seconds: int | None = None,
     ) -> tuple[str, Any]:
-        """Execute SPARQL through HANA's supported system procedure."""
+        """Execute SPARQL through HANA's supported system procedure.
+
+        Args:
+            connection: Open HANA connection.
+            query: SPARQL text.
+            accept: Result media type ("" for updates).
+            timeout_seconds: Optional statement timeout. Read queries pass
+                ``KG_SPARQL_TIMEOUT_SECONDS`` so one expensive generated query
+                cannot hold a connection and HANA resources indefinitely
+                (finding #42); graph loads and drops pass none.
+
+        Returns:
+            The procedure's result payload and response metadata.
+        """
 
         cursor = connection.cursor()
         try:
+            if timeout_seconds:
+                cursor.setquerytimeout(timeout_seconds)
             result = cursor.callproc(
                 SPARQL_PROCEDURE,
                 (query, accept, "?", "?"),

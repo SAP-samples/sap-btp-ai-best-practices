@@ -76,6 +76,8 @@ class MemorySettings(BaseModel):
     enabled: bool = True
     table_name: Literal["DPP_KG_AGENT_MEMORY"] = "DPP_KG_AGENT_MEMORY"
     max_messages: int = Field(default=40, ge=2)
+    # Conversations untouched for longer are deleted (finding #23).
+    retention_days: int = Field(default=30, ge=1, le=3650)
 
 
 class AgentConfig(BaseModel):
@@ -88,7 +90,12 @@ class AgentConfig(BaseModel):
     skills: SkillSettings
     mcp: MCPSettings = Field(default_factory=MCPSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
-    recursion_limit: int = Field(default=16, ge=2)
+    # LangGraph steps per invocation (one per model turn and per tool round).
+    recursion_limit: int = Field(default=16, ge=2, le=100)
+    # Wall-clock budget of one invocation, model turns and tools together.
+    invocation_timeout_seconds: float = Field(default=120.0, ge=10.0, le=900.0)
+    # Invocations running at the same time in one API instance; more get 429.
+    max_concurrent_invocations: int = Field(default=4, ge=1, le=64)
 
 
 def load_config(

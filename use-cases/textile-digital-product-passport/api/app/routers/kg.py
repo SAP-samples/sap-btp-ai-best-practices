@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import logging
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,6 +26,10 @@ from fastapi.responses import FileResponse, Response
 from ..kg.adapters import ExportBundleAdapter
 from ..kg.domain import ImportStatus, new_id
 from ..kg.hana import ImportConflictError
+from ..kg.export.service import ExportBusyError
+from ..kg.quality.service import QualityQueueFullError
+from ..kg.quality.consistency import verdict_consistency_warnings
+from ..kg.quality.schema import QualityReport
 from ..kg.uploads import (
     UploadTooLargeError,
     UploadValidationError,
@@ -64,12 +69,14 @@ from ..models.kg import (
     UsageSummaryResponse,
     UsageTimeseriesResponse,
 )
-from ..security import get_api_key
+from ..security import AuthenticatedUser, require_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1",
     tags=["knowledge-graph"],
-    dependencies=[Depends(get_api_key)],
+    dependencies=[Depends(require_user)],
 )
 
 
@@ -121,6 +128,38 @@ def _repository(request: Request) -> Any:
     return repository
 
 
+# Clock tolerance for as_of cutoffs (finding #25).
+AS_OF_FUTURE_TOLERANCE = timedelta(minutes=5)
+
+
+def checked_as_of(as_of: datetime | None = Query(default=None)) -> datetime | None:
+    """Return a historical cutoff that is not in the future.
+
+    A cutoff later than now (plus a small clock tolerance) would select
+    records dated in the future, for example a release scheduled but not yet
+    published (finding #25). Values without a time zone are read as UTC.
+
+    Args:
+        as_of: Optional ISO-8601 cutoff from the query string.
+
+    Returns:
+        The cutoff, or ``None``.
+
+    Raises:
+        HTTPException: 400 when the cutoff is in the future.
+    """
+
+    if as_of is None:
+        return None
+    aware = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=timezone.utc)
+    if aware > datetime.now(timezone.utc) + AS_OF_FUTURE_TOLERANCE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="as_of must not be in the future",
+        )
+    return as_of
+
+
 def _not_found(resource: str, identifier: str) -> HTTPException:
     """Build a consistent not-found response without exposing backend details."""
 
@@ -128,6 +167,49 @@ def _not_found(resource: str, identifier: str) -> HTTPException:
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"{resource} '{identifier}' was not found",
     )
+
+
+def _require_owner(
+    job: dict[str, Any], user: AuthenticatedUser, resource: str, identifier: str
+) -> dict[str, Any]:
+    """Return a job only to the user who requested it.
+
+    Jobs (imports, batch exports, quality reports) store ``requested_by``.
+    Another user's job, or one created before owners were recorded, answers
+    404 exactly like an unknown id, so ids cannot be probed. In the public
+    showcase every visitor is the fixed user ``public`` and shares the jobs.
+
+    Args:
+        job: Job row from the repository.
+        user: Validated caller.
+        resource: Resource label for the 404 message.
+        identifier: Requested id for the 404 message.
+
+    Returns:
+        ``job`` unchanged when the caller owns it.
+
+    Raises:
+        HTTPException: 404 when the caller does not own the job.
+    """
+
+    if job.get("requested_by") != user.user_id:
+        raise _not_found(resource, identifier)
+    return job
+
+
+def _audit(action: str, user: AuthenticatedUser, **fields: object) -> None:
+    """Log one ``security_event`` line for a state-changing call.
+
+    Only ids and counts are logged, never request bodies, values or tokens.
+
+    Args:
+        action: Short action name, e.g. ``import_started``.
+        user: Validated caller.
+        **fields: Extra ``key=value`` pairs (ids, counts).
+    """
+
+    extra = " ".join(f"{key}={value}" for key, value in fields.items())
+    logger.info("security_event action=%s user=%s %s", action, user.user_id, extra)
 
 
 @router.post(
@@ -141,8 +223,13 @@ async def create_import(
     contract_file: list[UploadFile] = File(...),
     preferred_files: list[UploadFile] = File(...),
     alternative_files: list[UploadFile] = File(...),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> ImportResponse:
-    """Stage a multipart export bundle and queue its background import."""
+    """Stage a multipart export bundle and queue its background import.
+
+    The job is attributed to the caller (``REQUESTED_BY``); only that user can
+    read its progress and diagnostics.
+    """
 
     backend = _backend(request)
     import_id = new_id()
@@ -187,6 +274,7 @@ async def create_import(
             adapter="multipart_exports",
             import_id=import_id,
             manifest=staged.manifest,
+            requested_by=user.user_id,
         )
     except ImportConflictError as error:
         cleanup_staged_upload(import_id)
@@ -197,19 +285,26 @@ async def create_import(
     except Exception:
         cleanup_staged_upload(import_id)
         raise
+    _audit("import_started", user, import_id=job["import_id"])
     background_tasks.add_task(backend.run_import, job["import_id"])
     return ImportResponse.model_validate(job)
 
 
 @router.get("/imports/{import_id}", response_model=ImportResponse)
-async def get_import(request: Request, import_id: str) -> ImportResponse:
-    """Return durable progress and bounded diagnostics for one import."""
+async def get_import(
+    request: Request,
+    import_id: str,
+    user: AuthenticatedUser = Depends(require_user),
+) -> ImportResponse:
+    """Return durable progress and bounded diagnostics for one of the caller's imports."""
 
     try:
         job = await run_in_threadpool(_backend(request).get_import, import_id)
     except KeyError as error:
         raise _not_found("Import", import_id) from error
-    return ImportResponse.model_validate(job)
+    return ImportResponse.model_validate(
+        _require_owner(job, user, "Import", import_id)
+    )
 
 
 @router.get("/products/resolve", response_model=ProductResolutionResponse)
@@ -365,6 +460,7 @@ async def get_field_authority(request: Request) -> FieldAuthorityListResponse:
 async def put_field_authority(
     request: Request,
     body: FieldAuthorityEditRequest,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> FieldAuthorityUpdateResponse:
     """Persist authoritative-source edits for one or more fields.
 
@@ -377,12 +473,14 @@ async def put_field_authority(
         result = await run_in_threadpool(
             _backend(request).reads.set_field_authority,
             body.edits,
+            updated_by=user.user_id,
         )
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
         ) from error
+    _audit("field_authority_updated", user, fields=",".join(sorted(body.edits)))
     return FieldAuthorityUpdateResponse.model_validate(result.data)
 
 
@@ -390,6 +488,7 @@ async def put_field_authority(
 async def put_field_criticality(
     request: Request,
     body: FieldCriticalityEditRequest,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> FieldAuthorityUpdateResponse:
     """Persist criticality edits for one or more fields.
 
@@ -402,12 +501,14 @@ async def put_field_criticality(
         result = await run_in_threadpool(
             _backend(request).reads.set_field_criticality,
             body.edits,
+            updated_by=user.user_id,
         )
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
         ) from error
+    _audit("field_criticality_updated", user, fields=",".join(sorted(body.edits)))
     return FieldAuthorityUpdateResponse.model_validate(result.data)
 
 
@@ -417,6 +518,7 @@ async def put_field_criticality(
 async def put_field_not_applicable(
     request: Request,
     body: FieldNotApplicableEditRequest,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> FieldAuthorityUpdateResponse:
     """Persist "empty value is not applicable" edits for one or more fields.
 
@@ -429,12 +531,14 @@ async def put_field_not_applicable(
         result = await run_in_threadpool(
             _backend(request).reads.set_field_not_applicable,
             body.edits,
+            updated_by=user.user_id,
         )
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
         ) from error
+    _audit("field_not_applicable_updated", user, fields=",".join(sorted(body.edits)))
     return FieldAuthorityUpdateResponse.model_validate(result.data)
 
 
@@ -444,7 +548,7 @@ async def get_dpp(
     model_id: str,
     view: EvidenceView = Query(default="current"),
     variant_id: str | None = Query(default=None),
-    as_of: datetime | None = Query(default=None),
+    as_of: datetime | None = Depends(checked_as_of),
 ) -> DppResponse:
     """Return a temporal DPP projection for a model and optional variant."""
 
@@ -458,6 +562,11 @@ async def get_dpp(
         )
     except KeyError as error:
         raise _not_found("DPP", model_id) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from error
     return DppResponse.model_validate(result)
 
 
@@ -495,7 +604,7 @@ async def export_dpp(
     model_id: str,
     view: ReadinessView = Query(default="authoritative"),
     variant_id: str | None = Query(default=None),
-    as_of: datetime | None = Query(default=None),
+    as_of: datetime | None = Depends(checked_as_of),
     envelope: bool = Query(default=False),
     include_missing: bool = Query(default=False),
     download: bool = Query(default=False),
@@ -551,6 +660,7 @@ async def create_batch_export(
     request: Request,
     background_tasks: BackgroundTasks,
     body: ExportBatchRequest,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> ExportBatchJobResponse:
     """Queue a background job that zips many product DPPs for download.
 
@@ -560,7 +670,10 @@ async def create_batch_export(
     ``GET /dpp/export-batch/{job_id}/download`` once it reports ``SUCCEEDED``.
     """
 
-    selected = [code.strip() for code in (body.model_ids or []) if code.strip()]
+    # Trimmed and de-duplicated in request order (finding #40).
+    selected = list(
+        dict.fromkeys(code.strip() for code in (body.model_ids or []) if code.strip())
+    )
     if not body.all_products and not selected:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -569,12 +682,27 @@ async def create_batch_export(
     # An explicit selection wins; whole-database export passes None to the job.
     model_ids = None if body.all_products else selected
     ebackend = _export_backend(request)
+    try:
+        await run_in_threadpool(ebackend.check_capacity)
+    except ExportBusyError as error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(error),
+            headers={"Retry-After": "30"},
+        ) from error
     job = await run_in_threadpool(
         ebackend.create_export_job,
         view=body.view,
         envelope=body.envelope,
         include_missing=body.include_missing,
         model_ids=model_ids,
+        requested_by=user.user_id,
+    )
+    _audit(
+        "batch_export_started",
+        user,
+        job_id=job["job_id"],
+        products="all" if model_ids is None else len(model_ids),
     )
     background_tasks.add_task(ebackend.run_export_zip, job["job_id"])
     return ExportBatchJobResponse.model_validate(job)
@@ -583,8 +711,12 @@ async def create_batch_export(
 @router.get(
     "/dpp/export-batch/{job_id}", response_model=ExportBatchJobResponse
 )
-async def get_batch_export(request: Request, job_id: str) -> ExportBatchJobResponse:
-    """Return durable status and progress for one batch-export job."""
+async def get_batch_export(
+    request: Request,
+    job_id: str,
+    user: AuthenticatedUser = Depends(require_user),
+) -> ExportBatchJobResponse:
+    """Return durable status and progress for one of the caller's batch exports."""
 
     try:
         job = await run_in_threadpool(
@@ -592,12 +724,18 @@ async def get_batch_export(request: Request, job_id: str) -> ExportBatchJobRespo
         )
     except KeyError as error:
         raise _not_found("Batch export job", job_id) from error
-    return ExportBatchJobResponse.model_validate(job)
+    return ExportBatchJobResponse.model_validate(
+        _require_owner(job, user, "Batch export job", job_id)
+    )
 
 
 @router.get("/dpp/export-batch/{job_id}/download")
-async def download_batch_export(request: Request, job_id: str) -> FileResponse:
-    """Stream the generated zip archive for a completed batch-export job."""
+async def download_batch_export(
+    request: Request,
+    job_id: str,
+    user: AuthenticatedUser = Depends(require_user),
+) -> FileResponse:
+    """Stream the zip archive of one of the caller's completed batch exports."""
 
     try:
         job = await run_in_threadpool(
@@ -605,6 +743,7 @@ async def download_batch_export(request: Request, job_id: str) -> FileResponse:
         )
     except KeyError as error:
         raise _not_found("Batch export job", job_id) from error
+    _require_owner(job, user, "Batch export job", job_id)
     if job.get("status") != ImportStatus.SUCCEEDED.value:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -705,6 +844,7 @@ async def create_quality_report(
     request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(require_user),
 ) -> QualityJobResponse:
     """Stage a quality-report PDF and queue background extraction to a draft.
 
@@ -715,12 +855,22 @@ async def create_quality_report(
     """
 
     qbackend = _quality_backend(request)
+    try:
+        # Checked before staging so a full queue does not buffer the PDF.
+        await run_in_threadpool(qbackend.check_queue_capacity)
+    except QualityQueueFullError as error:
+        await file.close()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(error),
+            headers={"Retry-After": "30"},
+        ) from error
     job_id = new_id()
     try:
         staged = await stage_quality_pdf(
             job_id,
             file,
-            max_bytes=qbackend.settings.upload_max_bytes,
+            max_bytes=qbackend.settings.quality_pdf_max_bytes,
         )
     except UploadTooLargeError as error:
         raise HTTPException(
@@ -746,10 +896,12 @@ async def create_quality_report(
             pdf_sha256=staged.sha256,
             mime_type=staged.mime_type,
             job_id=job_id,
+            requested_by=user.user_id,
         )
     except Exception:
         cleanup_staged_quality_upload(job_id)
         raise
+    _audit("quality_report_uploaded", user, job_id=job["job_id"])
     background_tasks.add_task(
         qbackend.run_extract_to_draft,
         job["job_id"],
@@ -829,16 +981,39 @@ async def get_quality_report_observations(
 
 
 @router.get("/quality-reports/{job_id}", response_model=QualityJobResponse)
-async def get_quality_report(request: Request, job_id: str) -> QualityJobResponse:
-    """Return durable status and result for one quality-report ingestion job."""
+async def get_quality_report(
+    request: Request,
+    job_id: str,
+    user: AuthenticatedUser = Depends(require_user),
+) -> QualityJobResponse:
+    """Return status and result for one of the caller's quality-report jobs."""
+
+    job = await _owned_quality_job(_quality_backend(request), job_id, user)
+    return QualityJobResponse.model_validate(job)
+
+
+async def _owned_quality_job(
+    qbackend: Any, job_id: str, user: AuthenticatedUser
+) -> dict[str, Any]:
+    """Load a quality-report job and return it only to its requester.
+
+    Args:
+        qbackend: Quality-report backend.
+        job_id: Quality-report job id.
+        user: Validated caller.
+
+    Returns:
+        The job row.
+
+    Raises:
+        HTTPException: 404 when the job is unknown or owned by another user.
+    """
 
     try:
-        job = await run_in_threadpool(
-            _quality_backend(request).get_quality_job, job_id
-        )
+        job = await run_in_threadpool(qbackend.get_quality_job, job_id)
     except KeyError as error:
         raise _not_found("Quality report job", job_id) from error
-    return QualityJobResponse.model_validate(job)
+    return _require_owner(job, user, "Quality report job", job_id)
 
 
 def _draft_view(job: dict[str, Any]) -> dict[str, Any]:
@@ -861,23 +1036,40 @@ def _draft_view(job: dict[str, Any]) -> dict[str, Any]:
         ],
         "product_resolved": job.get("product_resolved", False),
         "finding": job.get("finding"),
+        "review_warnings": _review_warnings(job.get("extracted_report")),
     }
+
+
+def _review_warnings(extracted: Any) -> list[str]:
+    """Return verdict-consistency warnings for a stored draft (finding #9).
+
+    Args:
+        extracted: The job's extracted report JSON, if any.
+
+    Returns:
+        Warnings for the reviewer; empty when the draft is missing or invalid.
+    """
+
+    if not extracted:
+        return []
+    try:
+        report = QualityReport.model_validate(extracted)
+    except ValueError:
+        return []
+    return verdict_consistency_warnings(report)
 
 
 @router.get(
     "/quality-reports/{job_id}/draft", response_model=QualityDraftResponse
 )
 async def get_quality_draft(
-    request: Request, job_id: str
+    request: Request,
+    job_id: str,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> QualityDraftResponse:
     """Return the extracted draft (detected codes + resolved products)."""
 
-    try:
-        job = await run_in_threadpool(
-            _quality_backend(request).get_quality_job, job_id
-        )
-    except KeyError as error:
-        raise _not_found("Quality report job", job_id) from error
+    job = await _owned_quality_job(_quality_backend(request), job_id, user)
     return QualityDraftResponse.model_validate(_draft_view(job))
 
 
@@ -888,15 +1080,19 @@ async def override_quality_draft(
     request: Request,
     job_id: str,
     payload: QualityOverrideRequest,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> QualityDraftResponse:
     """Apply reviewer corrections to a draft and re-resolve products.
 
-    Only permitted while the job is awaiting review (409 otherwise).
+    Only permitted while the job is awaiting review (409 otherwise) and only
+    for the user who uploaded the report (404 otherwise).
     """
 
+    qbackend = _quality_backend(request)
+    await _owned_quality_job(qbackend, job_id, user)
     try:
         job = await run_in_threadpool(
-            _quality_backend(request).override_quality_draft,
+            qbackend.override_quality_draft,
             job_id,
             report_number=payload.report_number,
             material_ids=payload.material_ids,
@@ -908,6 +1104,7 @@ async def override_quality_draft(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(error),
         ) from error
+    _audit("quality_draft_overridden", user, job_id=job_id)
     return QualityDraftResponse.model_validate(_draft_view(job))
 
 
@@ -920,19 +1117,24 @@ async def confirm_quality_report(
     request: Request,
     background_tasks: BackgroundTasks,
     job_id: str,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> QualityJobResponse:
-    """Confirm a reviewed draft and queue its commit into the knowledge graph."""
+    """Confirm a reviewed draft and queue its commit into the knowledge graph.
+
+    The decision is recorded as ``REVIEWED_BY`` / ``REVIEWED_AT``.
+    """
 
     qbackend = _quality_backend(request)
-    try:
-        job = await run_in_threadpool(qbackend.get_quality_job, job_id)
-    except KeyError as error:
-        raise _not_found("Quality report job", job_id) from error
+    job = await _owned_quality_job(qbackend, job_id, user)
     if job["status"] != "AWAITING_REVIEW":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Job {job_id} is not awaiting review (status {job['status']})",
         )
+    await run_in_threadpool(
+        qbackend.repository.record_quality_review, job_id, user.user_id
+    )
+    _audit("quality_report_confirmed", user, job_id=job_id)
     background_tasks.add_task(qbackend.run_commit, job_id)
     return QualityJobResponse.model_validate(job)
 
@@ -941,15 +1143,17 @@ async def confirm_quality_report(
     "/quality-reports/{job_id}/reject", response_model=QualityJobResponse
 )
 async def reject_quality_report(
-    request: Request, job_id: str
+    request: Request,
+    job_id: str,
+    user: AuthenticatedUser = Depends(require_user),
 ) -> QualityJobResponse:
-    """Reject a reviewed draft, discarding it without touching the graph."""
+    """Reject a reviewed draft, discarding it without touching the graph.
+
+    The decision is recorded as ``REVIEWED_BY`` / ``REVIEWED_AT``.
+    """
 
     qbackend = _quality_backend(request)
-    try:
-        job = await run_in_threadpool(qbackend.get_quality_job, job_id)
-    except KeyError as error:
-        raise _not_found("Quality report job", job_id) from error
+    job = await _owned_quality_job(qbackend, job_id, user)
     if job["status"] != "AWAITING_REVIEW":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -961,6 +1165,10 @@ async def reject_quality_report(
         ImportStatus.FAILED,
         error_message="Draft rejected by reviewer",
     )
+    await run_in_threadpool(
+        qbackend.repository.record_quality_review, job_id, user.user_id
+    )
+    _audit("quality_report_rejected", user, job_id=job_id)
     return QualityJobResponse.model_validate(
         await run_in_threadpool(qbackend.get_quality_job, job_id)
     )
@@ -987,10 +1195,13 @@ async def get_usage_summary(
 
 
 @router.delete("/usage", status_code=status.HTTP_204_NO_CONTENT)
-async def reset_usage(request: Request) -> Response:
+async def reset_usage(
+    request: Request, user: AuthenticatedUser = Depends(require_user)
+) -> Response:
     """Permanently clear the HANA-backed token-usage dashboard history."""
 
     await run_in_threadpool(_repository(request).clear_usage)
+    _audit("usage_history_cleared", user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

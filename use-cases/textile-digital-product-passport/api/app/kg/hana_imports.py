@@ -10,7 +10,8 @@ from typing import Any, Iterator, Sequence
 
 from hdbcli import dbapi
 
-from app.config import Settings
+from app.config import Settings, optional_schema_name
+from app.integrations.service_bindings import HANACredentials, get_hana_credentials
 from app.kg.field_authority import SEED as FIELD_AUTHORITY_SEED
 from app.kg.field_authority import SUPERSEDED_SEED as FIELD_AUTHORITY_SUPERSEDED
 from app.kg.field_criticality import default_seed as field_criticality_seed
@@ -37,7 +38,7 @@ from app.kg.hana_schema import (
 
 logger = logging.getLogger(__name__)
 
-# (host, user, schema) combinations whose HANA_SCHEMA was already checked or created in
+# (host, user, schema) combinations whose binding schema was already checked or created in
 # this process, so the existence check runs once and not on every connection.
 _ENSURED_SCHEMAS: set[tuple[str | None, str | None, str]] = set()
 
@@ -63,45 +64,66 @@ class ImportRepository:
         """Open one explicit-transaction HANA connection.
 
         Every HANA access of the application (SQL and SPARQL) goes through this
-        method. When ``settings.hana_schema`` is set, the connection works in that
-        schema instead of the login user's own one: the schema is created on the
-        first connection of the process if it does not exist, and ``SET SCHEMA``
+        method. Host, port, user, password and the optional application schema
+        come from the ``hana`` service binding (Cloud Foundry ``VCAP_SERVICES``
+        or the local ``vcap-local.json``, see docs/service-bindings.md). TLS and
+        server-certificate validation are always on; the binding's optional
+        ``certificate`` (PEM) is used as the trust store.
+
+        When the binding has a ``schema``, the connection works in that schema
+        instead of the login user's own one: the schema is created on the first
+        connection of the process if it does not exist, and ``SET SCHEMA``
         selects it on every connection, so unqualified table names resolve there.
 
         Yields:
             Active hdbcli connection.
 
         Raises:
-            RuntimeError: If credentials are incomplete.
+            BindingConfigurationError: HANA is not bound or the binding is
+                invalid (the message never contains credential values).
+            ValueError: The binding's schema is not a plain identifier.
         """
 
-        if not self.settings.hana_configured:
-            raise RuntimeError("HANA credentials are not configured")
+        credentials = get_hana_credentials()
+        schema = optional_schema_name(credentials.schema)
+        tls_options: dict[str, object] = {
+            "encrypt": True,
+            "sslValidateCertificate": True,
+        }
+        if credentials.certificate:
+            tls_options["sslTrustStore"] = credentials.certificate
         connection = dbapi.connect(
-            address=self.settings.hana_address,
-            port=self.settings.hana_port,
-            user=self.settings.hana_user,
-            password=self.settings.hana_password,
-            encrypt=self.settings.hana_encrypt,
+            address=credentials.host,
+            port=credentials.port,
+            user=credentials.user,
+            password=credentials.password,
+            **tls_options,
         )
         try:
-            if self.settings.hana_schema:
-                self._select_schema(connection, self.settings.hana_schema)
+            if schema:
+                self._select_schema(connection, schema, credentials)
             yield connection
         finally:
             connection.close()
 
-    def _select_schema(self, connection: dbapi.Connection, schema: str) -> None:
+    def _select_schema(
+        self,
+        connection: dbapi.Connection,
+        schema: str,
+        credentials: HANACredentials,
+    ) -> None:
         """Create the configured schema once per process if needed, then select it.
 
         Args:
             connection: Freshly opened connection.
             schema: Validated schema name (plain identifier, see ``app.config``).
+            credentials: Binding credentials of ``connection``; host and user
+                key the per-process "schema already ensured" cache.
         """
 
         cursor = connection.cursor()
         try:
-            key = (self.settings.hana_address, self.settings.hana_user, schema)
+            key = (credentials.host, credentials.user, schema)
             if key not in _ENSURED_SCHEMAS:
                 cursor.execute(
                     "SELECT COUNT(*) FROM SCHEMAS WHERE SCHEMA_NAME = ?", (schema,)
@@ -369,6 +391,7 @@ class ImportRepository:
         input_kind: str,
         source_root: str,
         manifest: Sequence[dict[str, Any]] = (),
+        requested_by: str | None = None,
     ) -> dict[str, Any]:
         """Persist a queued full-import job.
 
@@ -378,6 +401,9 @@ class ImportRepository:
             input_kind: Transport kind such as ``multipart`` or ``filesystem``.
             source_root: Server-local bundle root used only by the worker.
             manifest: Uploaded file metadata retained after temporary cleanup.
+            requested_by: User id that requested the job (XSUAA logon name,
+                ``local-developer``, ``public`` or ``cli``); used for the
+                owner check on reads and for audit attribution.
 
         Returns:
             Created import row.
@@ -408,10 +434,10 @@ class ImportRepository:
                 cursor.execute(
                     """
                     INSERT INTO "DPP_KG_IMPORT_RUN"
-                      ("IMPORT_ID", "ADAPTER", "STATUS")
-                    VALUES (?, ?, ?)
+                      ("IMPORT_ID", "ADAPTER", "STATUS", "REQUESTED_BY")
+                    VALUES (?, ?, ?, ?)
                     """,
-                    (import_id, adapter, ImportStatus.QUEUED.value),
+                    (import_id, adapter, ImportStatus.QUEUED.value, requested_by),
                 )
                 cursor.execute(
                     """
@@ -1024,7 +1050,7 @@ class ImportRepository:
                            "SOURCE_COUNT", "RECORD_COUNT", "ASSERTION_COUNT",
                            "IS_ACTIVE_RELEASE", "ONTOLOGY_GRAPH_IRI",
                            "DATA_GRAPH_IRI", "PROVENANCE_GRAPH_IRI",
-                           "ERROR_MESSAGE"
+                           "ERROR_MESSAGE", "REQUESTED_BY"
                     FROM "DPP_KG_IMPORT_RUN"
                     WHERE "IMPORT_ID" = ?
                     """,

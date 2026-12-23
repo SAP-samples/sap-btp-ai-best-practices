@@ -273,7 +273,15 @@ def compute(
             }
         )
 
-    critical_total = len(critical_ids)
+    # Only critical ids the contract defines count (finding #29): an id that
+    # is not a contract field can never be filled, so it must not turn every
+    # product into "not ready". Settings edits are validated against the
+    # contract as well (read_service.validated_field_edits).
+    contract_ids = {
+        str(contract.get("field_id", "")).strip().upper()
+        for contract in dpp_result.get("fields", []) or []
+    }
+    critical_total = len(critical_ids & contract_ids)
     critical_gaps = critical_total - critical_present
     return ReadinessResult(
         is_ready=critical_total > 0 and critical_gaps == 0,

@@ -188,7 +188,7 @@ def _ingest_quality(pdf_path: Path) -> int:
     if not pdf_path.is_file():
         raise SystemExit(f"PDF not found: {pdf_path}")
 
-    from gen_ai_hub.proxy.native.openai import AsyncOpenAI
+    from app.integrations.ai_core import create_async_openai_client
 
     settings = get_settings()
     repository = HanaRepository(settings)
@@ -197,7 +197,7 @@ def _ingest_quality(pdf_path: Path) -> int:
     async def run_and_close() -> dict:
         """Run the sync worker off-loop and close its client on the owning loop."""
 
-        llm_client = AsyncOpenAI()
+        llm_client = create_async_openai_client()
         backend = QualityBackend(settings, repository, llm_client)
         job = backend.create_quality_job(
             pdf_filename=pdf_path.name,

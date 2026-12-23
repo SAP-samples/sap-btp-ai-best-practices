@@ -1,45 +1,60 @@
-const BUILD_ENV = import.meta.env || {};
-export const API_BASE_URL = (BUILD_ENV.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
-export const API_KEY = BUILD_ENV.VITE_API_KEY;
+/**
+ * DPP cockpit API: named wrappers over the FastAPI /api/v1 surface.
+ *
+ * Every call goes through src/services/api-client.js, which handles sign-in
+ * (no credential in the browser: the SAP Application Router adds the user's
+ * JWT), CSRF tokens on writes, public-showcase tickets and 401 session-expiry
+ * notifications. See docs/user-authentication.md and docs/public-access.md.
+ */
 
-// General Request function to the API
-export async function request(endpoint, method = "GET", body = null, headers = {}) {
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      "X-API-Key": API_KEY,
-      ...headers
-    },
-    body: body ? JSON.stringify(body) : null
-  });
+import {
+  API_BASE_URL,
+  csrfFetch,
+  request,
+  requestFormData,
+  streamNDJSON
+} from "./api-client.js";
 
-  if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
-  }
+export { API_BASE_URL, request, streamNDJSON };
 
-  if (response.status === 204) return null;
-  return response.json();
+/**
+ * Multipart POST (file upload). The browser sets the multipart boundary
+ * itself, so no Content-Type header is forced.
+ *
+ * @param {string} endpoint API endpoint path.
+ * @param {FormData} formData Multipart payload.
+ * @param {object} [headers] Extra request headers.
+ * @returns {Promise<object>} Parsed JSON response.
+ */
+export function postMultipart(endpoint, formData, headers = {}) {
+  return requestFormData(endpoint, "POST", formData, headers);
 }
 
-// Multipart POST (file upload). Unlike request(), it does NOT set
-// Content-Type: the browser sets the multipart boundary itself. The API key
-// header is still sent.
-export async function postMultipart(endpoint, formData, headers = {}) {
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    method: "POST",
-    headers: {
-      "X-API-Key": API_KEY,
-      ...headers
-    },
-    body: formData
-  });
-
+/**
+ * Fetch an attachment and save it under the server-provided filename.
+ *
+ * @param {string} endpoint API endpoint path returning an attachment.
+ * @param {string} fallbackName Filename used when the response names none.
+ * @returns {Promise<void>}
+ * @throws {Error} With `status` for non-2xx responses.
+ */
+async function saveAttachment(endpoint, fallbackName) {
+  const response = await csrfFetch(`${API_BASE_URL}${endpoint}`, { method: "GET" });
   if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
+    const error = new Error(`Download failed with HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
   }
-
-  return response.json();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || fallbackName;
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 // Build a query string from an object, skipping null/undefined/empty values.
@@ -89,16 +104,16 @@ export const exportDpp = (modelId, { view, variantId, envelope, includeMissing }
     })}`
   );
 /**
- * Download a DPP JSON attachment through an authenticated fetch.
+ * Download a DPP JSON attachment.
  *
- * Direct navigation cannot send the required X-API-Key header. Fetching the
- * blob first preserves API authentication and the server-provided filename.
+ * Fetched (not navigated) so the call goes through the API client like every
+ * other request, keeping the server-provided filename.
  *
  * @param {string} modelId Product model identifier.
  * @param {{view?:string, variantId?:string, envelope?:boolean, includeMissing?:boolean}} options
  * @returns {Promise<void>}
  */
-export async function downloadDpp(
+export function downloadDpp(
   modelId,
   { view, variantId, envelope, includeMissing } = {}
 ) {
@@ -109,24 +124,7 @@ export async function downloadDpp(
     include_missing: includeMissing,
     download: true
   })}`;
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    headers: { "X-API-Key": API_KEY }
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
-  }
-
-  const disposition = response.headers.get("Content-Disposition") || "";
-  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] ||
-    `dpp-${modelId}.json`;
-  const url = URL.createObjectURL(await response.blob());
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  return saveAttachment(endpoint, `dpp-${modelId}.json`);
 }
 
 // Batch DPP export (start job -> poll -> download zip)
@@ -135,33 +133,16 @@ export const startBatchExport = (body) =>
 export const getBatchExportJob = (jobId) =>
   request(`/api/v1/dpp/export-batch/${encodeURIComponent(jobId)}`);
 /**
- * Download a completed batch-export zip through an authenticated fetch.
- *
- * Mirrors downloadDpp(): fetches the blob with the X-API-Key header (direct
- * navigation cannot send it) and preserves the server-provided filename.
+ * Download a completed batch-export zip, keeping the server-provided filename.
  *
  * @param {string} jobId Batch-export job identifier.
  * @returns {Promise<void>}
  */
-export async function downloadBatchExport(jobId) {
-  const endpoint = `/api/v1/dpp/export-batch/${encodeURIComponent(jobId)}/download`;
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    headers: { "X-API-Key": API_KEY }
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
-  }
-  const disposition = response.headers.get("Content-Disposition") || "";
-  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] ||
-    `dpp-export-${jobId}.zip`;
-  const url = URL.createObjectURL(await response.blob());
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+export function downloadBatchExport(jobId) {
+  return saveAttachment(
+    `/api/v1/dpp/export-batch/${encodeURIComponent(jobId)}/download`,
+    `dpp-export-${jobId}.zip`
+  );
 }
 
 // Quality ingest (draft -> review -> confirm)
@@ -225,57 +206,14 @@ export const resetUsage = () => request("/api/v1/usage", "DELETE");
 // KG agent (context-aware sidebar chat)
 export const invokeAgent = (body) =>
   request("/api/v1/kg-agent/invocations", "POST", body);
-// DELETE returns 204 (no body), so bypass request()'s JSON parse.
+/**
+ * Delete one of the caller's agent conversation contexts (HTTP 204).
+ *
+ * @param {string} contextId Conversation UUID.
+ * @returns {Promise<null>} Resolves when the context is gone.
+ */
 export const deleteAgentContext = (contextId) =>
-  fetch(`${API_BASE_URL}/api/v1/kg-agent/contexts/${encodeURIComponent(contextId)}`, {
-    method: "DELETE",
-    headers: { "X-API-Key": API_KEY }
-  });
+  request(`/api/v1/kg-agent/contexts/${encodeURIComponent(contextId)}`, "DELETE");
 
-export async function streamNDJSON(endpoint, { method = "POST", body = null, headers = {}, onChunk } = {}) {
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      "X-API-Key": API_KEY,
-      ...headers
-    },
-    body: body ? JSON.stringify(body) : null
-  });
-
-  if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
-  }
-
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const obj = JSON.parse(trimmed);
-        if (onChunk) onChunk(obj);
-      } catch (e) {
-        console.error("Failed to parse NDJSON line:", line, e);
-      }
-    }
-  }
-
-  if (buffer.trim()) {
-    try {
-      const obj = JSON.parse(buffer.trim());
-      if (onChunk) onChunk(obj);
-    } catch (e) {
-      // ignore trailing partial
-    }
-  }
-}
+/** Return the signed-in user (`GET /api/me`) for the shell bar. */
+export const getCurrentUser = () => request("/api/me");

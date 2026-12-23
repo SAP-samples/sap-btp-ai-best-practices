@@ -1,0 +1,19 @@
+{
+  "welcomeFile": "/portfolio",
+  "authenticationMethod": "none",
+  "routes": [
+    {
+      "source": "^/api/(.*)$",
+      "target": "/api/$1",
+      "destination": "textile-dpp-api",
+      "authenticationType": "none",
+      "csrfProtection": false
+    },
+    {
+      "source": "^/(?!api(?:/|$)|docs(?:/|$)|redoc(?:/|$)|openapi[.]json$)(.*)$",
+      "target": "/$1",
+      "localDir": "resources",
+      "authenticationType": "none"
+    }
+  ]
+}

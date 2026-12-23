@@ -1,0 +1,97 @@
+---
+# PUBLIC showcase deployment of the Textile Digital Product Passport cockpit:
+# NO sign-in. Deploy with: ./deploy.sh public   (see docs/public-access.md)
+#
+# Decisions recorded in docs/public-access.md:
+#   - full parity: anonymous visitors can call every operation of the private
+#     app, including KG imports, settings changes, quality-report uploads and
+#     confirmations, batch exports, the agent (AI Core cost) and usage reset;
+#   - same HANA binding as the private deployment (shared data);
+#   - this deployment keeps the default app names and URL (textile-dpp,
+#     textile-dpp-api); the private one uses the "-private" suffix.
+#
+# Three layers keep credentials out of the browser and the API closed to
+# direct calls: single-use tickets (approuter/public-guard.js), the proxy
+# credential added by the router (approuter/public-proxy.js, binding
+# textile-dpp-public-proxy) and the API allowlist (api/app/public_access.py).
+# They do not authenticate people: stop both apps after demos
+#   cf stop textile-dpp-api && cf stop textile-dpp
+#
+# No credential is stored in this file or passed as a variable (see
+# manifest.yaml and docs/service-bindings.md).
+applications:
+  - name: textile-dpp-api
+    path: api
+    stack: cflinuxfs5
+    buildpack: python_buildpack
+    command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    memory: 512M
+    disk_quota: 2G
+    health-check-type: http
+    health-check-http-endpoint: /api/health
+    routes:
+      - route: textile-dpp-api.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - name: ((aicore_instance))
+        binding_name: aicore
+      - textile-dpp-hana
+      - textile-dpp-usage-salt
+      # Proxy credential checked by api/app/public_access.py; startup fails
+      # without it, so the public API never runs unprotected.
+      - textile-dpp-public-proxy
+      - Cloud Logging
+    env:
+      APP_ENV: production
+      # Fixed user "public" for every visitor; PublicAccess middleware on.
+      AUTH_MODE: public
+      ALLOWED_ORIGIN: https://textile-dpp.cfapps.eu10-005.hana.ondemand.com
+      AICORE_RESOURCE_GROUP: ((aicore_resource_group))
+      # Same non-secret settings as the private API (manifest.yaml).
+      DOCUMENT_PROCESSING_MODEL: "gpt-6.1-sol"
+      KG_BASE_IRI: "urn:dpp:kg:"
+      DPP_UPLOAD_MAX_BYTES: "52428800"
+      QUALITY_PDF_MAX_BYTES: "15728640"
+      KG_AGENT_PROVIDER: ""
+      KG_AGENT_MODEL: ""
+      KG_AGENT_FALLBACK_PROVIDER: ""
+      KG_AGENT_FALLBACK_MODEL: ""
+      KG_SPARQL_ROW_LIMIT: "100"
+      KG_SPARQL_BATCH_SIZE: "400"
+      KG_SPARQL_TIMEOUT_SECONDS: "60"
+  - name: textile-dpp
+    path: approuter
+    stack: cflinuxfs5
+    buildpack: nodejs_buildpack
+    command: npm start
+    memory: 256M
+    # Tickets and rate limits live in memory: keep ONE instance.
+    instances: 1
+    routes:
+      - route: textile-dpp.cfapps.eu10-005.hana.ondemand.com
+    services:
+      - textile-dpp-public-proxy
+    env:
+      # Routes without sign-in (approuter/xs-app.public.json); start.js then
+      # installs public-guard.js and public-proxy.js.
+      XS_APP_CONFIG: xs-app.public.json
+      PUBLIC_UI_ORIGIN: https://textile-dpp.cfapps.eu10-005.hana.ondemand.com
+      # No user JWT exists; public-proxy.js adds the proxy credential instead.
+      destinations: >
+        [{"name": "textile-dpp-api",
+          "url": "https://textile-dpp-api.cfapps.eu10-005.hana.ondemand.com",
+          "forwardAuthToken": false,
+          "timeout": 900000}]
+      SESSION_TIMEOUT: 30
+      INCOMING_CONNECTION_TIMEOUT: 900000
+      # Browser security headers on every response (docs/browser-hardening.md).
+      # CSP: scripts only from this origin; inline styles are needed by UI5
+      # Web Components; the "72" font comes from cdn.jsdelivr.net. The
+      # Referrer-Policy must keep the same-origin Origin header on writes
+      # (public-guard.js checks it), so "same-origin", not "no-referrer".
+      httpHeaders: >
+        [{"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: https://cdn.jsdelivr.net; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"},
+         {"Strict-Transport-Security": "max-age=31536000; includeSubDomains"},
+         {"X-Content-Type-Options": "nosniff"},
+         {"X-Frame-Options": "DENY"},
+         {"Referrer-Policy": "same-origin"},
+         {"Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()"}]

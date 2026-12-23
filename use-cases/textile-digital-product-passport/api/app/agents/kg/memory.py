@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 from contextlib import AbstractContextManager
 from typing import Any, Callable, Protocol
 
@@ -11,6 +13,19 @@ from .config import MemorySettings
 
 Conversation = list[dict[str, str]]
 ConnectionFactory = Callable[[], AbstractContextManager[Any]]
+
+logger = logging.getLogger(__name__)
+
+# Minimum time between two retention purges triggered by saves.
+PURGE_INTERVAL_SECONDS = 3600
+
+
+class ContextOwnershipError(LookupError):
+    """A conversation context exists but belongs to another user.
+
+    The API answers 404 for it, exactly like an unknown context, so a caller
+    cannot learn whether somebody else's context id exists.
+    """
 
 
 class ConversationStore(Protocol):
@@ -29,6 +44,15 @@ class ConversationStore(Protocol):
 
     def clear(self, context_id: str) -> None:
         """Delete one context when present."""
+
+    def bind_owner(self, context_id: str, owner_id: str) -> None:
+        """Claim a new context for ``owner_id`` or verify an existing owner."""
+
+    def owned_by(self, context_id: str, owner_id: str) -> bool:
+        """Return whether a stored context belongs to ``owner_id``."""
+
+    def purge_expired(self) -> int:
+        """Delete conversations older than the retention; return the count."""
 
     def close(self) -> None:
         """Release persistence resources."""
@@ -56,6 +80,19 @@ class NullConversationStore:
     def clear(self, context_id: str) -> None:
         """Clear nothing intentionally."""
 
+    def bind_owner(self, context_id: str, owner_id: str) -> None:
+        """Accept every owner because nothing is stored."""
+
+    def owned_by(self, context_id: str, owner_id: str) -> bool:
+        """Report every context as owned because nothing is stored."""
+
+        return True
+
+    def purge_expired(self) -> int:
+        """Delete nothing because nothing is stored."""
+
+        return 0
+
     def close(self) -> None:
         """Release no resources."""
 
@@ -79,6 +116,8 @@ class HanaConversationStore:
 
         self.table_name = settings.table_name
         self.max_messages = settings.max_messages
+        self.retention_days = settings.retention_days
+        self._last_purge = 0.0
         self._connection_factory = connection_factory
         self._ensure_schema = ensure_schema
         self._ready = False
@@ -167,6 +206,7 @@ class HanaConversationStore:
                 raise
             finally:
                 cursor.close()
+        self._purge_if_due()
 
     def clear(self, context_id: str) -> None:
         """Delete a context idempotently using a bound value."""
@@ -185,6 +225,121 @@ class HanaConversationStore:
                 raise
             finally:
                 cursor.close()
+
+    def bind_owner(self, context_id: str, owner_id: str) -> None:
+        """Claim a new context for a user, or verify the owner of an existing one.
+
+        A context id that is not stored yet is inserted with an empty history
+        and ``OWNER_ID = owner_id``, so later turns (``save`` only updates the
+        messages) stay bound to that user. A stored context with another owner,
+        or one written before owners were recorded (``OWNER_ID`` is NULL),
+        is refused.
+
+        Args:
+            context_id: Conversation UUID string.
+            owner_id: Validated user id of the caller.
+
+        Raises:
+            ContextOwnershipError: The context belongs to someone else.
+        """
+
+        self.ensure()
+        with self._connection_factory() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f'SELECT "OWNER_ID" FROM {self.quoted_table} '
+                    'WHERE "CONTEXT_ID" = ?',
+                    (context_id,),
+                )
+                row = cursor.fetchone()
+                if row is not None:
+                    if row[0] != owner_id:
+                        raise ContextOwnershipError(context_id)
+                    return
+                cursor.execute(
+                    f'INSERT INTO {self.quoted_table} '
+                    '("CONTEXT_ID", "MESSAGES", "OWNER_ID", "UPDATED_AT") '
+                    "VALUES (?, '[]', ?, CURRENT_UTCTIMESTAMP)",
+                    (context_id, owner_id),
+                )
+                connection.commit()
+            except ContextOwnershipError:
+                raise
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+
+    def owned_by(self, context_id: str, owner_id: str) -> bool:
+        """Return whether a stored context belongs to ``owner_id``.
+
+        Args:
+            context_id: Conversation UUID string.
+            owner_id: Validated user id of the caller.
+
+        Returns:
+            True when the context is stored with this owner, False when it is
+            absent or owned by somebody else.
+        """
+
+        self.ensure()
+        with self._connection_factory() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f'SELECT "OWNER_ID" FROM {self.quoted_table} '
+                    'WHERE "CONTEXT_ID" = ?',
+                    (context_id,),
+                )
+                row = cursor.fetchone()
+            finally:
+                cursor.close()
+        return row is not None and row[0] == owner_id
+
+    def purge_expired(self) -> int:
+        """Delete conversations not updated within ``retention_days``.
+
+        Called on API start and, at most once per ``PURGE_INTERVAL_SECONDS``,
+        after a save, so stored conversations (which may contain product data
+        and user questions) do not stay in HANA indefinitely (finding #23).
+
+        Returns:
+            Number of deleted conversations.
+        """
+
+        self.ensure()
+        self._last_purge = time.monotonic()
+        with self._connection_factory() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f'DELETE FROM {self.quoted_table} '
+                    'WHERE "UPDATED_AT" < ADD_DAYS(CURRENT_UTCTIMESTAMP, ?)',
+                    (-self.retention_days,),
+                )
+                deleted = max(cursor.rowcount or 0, 0)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        if deleted:
+            logger.info("Deleted %d conversation(s) older than %d days", deleted, self.retention_days)
+        return deleted
+
+    def _purge_if_due(self) -> None:
+        """Run :meth:`purge_expired` when the last purge is an interval ago."""
+
+        if time.monotonic() - self._last_purge < PURGE_INTERVAL_SECONDS:
+            return
+        try:
+            self.purge_expired()
+        except Exception:
+            # Retention must never fail a conversation turn.
+            logger.exception("Conversation retention purge failed")
 
     def close(self) -> None:
         """Release no resources because every operation is short-lived."""

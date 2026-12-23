@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, AsyncIterator, Literal
 
+from langgraph.errors import GraphRecursionError
+
 from .models import AgentInvocationContext, KGToolContext
 from .runtime import AgentRuntime
 
@@ -44,6 +46,18 @@ class AgentUnavailableError(RuntimeError):
     """Report an unavailable HANA, release, model, or runtime dependency."""
 
 
+class AgentBudgetExceededError(RuntimeError):
+    """Report an invocation that exceeded its time or step budget."""
+
+
+class AgentBusyError(RuntimeError):
+    """Report that every invocation slot of this instance is in use."""
+
+
+# Default number of invocations one service runs at the same time.
+DEFAULT_MAX_CONCURRENT_INVOCATIONS = 4
+
+
 class ContextConflictError(RuntimeError):
     """Report concurrent use of the same persisted conversation context."""
 
@@ -72,6 +86,7 @@ class KGAgentService:
         runtime: AgentRuntime,
         *,
         retrieval_strategy: Literal["api_first", "sparql_only"] = "api_first",
+        max_concurrent_invocations: int = DEFAULT_MAX_CONCURRENT_INVOCATIONS,
     ) -> None:
         """Initialize the service with existing KG and agent runtimes.
 
@@ -79,11 +94,15 @@ class KGAgentService:
             backend: Existing knowledge-graph backend and repository owner.
             runtime: Reusable skill-aware LangGraph runtime.
             retrieval_strategy: Server-owned production or benchmark tool mode.
+            max_concurrent_invocations: Invocations allowed at the same time;
+                a further one raises :class:`AgentBusyError` instead of
+                queueing (finding #12: bounded LLM cost and memory).
         """
 
         self.backend = backend
         self.runtime = runtime
         self.retrieval_strategy = retrieval_strategy
+        self._invocation_slots = asyncio.Semaphore(max(1, max_concurrent_invocations))
         self._active_contexts: set[str] = set()
         self._contexts_lock = asyncio.Lock()
 
@@ -97,6 +116,7 @@ class KGAgentService:
         user_id: str | None = None,
         client_host: str | None = None,
         correlation_id: str | None = None,
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
         """Run one grounded invocation and return its aggregated evidence.
 
@@ -108,6 +128,9 @@ class KGAgentService:
             user_id: Optional identity used only for hashed usage logging.
             client_host: Optional client identity for operational logging.
             correlation_id: Optional request correlation header.
+            owner_id: Validated user id of the caller. A new context is bound
+                to this user; an existing context of another user is refused.
+                ``None`` (internal callers such as benchmarks) skips the check.
 
         Returns:
             API-ready answer with context, evidence, and ordered steps. Evidence
@@ -117,10 +140,45 @@ class KGAgentService:
         Raises:
             NoSafeQueryError: The run failed after using every KG tool attempt
                 without one successful query.
+            ContextOwnershipError: ``context_id`` belongs to another user.
+            AgentBusyError: Every invocation slot of this instance is in use.
+            AgentBudgetExceededError: The run exceeded its step or time budget.
         """
+
+        # No await between the check and the acquire, so this cannot race.
+        if self._invocation_slots.locked():
+            raise AgentBusyError("The assistant is busy; try again in a moment.")
+        async with self._invocation_slots:
+            return await self._invoke(
+                message=message,
+                context_id=context_id,
+                subject=subject,
+                evidence_view=evidence_view,
+                user_id=user_id,
+                client_host=client_host,
+                correlation_id=correlation_id,
+                owner_id=owner_id,
+            )
+
+    async def _invoke(
+        self,
+        *,
+        message: str,
+        context_id: uuid.UUID | None,
+        subject: dict[str, str] | None,
+        evidence_view: str,
+        user_id: str | None,
+        client_host: str | None,
+        correlation_id: str | None,
+        owner_id: str | None,
+    ) -> dict[str, Any]:
+        """Run one invocation inside an acquired slot (see :meth:`invoke`)."""
 
         resolved_context = str(context_id or uuid.uuid4())
         async with self._claim_context(resolved_context):
+            store = self._conversation_store()
+            if owner_id is not None and store is not None:
+                await asyncio.to_thread(store.bind_owner, resolved_context, owner_id)
             active = await asyncio.to_thread(self.backend.repository.get_active_release)
             if active is None:
                 raise AgentUnavailableError("No active knowledge-graph release")
@@ -179,6 +237,15 @@ class KGAgentService:
                     invocation_context,
                     persist=False,
                 )
+            except (asyncio.TimeoutError, GraphRecursionError) as error:
+                logger.warning(
+                    "Knowledge-graph agent invocation exceeded its budget: %s",
+                    type(error).__name__,
+                )
+                raise AgentBudgetExceededError(
+                    "The question needed too many steps or too much time; "
+                    "ask a narrower question."
+                ) from error
             except Exception as error:
                 logger.exception("Knowledge-graph agent invocation failed")
                 if _is_ai_core_auth_error(error):
@@ -252,12 +319,39 @@ class KGAgentService:
                 "usage": usage,
             }
 
-    async def clear_context(self, context_id: uuid.UUID) -> None:
-        """Delete one conversation idempotently while rejecting concurrent use."""
+    async def clear_context(
+        self, context_id: uuid.UUID, owner_id: str | None = None
+    ) -> None:
+        """Delete one conversation idempotently while rejecting concurrent use.
+
+        Args:
+            context_id: Conversation UUID.
+            owner_id: Validated user id of the caller. A context of another
+                user is left untouched (the call still succeeds, so it reveals
+                nothing). ``None`` skips the check for internal callers.
+        """
 
         value = str(context_id)
         async with self._claim_context(value):
+            store = self._conversation_store()
+            if owner_id is not None and store is not None:
+                owned = await asyncio.to_thread(store.owned_by, value, owner_id)
+                if not owned:
+                    return
             await self.runtime.clear_context(value)
+
+    def _conversation_store(self) -> Any:
+        """Return the runtime's conversation store, or None when it has none.
+
+        Returns:
+            The store exposing ``bind_owner`` / ``owned_by``, or None for
+            runtimes without persistent memory.
+        """
+
+        store = getattr(self.runtime, "memory", None)
+        if store is None or not hasattr(store, "bind_owner"):
+            return None
+        return store
 
     async def aclose(self) -> None:
         """Close runtime-owned integration resources at application shutdown."""

@@ -12,7 +12,8 @@
  * and render the final answer (markdown) plus a collapsible evidence panel
  * (SPARQL, sources, per-step trace).
  */
-import { marked } from "marked";
+import DOMPurify from "dompurify";
+import { createAnswerRenderer } from "./safe-markdown.js";
 import { invokeAgent, deleteAgentContext } from "../services/api.js";
 import { buildEvidencePanelHtml, escapeHtml } from "./agent-evidence.js";
 
@@ -22,6 +23,9 @@ import "@ui5/webcomponents/dist/TextArea.js";
 import "@ui5/webcomponents/dist/BusyIndicator.js";
 import "@ui5/webcomponents/dist/Panel.js";
 import "@ui5/webcomponents/dist/Title.js";
+
+// Turns the assistant's Markdown answer into sanitized HTML (no scripts, images or unsafe links).
+const renderAnswer = createAnswerRenderer(DOMPurify);
 
 /**
  * Mount the chat into a container.
@@ -89,7 +93,8 @@ export function mountAgentChat(container, { getSubject = () => null, evidenceVie
     try {
       const result = await invokeAgent(body);
       contextId = result.context_id || contextId;
-      const answerHtml = marked.parse(result.answer || "_No grounded answer._");
+      // Model output: rendered as Markdown, then sanitized (safe-markdown.js).
+      const answerHtml = renderAnswer(result.answer || "_No grounded answer._");
       thinking.innerHTML = answerHtml + buildEvidencePanelHtml(result);
     } catch (error) {
       thinking.innerHTML = `<span class="agent-chat__error">Error: ${escapeHtml(error.message)}</span>`;

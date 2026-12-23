@@ -77,6 +77,13 @@ class ReadResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+# Minimum age of a portfolio snapshot before refresh=true rebuilds it.
+PORTFOLIO_REFRESH_COOLDOWN = timedelta(seconds=60)
+
+# Largest settings edit batch: one entry per DPP field (findings #29, #30).
+MAX_FIELD_EDITS = 96
+
+
 class KnowledgeGraphReadService:
     """Execute stable, validated KG reads without a model-generated query.
 
@@ -203,7 +210,7 @@ class KnowledgeGraphReadService:
         """
 
         model = _validate_model_id(model_id)
-        variant = _validate_variant_id(variant_id) if variant_id else None
+        variant = _validate_variant_of(model, variant_id) if variant_id else None
         selected_view = _validate_view(view)
         requested = _validate_field_requests(fields)
         dpp = self.backend.get_dpp(
@@ -509,7 +516,7 @@ class KnowledgeGraphReadService:
         """
 
         model = _validate_model_id(model_id)
-        variant = _validate_variant_id(variant_id) if variant_id else None
+        variant = _validate_variant_of(model, variant_id) if variant_id else None
         selected_view = _validate_view(view)
         config = self._effective_readiness_config()
         if selected_view == AUTHORITATIVE_VIEW:
@@ -605,7 +612,7 @@ class KnowledgeGraphReadService:
         """
 
         model = _validate_model_id(model_id)
-        variant = _validate_variant_id(variant_id) if variant_id else None
+        variant = _validate_variant_of(model, variant_id) if variant_id else None
         selected_view = _validate_view(view)
         if selected_view == AUTHORITATIVE_VIEW:
             dpp = self._authoritative_dpp(model_id=model, variant_id=variant)
@@ -659,7 +666,7 @@ class KnowledgeGraphReadService:
         """
 
         model = _validate_model_id(model_id)
-        variant = _validate_variant_id(variant_id) if variant_id else None
+        variant = _validate_variant_of(model, variant_id) if variant_id else None
         dpps = self.backend.get_dpp_views(
             model_id=model,
             views=_EVIDENCE_VIEWS,
@@ -813,19 +820,19 @@ class KnowledgeGraphReadService:
         """
 
         requested_at = datetime.now(timezone.utc)
+        # A forced refresh of a snapshot younger than the cooldown serves that
+        # snapshot, so callers cannot trigger rebuilds back to back (finding
+        # #33). Imports and settings changes clear the cache explicitly.
+        max_age = PORTFOLIO_REFRESH_COOLDOWN if refresh else self._portfolio_ttl
         cached = self._portfolio_cache.get(view)
-        if (
-            not refresh
-            and cached is not None
-            and requested_at - cached["built_at"] < self._portfolio_ttl
-        ):
+        if cached is not None and requested_at - cached["built_at"] < max_age:
             return cached
 
         with self._portfolio_lock:
             cached = self._portfolio_cache.get(view)
             now = datetime.now(timezone.utc)
             if cached is not None and (
-                (not refresh and now - cached["built_at"] < self._portfolio_ttl)
+                now - cached["built_at"] < max_age
                 or (refresh and cached["built_at"] >= requested_at)
             ):
                 return cached
@@ -1273,12 +1280,70 @@ class KnowledgeGraphReadService:
             metadata={"count": len(entries)},
         )
 
-    def set_field_authority(self, edits: Mapping[str, str]) -> ReadResult:
+    def known_field_ids(self) -> set[str]:
+        """Return the field ids a settings edit may name.
+
+        The ids of the active release's contract plus the seeded field set
+        (the same rows the Field Sources page lists); only the seed set when
+        no release is active yet.
+
+        Returns:
+            Upper-case field ids.
+        """
+
+        active = self.repository.get_release(as_of=None)
+        contracts = (
+            self.repository.get_contracts(active["contract_hash"]) if active else []
+        )
+        ids = {
+            field_authority.normalize_field_id(contract.get("field_id"))
+            for contract in contracts
+            if contract.get("field_id")
+        }
+        return ids | {field_authority.normalize_field_id(item) for item in field_authority.SEED}
+
+    def validated_field_edits(self, edits: Mapping[str, Any]) -> dict[str, Any]:
+        """Check a settings edit batch before anything is written.
+
+        Every id must have the ``F`` + three digits shape and be a known field
+        (:meth:`known_field_ids`), and a batch holds at most
+        ``MAX_FIELD_EDITS`` entries (findings #29 and #30: fictitious critical
+        ids and unbounded batches).
+
+        Args:
+            edits: field_id -> new value, as sent by the caller.
+
+        Returns:
+            The edits keyed by normalized (upper-case) field id.
+
+        Raises:
+            ValueError: Empty, too large, malformed or unknown ids.
+        """
+
+        if not edits:
+            raise ValueError("At least one field edit is required")
+        if len(edits) > MAX_FIELD_EDITS:
+            raise ValueError(f"At most {MAX_FIELD_EDITS} field edits are allowed per request")
+        known = self.known_field_ids()
+        normalized: dict[str, Any] = {}
+        for field_id, value in edits.items():
+            fid = field_authority.normalize_field_id(field_id)
+            if not _FIELD_ID_RE.fullmatch(fid):
+                raise ValueError(f"Invalid field id: {str(field_id)[:16]!r}")
+            if fid not in known:
+                raise ValueError(f"Unknown field id: {fid}")
+            normalized[fid] = value
+        return normalized
+
+    def set_field_authority(
+        self, edits: Mapping[str, str], updated_by: str | None = None
+    ) -> ReadResult:
         """Persist authoritative-source edits and invalidate cached snapshots.
 
         Args:
             edits: field_id -> source (``SAP``/``LABEL``). Validated by the
                 repository; an invalid value raises before any row is written.
+            updated_by: User id of the editor, stored for audit attribution.
 
         Returns:
             ``{updated: n}`` under ``data``.
@@ -1287,20 +1352,22 @@ class KnowledgeGraphReadService:
             ValueError: If ``edits`` is empty or contains a bad field/source.
         """
 
-        if not edits:
-            raise ValueError("At least one field edit is required")
-        updated = self.repository.set_field_authority(edits)
+        edits = self.validated_field_edits(edits)
+        updated = self.repository.set_field_authority(edits, updated_by=updated_by)
         # The authoritative portfolio snapshot depends on this policy; drop all
         # cached views so the next read reflects the change.
         self.clear_portfolio_cache()
         return ReadResult(data={"updated": updated}, metadata={"updated": updated})
 
-    def set_field_criticality(self, edits: Mapping[str, str]) -> ReadResult:
+    def set_field_criticality(
+        self, edits: Mapping[str, str], updated_by: str | None = None
+    ) -> ReadResult:
         """Persist criticality edits and invalidate the cached readiness policy.
 
         Args:
             edits: field_id -> level (``NONE``/``MODEL``/``VARIANT``). Validated
                 by the repository; an invalid value raises before any write.
+            updated_by: User id of the editor, stored for audit attribution.
 
         Returns:
             ``{updated: n}`` under ``data``.
@@ -1309,21 +1376,23 @@ class KnowledgeGraphReadService:
             ValueError: If ``edits`` is empty or contains a bad field/level.
         """
 
-        if not edits:
-            raise ValueError("At least one field edit is required")
-        updated = self.repository.set_field_criticality(edits)
+        edits = self.validated_field_edits(edits)
+        updated = self.repository.set_field_criticality(edits, updated_by=updated_by)
         # Criticality drives readiness at product and portfolio grain: drop the
         # cached effective policy and every portfolio snapshot.
         self.clear_field_policy_cache()
         return ReadResult(data={"updated": updated}, metadata={"updated": updated})
 
-    def set_field_not_applicable(self, edits: Mapping[str, bool]) -> ReadResult:
+    def set_field_not_applicable(
+        self, edits: Mapping[str, bool], updated_by: str | None = None
+    ) -> ReadResult:
         """Persist "empty is not applicable" edits and invalidate cached policy.
 
         Args:
             edits: field_id -> flag. ``True`` reports an empty value as
                 ``NOT_APPLICABLE`` instead of a gap. Validated by the
                 repository before any write.
+            updated_by: User id of the editor, stored for audit attribution.
 
         Returns:
             ``{updated: n}`` under ``data``.
@@ -1332,9 +1401,10 @@ class KnowledgeGraphReadService:
             ValueError: If ``edits`` is empty or contains a bad field/flag.
         """
 
-        if not edits:
-            raise ValueError("At least one field edit is required")
-        updated = self.repository.set_field_not_applicable(edits)
+        edits = self.validated_field_edits(edits)
+        updated = self.repository.set_field_not_applicable(
+            edits, updated_by=updated_by
+        )
         # The flag changes gap counts at product and portfolio grain, exactly
         # like a criticality edit.
         self.clear_field_policy_cache()
@@ -1840,6 +1910,29 @@ def _validate_variant_id(variant_id: str) -> str:
     value = _validate_product_identifier(variant_id)
     if len(value) != 16:
         raise ValueError("Variant identifier must contain exactly 16 digits")
+    return value
+
+
+def _validate_variant_of(model_id: str, variant_id: str) -> str:
+    """Validate a 16-digit variant id that belongs to the 13-digit model.
+
+    A variant's first 13 digits are its model id; a variant of another model
+    would mix that product's data into this one (finding #7).
+
+    Args:
+        model_id: Validated 13-digit model id.
+        variant_id: Requested variant id.
+
+    Returns:
+        The validated variant id.
+
+    Raises:
+        ValueError: Wrong shape, or the variant belongs to another model.
+    """
+
+    value = _validate_variant_id(variant_id)
+    if not value.startswith(model_id):
+        raise ValueError("Variant identifier does not belong to the requested model")
     return value
 
 

@@ -1,0 +1,18 @@
+{
+  "xsappname": "textile-dpp",
+  "tenant-mode": "dedicated",
+  "description": "textile-dpp: sign-in and access role",
+  "scopes": [
+    { "name": "$XSAPPNAME.User", "description": "Access the application" }
+  ],
+  "role-templates": [
+    { "name": "User", "description": "Standard application user", "scope-references": ["$XSAPPNAME.User"] }
+  ],
+  "role-collections": [
+    { "name": "textile-dpp_User", "description": "Users allowed to sign in to textile-dpp", "role-template-references": ["$XSAPPNAME.User"] }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": ["https://*.cfapps.eu10-005.hana.ondemand.com/**"]
+  }
+}

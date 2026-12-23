@@ -1,0 +1,55 @@
+{
+  "target": {
+    "api": "https://api.cf.eu10-005.hana.ondemand.com",
+    "org": "",
+    "space": ""
+  },
+  "services": {
+    "aicore": {
+      "name": "aicore",
+      "label": "aicore",
+      "key": "textile-dpp-local-aicore",
+      "local": true
+    },
+    "hana": {
+      "name": "textile-dpp-hana",
+      "label": "user-provided",
+      "tags": [
+        "hana"
+      ],
+      "local": true
+    },
+    "xsuaa": {
+      "name": "textile-dpp-xsuaa",
+      "label": "xsuaa",
+      "local": false,
+      "deployments": [
+        "private"
+      ]
+    },
+    "usage-salt": {
+      "name": "textile-dpp-usage-salt",
+      "label": "user-provided",
+      "tags": [
+        "usage-salt"
+      ],
+      "local": false
+    },
+    "cloud-logging": {
+      "name": "Cloud Logging",
+      "label": "cloud-logging",
+      "local": false
+    },
+    "public-proxy": {
+      "name": "textile-dpp-public-proxy",
+      "label": "user-provided",
+      "tags": [
+        "textile-dpp-public-proxy"
+      ],
+      "local": false,
+      "deployments": [
+        "public"
+      ]
+    }
+  }
+}

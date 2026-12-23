@@ -7,7 +7,6 @@ depend on these field names.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -16,17 +15,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
+from app.integrations.service_bindings import (
+    BindingConfigurationError,
+    get_service_credentials,
+)
 from app.observability.usage_sink import dispatch_usage_event
 
-USER_ID_HEADERS = (
-    "x-client-user-id",
-    "x-user-id",
-    "x-forwarded-user",
-    "x-authenticated-user",
-)
-
-JWT_IDENTITY_CLAIMS = ("user_name", "email", "user_uuid", "sub")
-
+# Tag of the user-provided service holding {"salt": "<random hex>"}.
+USAGE_SALT_KIND = "usage-salt"
 
 @dataclass(frozen=True)
 class TokenUsage:
@@ -72,26 +68,41 @@ def _vcap_application() -> dict[str, Any]:
         return {}
 
 
+def _usage_hash_salt() -> str:
+    """Return the salt for hashing user ids from the ``usage-salt`` binding.
+
+    The salt is a random value held by a user-provided service tagged
+    ``usage-salt`` (key ``salt``), created by
+    ``scripts/setup_local_bindings.py usage-salt`` and bound to both API
+    deployments, so hashes stay stable across restarts and deployments. It is
+    never set as an environment variable. Without a binding (local runs and
+    tests) the salt is empty.
+
+    Returns:
+        The salt string, or ``""`` when the binding is absent or invalid.
+    """
+    try:
+        credentials = get_service_credentials(USAGE_SALT_KIND)
+    except BindingConfigurationError:
+        return ""
+    salt = (credentials or {}).get("salt")
+    return salt if isinstance(salt, str) else ""
+
+
 def _hash_user(user_id: Optional[str]) -> Optional[str]:
-    """Return a salted, non-reversible user hash for logging."""
+    """Return a salted, non-reversible user hash for logging.
+
+    Args:
+        user_id: Validated user id, or None.
+
+    Returns:
+        The first 24 hex characters of ``sha256(salt:user_id)``, or None.
+    """
     if not user_id:
         return None
 
-    salt = os.getenv("LOG_USER_HASH_SALT", "")
-    value = f"{salt}:{user_id}".encode("utf-8")
+    value = f"{_usage_hash_salt()}:{user_id}".encode("utf-8")
     return hashlib.sha256(value).hexdigest()[:24]
-
-
-def _decode_jwt_payload(token: str) -> dict[str, Any]:
-    """Decode a JWT payload without validating it for identity logging only."""
-    try:
-        payload = token.split(".")[1]
-        padded = payload + "=" * (-len(payload) % 4)
-        decoded = base64.urlsafe_b64decode(padded.encode("utf-8"))
-        parsed = json.loads(decoded.decode("utf-8"))
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception:
-        return {}
 
 
 def _read_value(source: Any, key: str) -> Any:
@@ -363,27 +374,23 @@ def usage_dict_from_tokens(usage: TokenUsage) -> dict[str, int]:
 
 
 def extract_user_id_from_request(request: Any) -> Optional[str]:
-    """Extract a stable logging identity from request headers or JWT claims.
+    """Return the validated caller identity for usage logging.
 
-    JWT payload decoding here is used only to extract a logging identity from an
-    already authenticated request. It must not be used for authorization.
+    The identity comes only from ``request.state.user``, which
+    :func:`app.security.require_user` sets after validating the XSUAA token
+    (or to the fixed ``local-developer`` / ``public`` user). Client headers
+    such as ``X-User-Id`` and unverified JWT payloads are never trusted.
+
+    Args:
+        request: FastAPI/Starlette request, or any object with ``state``.
+
+    Returns:
+        The user id, or None when no authenticated user is attached.
     """
-    headers = getattr(request, "headers", {}) or {}
-
-    for header in USER_ID_HEADERS:
-        value = headers.get(header)
-        if value:
-            return str(value)
-
-    authorization = headers.get("authorization") or headers.get("Authorization")
-    if authorization and str(authorization).lower().startswith("bearer "):
-        claims = _decode_jwt_payload(str(authorization).split(" ", 1)[1].strip())
-        for claim in JWT_IDENTITY_CLAIMS:
-            value = claims.get(claim)
-            if value:
-                return str(value)
-
-    return None
+    state = getattr(request, "state", None)
+    user = getattr(state, "user", None) if state is not None else None
+    user_id = getattr(user, "user_id", None)
+    return str(user_id) if user_id else None
 
 
 def extract_client_host_from_request(request: Any) -> Optional[str]:

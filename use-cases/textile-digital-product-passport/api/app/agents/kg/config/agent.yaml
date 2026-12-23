@@ -14,7 +14,8 @@ model:
   provider: openai
   name: gpt-6-luna
   reasoning_effort: medium
-  max_tokens: null
+  # Output cap per model turn, reasoning tokens included (finding #43).
+  max_tokens: 16000
   use_responses_api: true
 
 # Sonnet is used only when the primary model exhausts its provider retries and
@@ -23,6 +24,7 @@ model:
 fallback_model:
   provider: claude
   name: anthropic--claude-4.6-sonnet
+  max_tokens: 8000
 
 skills:
   directory: ../agent_skills
@@ -35,5 +37,13 @@ memory:
   enabled: true
   table_name: DPP_KG_AGENT_MEMORY
   max_messages: 40
+  # Conversations not updated for this many days are deleted (start + hourly).
+  retention_days: 30
 
-recursion_limit: 50
+# Budget of one invocation (finding #43). The tools allow at most five
+# knowledge-graph calls; with skill loads and the final answer, 24 LangGraph
+# steps leave room for about ten model/tool rounds.
+recursion_limit: 24
+invocation_timeout_seconds: 120
+# Concurrent invocations per API instance; further requests get 429 (finding #12).
+max_concurrent_invocations: 4

@@ -42,6 +42,7 @@ _JOB_COLUMNS = (
     "CREATED_AT",
     "STARTED_AT",
     "FINISHED_AT",
+    "REQUESTED_BY",
 )
 
 
@@ -56,6 +57,7 @@ class ExportJobRepository(ImportRepository):
         envelope: bool,
         include_missing: bool,
         model_ids: list[str] | None,
+        requested_by: str | None = None,
     ) -> dict[str, Any]:
         """Insert one queued batch-export job.
 
@@ -66,6 +68,9 @@ class ExportJobRepository(ImportRepository):
             include_missing: Whether non-AVAILABLE fields are included.
             model_ids: Explicit product-model ids to export, or ``None`` to
                 export the whole database (resolved at run time).
+            requested_by: User id that requested the job (XSUAA logon name,
+                ``local-developer``, ``public`` or ``cli``); used for the
+                owner check on reads and for audit attribution.
 
         Returns:
             The persisted queued job row.
@@ -79,8 +84,8 @@ class ExportJobRepository(ImportRepository):
                     """
                     INSERT INTO "DPP_KG_EXPORT_JOB"
                       ("JOB_ID", "STATUS", "VIEW_KIND", "ENVELOPE",
-                       "INCLUDE_MISSING", "MODEL_IDS_JSON")
-                    VALUES (?, ?, ?, ?, ?, ?)
+                       "INCLUDE_MISSING", "MODEL_IDS_JSON", "REQUESTED_BY")
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job_id,
@@ -89,6 +94,7 @@ class ExportJobRepository(ImportRepository):
                         1 if envelope else 0,
                         1 if include_missing else 0,
                         model_ids_json,
+                        requested_by,
                     ),
                 )
                 connection.commit()
@@ -230,6 +236,35 @@ class ExportJobRepository(ImportRepository):
             finally:
                 cursor.close()
 
+    def count_active_export_jobs(self, window_seconds: int = 3600) -> int:
+        """Count batch exports that are queued or running.
+
+        Only jobs created within ``window_seconds`` count, so a job left
+        ``RUNNING`` by a crashed worker cannot block exports forever.
+
+        Args:
+            window_seconds: Age limit of the counted jobs.
+
+        Returns:
+            Number of ``QUEUED`` or ``RUNNING`` export jobs in the window.
+        """
+
+        with self.connection() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT COUNT(*) FROM "DPP_KG_EXPORT_JOB"
+                    WHERE "STATUS" IN ('QUEUED', 'RUNNING')
+                      AND "CREATED_AT" > ADD_SECONDS(CURRENT_UTCTIMESTAMP, ?)
+                    """,
+                    (-window_seconds,),
+                )
+                row = cursor.fetchone()
+                return int(row[0]) if row else 0
+            finally:
+                cursor.close()
+
     def get_export_job(self, job_id: str) -> dict[str, Any]:
         """Return one batch-export job as a lower-cased-column dict.
 
@@ -304,6 +339,9 @@ class ExportJobRepository(ImportRepository):
                 model_ids = None
         return {
             "job_id": str(values["JOB_ID"]),
+            "requested_by": (
+                None if values["REQUESTED_BY"] is None else str(values["REQUESTED_BY"])
+            ),
             "status": str(values["STATUS"]),
             "view": str(values["VIEW_KIND"]),
             "envelope": bool(values["ENVELOPE"]),

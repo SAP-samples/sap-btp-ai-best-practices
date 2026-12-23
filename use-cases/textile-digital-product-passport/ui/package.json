@@ -19,9 +19,13 @@
     "@ui5/webcomponents-icons-business-suite": "^2.12.0",
     "@ui5/webcomponents-icons-tnt": "^2.12.0",
     "chart.js": "^4.5.0",
-    "marked": "^12.0.0",
     "dayjs": "^1.11.11",
+    "dompurify": "^3.5.2",
+    "marked": "^12.0.0",
     "page": "^1.11.6",
     "vite": "^7.0.4"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
   }
 }

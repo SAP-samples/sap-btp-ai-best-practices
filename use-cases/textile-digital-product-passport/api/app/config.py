@@ -1,4 +1,10 @@
-"""Application configuration for the DPP knowledge-graph backend."""
+"""Application configuration for the DPP knowledge-graph backend.
+
+Only non-secret settings live here (models, limits, IRIs, CORS origin). Every
+credential (SAP HANA, SAP AI Core, XSUAA) comes from Cloud Foundry service
+bindings, read by :mod:`app.integrations.service_bindings` (``VCAP_SERVICES``
+on Cloud Foundry, ``vcap-local.json`` on a laptop). See docs/service-bindings.md.
+"""
 
 from __future__ import annotations
 
@@ -10,24 +16,32 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from app.integrations.service_bindings import (
+    BindingConfigurationError,
+    get_hana_credentials,
+)
+
 API_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_DOCUMENT_PROCESSING_MODEL = "gpt-6.1-sol"
 
-# Load the project-local API environment before any SAP client is constructed.
-# Cloud Foundry/system variables keep precedence over values from this file.
+# Load the project-local API environment (non-secret settings such as
+# AICORE_RESOURCE_GROUP, AUTH_MODE and model names) before any SAP client is
+# constructed. Cloud Foundry/system variables keep precedence over this file.
 load_dotenv(API_DIR / ".env", override=False)
 
 
-# A HANA_SCHEMA value must be a plain (unquoted-style) identifier: it is embedded in
-# SET SCHEMA / CREATE SCHEMA statements, which cannot take bind parameters.
+# The HANA binding's optional "schema" must be a plain (unquoted-style)
+# identifier: it is embedded in SET SCHEMA / CREATE SCHEMA statements, which
+# cannot take bind parameters.
 _SCHEMA_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _optional_schema(raw: str | None) -> str | None:
-    """Validate the optional HANA_SCHEMA override.
+def optional_schema_name(raw: str | None) -> str | None:
+    """Validate the optional application schema of the HANA binding.
 
     Args:
-        raw: Raw environment value; ``None`` or blank means "no override".
+        raw: The binding's ``schema`` value; ``None`` or blank means "no
+            override".
 
     Returns:
         The schema name, or ``None`` to keep the login user's own schema.
@@ -41,27 +55,10 @@ def _optional_schema(raw: str | None) -> str | None:
         return None
     if not _SCHEMA_NAME_RE.fullmatch(value):
         raise ValueError(
-            "HANA_SCHEMA must contain only letters, digits and underscores "
+            "The HANA binding schema must contain only letters, digits and underscores "
             "and must not start with a digit"
         )
     return value
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    """Return an environment variable parsed as a boolean.
-
-    Args:
-        name: Environment-variable name.
-        default: Value used when the variable is absent.
-
-    Returns:
-        Parsed boolean value.
-    """
-
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -70,16 +67,7 @@ class Settings:
 
     Attributes:
         app_env: Runtime environment label.
-        api_key: Shared API key protecting internal POC endpoints.
         allowed_origin: Optional browser origin allowed by CORS.
-        hana_address: SAP HANA host.
-        hana_port: SAP HANA port.
-        hana_user: SAP HANA technical user.
-        hana_password: SAP HANA technical-user password.
-        hana_encrypt: Whether the HANA connection uses encryption.
-        hana_schema: Optional schema the application works in. ``None`` keeps
-            the login user's own schema; otherwise the schema is created when
-            missing and selected on every connection.
         upload_max_bytes: Maximum combined multipart upload size.
         kg_base_iri: Base IRI for knowledge-graph resources and named graphs.
         document_processing_model: SAP Gen AI Hub model used for document extraction.
@@ -93,16 +81,13 @@ class Settings:
             parallel; further uploads queue until a slot frees.
         export_batch_workers: Maximum products assembled in parallel during a
             batch DPP export; further products queue until a worker frees.
+        sparql_timeout_seconds: Statement timeout of read-only SPARQL queries
+            (assistant and readiness reads); graph loads are not limited.
+        quality_pdf_max_bytes: Maximum size of one quality-report PDF upload.
     """
 
     app_env: str
-    api_key: str | None
     allowed_origin: str | None
-    hana_address: str | None
-    hana_port: int
-    hana_user: str | None
-    hana_password: str | None
-    hana_encrypt: bool
     upload_max_bytes: int
     kg_base_iri: str
     document_processing_model: str
@@ -110,24 +95,28 @@ class Settings:
     sparql_batch_size: int
     quality_report_batch_size: int = 4
     export_batch_workers: int = 8
+    sparql_timeout_seconds: int = 60
+    quality_pdf_max_bytes: int = 15 * 1024 * 1024
     kg_agent_provider: str | None = None
     kg_agent_model: str | None = None
     kg_agent_fallback_provider: str | None = None
     kg_agent_fallback_model: str | None = None
-    hana_schema: str | None = None
 
     @property
     def hana_configured(self) -> bool:
-        """Return whether all required HANA credentials are configured."""
+        """Return whether a valid HANA service binding is available.
 
-        return all(
-            (
-                self.hana_address,
-                self.hana_port,
-                self.hana_user,
-                self.hana_password,
-            )
-        )
+        Returns:
+            True when :func:`get_hana_credentials` finds exactly one valid
+            ``hana`` binding (Cloud Foundry ``VCAP_SERVICES`` or the local
+            ``vcap-local.json``), False otherwise.
+        """
+
+        try:
+            get_hana_credentials()
+        except BindingConfigurationError:
+            return False
+        return True
 
 
 @lru_cache(maxsize=1)
@@ -147,16 +136,15 @@ def get_settings() -> Settings:
     export_batch_workers = int(os.getenv("EXPORT_BATCH_WORKERS", "8"))
     if export_batch_workers < 1:
         raise ValueError("EXPORT_BATCH_WORKERS must be positive")
+    sparql_timeout_seconds = int(os.getenv("KG_SPARQL_TIMEOUT_SECONDS", "60"))
+    if sparql_timeout_seconds < 1:
+        raise ValueError("KG_SPARQL_TIMEOUT_SECONDS must be positive")
+    quality_pdf_max_bytes = int(os.getenv("QUALITY_PDF_MAX_BYTES", str(15 * 1024 * 1024)))
+    if quality_pdf_max_bytes < 1:
+        raise ValueError("QUALITY_PDF_MAX_BYTES must be positive")
     return Settings(
         app_env=os.getenv("APP_ENV", "development"),
-        api_key=os.getenv("API_KEY"),
         allowed_origin=os.getenv("ALLOWED_ORIGIN"),
-        hana_address=os.getenv("HANA_ADDRESS"),
-        hana_port=int(os.getenv("HANA_PORT", "443")),
-        hana_user=os.getenv("HANA_USER"),
-        hana_password=os.getenv("HANA_PASSWORD"),
-        hana_encrypt=_env_bool("HANA_ENCRYPT", True),
-        hana_schema=_optional_schema(os.getenv("HANA_SCHEMA")),
         upload_max_bytes=upload_max_bytes,
         kg_base_iri=os.getenv("KG_BASE_IRI", "urn:dpp:kg:").rstrip("/#"),
         document_processing_model=os.getenv(
@@ -166,6 +154,8 @@ def get_settings() -> Settings:
         sparql_batch_size=int(os.getenv("KG_SPARQL_BATCH_SIZE", "400")),
         quality_report_batch_size=quality_report_batch_size,
         export_batch_workers=export_batch_workers,
+        sparql_timeout_seconds=sparql_timeout_seconds,
+        quality_pdf_max_bytes=quality_pdf_max_bytes,
         kg_agent_provider=(os.getenv("KG_AGENT_PROVIDER") or "").strip()
         or None,
         kg_agent_model=(os.getenv("KG_AGENT_MODEL") or "").strip() or None,

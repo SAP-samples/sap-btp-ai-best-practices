@@ -22,7 +22,7 @@ test("rejects invalid rolling ranges", () => {
   assert.throws(() => buildUsageDateRange(1, "hour", NOW), /Unsupported/);
 });
 
-test("reset accepts an authenticated HTTP 204 response", async () => {
+test("reset accepts an HTTP 204 response without sending a key", async () => {
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -38,5 +38,6 @@ test("reset accepts an authenticated HTTP 204 response", async () => {
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].options.method, "DELETE");
-  assert.ok("X-API-Key" in calls[0].options.headers);
+  assert.ok(!("X-API-Key" in calls[0].options.headers));
+  assert.equal(calls[0].options.headers["X-Requested-With"], "XMLHttpRequest");
 });

@@ -99,7 +99,12 @@ class KGAgentInvocationRequest(BaseModel):
 
 
 class KGAgentStep(BaseModel):
-    """Describe one ordered knowledge-graph tool attempt."""
+    """Describe one ordered knowledge-graph tool attempt, as returned to callers.
+
+    The raw tool ``request`` and ``result`` payloads stay inside the service
+    (benchmarks and logs use them); the API returns only the tool, purpose,
+    status, the generated query, evidence, sources, warnings and errors.
+    """
 
     tool: Literal[
         "resolve_product_identifier",
@@ -115,9 +120,7 @@ class KGAgentStep(BaseModel):
     purpose: str
     status: Literal["success", "error"]
     query: str | None = None
-    request: dict[str, Any] = Field(default_factory=dict)
     pagination: dict[str, Any] | None = None
-    result: dict[str, Any] | None = None
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     sources: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -126,12 +129,14 @@ class KGAgentStep(BaseModel):
 
 
 class KGAgentInvocationResponse(BaseModel):
-    """Return a grounded agent answer and its ordered evidence trace."""
+    """Return a grounded agent answer and its ordered evidence trace.
+
+    The named-graph scope of the active release is internal and not returned.
+    """
 
     answer: str
     sparql: str | None = None
     evidence: list[dict[str, Any]] = Field(default_factory=list)
-    graph_scope: list[str] = Field(default_factory=list)
     sources: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     context_id: UUID

@@ -89,6 +89,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         CREATE COLUMN TABLE "DPP_KG_AGENT_MEMORY" (
           "CONTEXT_ID" NVARCHAR(36) NOT NULL,
           "MESSAGES" NCLOB NOT NULL,
+          "OWNER_ID" NVARCHAR(256),
           "UPDATED_AT" TIMESTAMP DEFAULT CURRENT_UTCTIMESTAMP NOT NULL,
           PRIMARY KEY ("CONTEXT_ID")
         )
@@ -97,6 +98,11 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "CONTEXT_ID": "NVARCHAR",
             "MESSAGES": "NCLOB",
             "UPDATED_AT": "TIMESTAMP",
+            "OWNER_ID": "NVARCHAR",
+        },
+        # Owner of the conversation (XSUAA user id); other users get 404. Added in place.
+        additive_columns={
+            "OWNER_ID": '"OWNER_ID" NVARCHAR(256)',
         },
     ),
     TableSpec(
@@ -131,6 +137,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
           "ONTOLOGY_GRAPH_IRI" NVARCHAR(500),
           "DATA_GRAPH_IRI" NVARCHAR(500),
           "PROVENANCE_GRAPH_IRI" NVARCHAR(500),
+          "REQUESTED_BY" NVARCHAR(256),
           "ERROR_MESSAGE" NCLOB,
           PRIMARY KEY ("IMPORT_ID")
         )
@@ -154,6 +161,11 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "DATA_GRAPH_IRI": "NVARCHAR",
             "PROVENANCE_GRAPH_IRI": "NVARCHAR",
             "ERROR_MESSAGE": "NCLOB",
+            "REQUESTED_BY": "NVARCHAR",
+        },
+        # Audit attribution (XSUAA user id): nullable, added in place on deployed landscapes.
+        additive_columns={
+            "REQUESTED_BY": '"REQUESTED_BY" NVARCHAR(256)',
         },
     ),
     TableSpec(
@@ -478,6 +490,9 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
           "ERROR_MESSAGE" NCLOB,
           "EXTRACTED_REPORT_JSON" NCLOB,
           "RESOLUTION_JSON" NCLOB,
+          "REQUESTED_BY" NVARCHAR(256),
+          "REVIEWED_BY" NVARCHAR(256),
+          "REVIEWED_AT" TIMESTAMP,
           "CREATED_AT" TIMESTAMP DEFAULT CURRENT_UTCTIMESTAMP NOT NULL,
           "STARTED_AT" TIMESTAMP,
           "FINISHED_AT" TIMESTAMP,
@@ -509,12 +524,18 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "CREATED_AT": "TIMESTAMP",
             "STARTED_AT": "TIMESTAMP",
             "FINISHED_AT": "TIMESTAMP",
+            "REQUESTED_BY": "NVARCHAR",
+            "REVIEWED_BY": "NVARCHAR",
+            "REVIEWED_AT": "TIMESTAMP",
         },
         # Ship the draft/confirm columns to already-deployed landscapes without
         # a manual migration; both are nullable NCLOB, safe to add in place.
         additive_columns={
             "EXTRACTED_REPORT_JSON": '"EXTRACTED_REPORT_JSON" NCLOB',
             "RESOLUTION_JSON": '"RESOLUTION_JSON" NCLOB',
+            "REQUESTED_BY": '"REQUESTED_BY" NVARCHAR(256)',
+            "REVIEWED_BY": '"REVIEWED_BY" NVARCHAR(256)',
+            "REVIEWED_AT": '"REVIEWED_AT" TIMESTAMP',
         },
     ),
     TableSpec(
@@ -534,6 +555,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
           "ZIP_PATH" NVARCHAR(1000),
           "ZIP_FILENAME" NVARCHAR(500),
           "ERROR_MESSAGE" NCLOB,
+          "REQUESTED_BY" NVARCHAR(256),
           "CREATED_AT" TIMESTAMP DEFAULT CURRENT_UTCTIMESTAMP NOT NULL,
           "STARTED_AT" TIMESTAMP,
           "FINISHED_AT" TIMESTAMP,
@@ -557,6 +579,11 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "CREATED_AT": "TIMESTAMP",
             "STARTED_AT": "TIMESTAMP",
             "FINISHED_AT": "TIMESTAMP",
+            "REQUESTED_BY": "NVARCHAR",
+        },
+        # Audit attribution (XSUAA user id): nullable, added in place on deployed landscapes.
+        additive_columns={
+            "REQUESTED_BY": '"REQUESTED_BY" NVARCHAR(256)',
         },
     ),
     TableSpec(
@@ -566,6 +593,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
           "FIELD_ID" NVARCHAR(8) NOT NULL,
           "AUTHORITATIVE_SOURCE" NVARCHAR(10) NOT NULL,
           "SOURCE_COMMENT" NVARCHAR(500),
+          "UPDATED_BY" NVARCHAR(256),
           "UPDATED_AT" TIMESTAMP DEFAULT CURRENT_UTCTIMESTAMP NOT NULL,
           PRIMARY KEY ("FIELD_ID")
         )
@@ -575,6 +603,11 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "AUTHORITATIVE_SOURCE": "NVARCHAR",
             "SOURCE_COMMENT": "NVARCHAR",
             "UPDATED_AT": "TIMESTAMP",
+            "UPDATED_BY": "NVARCHAR",
+        },
+        # Audit attribution (XSUAA user id): nullable, added in place on deployed landscapes.
+        additive_columns={
+            "UPDATED_BY": '"UPDATED_BY" NVARCHAR(256)',
         },
     ),
     TableSpec(
@@ -584,6 +617,7 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
           "FIELD_ID" NVARCHAR(8) NOT NULL,
           "CRITICALITY" NVARCHAR(10) NOT NULL,
           "EMPTY_NOT_APPLICABLE" TINYINT DEFAULT 0 NOT NULL,
+          "UPDATED_BY" NVARCHAR(256),
           "UPDATED_AT" TIMESTAMP DEFAULT CURRENT_UTCTIMESTAMP NOT NULL,
           PRIMARY KEY ("FIELD_ID")
         )
@@ -593,11 +627,13 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             "CRITICALITY": "NVARCHAR",
             "EMPTY_NOT_APPLICABLE": "TINYINT",
             "UPDATED_AT": "TIMESTAMP",
+            "UPDATED_BY": "NVARCHAR",
         },
         # 1 = an empty value is "not applicable", not a gap. Added in place on
         # already-deployed landscapes; existing rows default to 0 (a gap).
         additive_columns={
             "EMPTY_NOT_APPLICABLE": '"EMPTY_NOT_APPLICABLE" TINYINT DEFAULT 0 NOT NULL',
+            "UPDATED_BY": '"UPDATED_BY" NVARCHAR(256)',
         },
     ),
     TableSpec(

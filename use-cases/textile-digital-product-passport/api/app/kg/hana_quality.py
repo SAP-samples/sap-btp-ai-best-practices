@@ -58,6 +58,9 @@ _JOB_COLUMNS = (
     "CREATED_AT",
     "STARTED_AT",
     "FINISHED_AT",
+    "REQUESTED_BY",
+    "REVIEWED_BY",
+    "REVIEWED_AT",
 )
 
 
@@ -71,6 +74,7 @@ class QualityRepository(GraphRepository):
         pdf_filename: str,
         pdf_sha256: str,
         mime_type: str | None = None,
+        requested_by: str | None = None,
     ) -> dict[str, Any]:
         """Insert one queued quality-report job.
 
@@ -79,6 +83,9 @@ class QualityRepository(GraphRepository):
             pdf_filename: Original PDF filename.
             pdf_sha256: SHA-256 of the uploaded PDF bytes.
             mime_type: Document MIME type, if known.
+            requested_by: User id that requested the job (XSUAA logon name,
+                ``local-developer``, ``public`` or ``cli``); used for the
+                owner check on reads and for audit attribution.
 
         Returns:
             The persisted queued job row.
@@ -91,8 +98,8 @@ class QualityRepository(GraphRepository):
                     """
                     INSERT INTO "DPP_KG_QUALITY_JOB"
                       ("JOB_ID", "STATUS", "PDF_FILENAME", "PDF_SHA256",
-                       "MIME_TYPE")
-                    VALUES (?, ?, ?, ?, ?)
+                       "MIME_TYPE", "REQUESTED_BY")
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job_id,
@@ -100,6 +107,7 @@ class QualityRepository(GraphRepository):
                         pdf_filename,
                         pdf_sha256,
                         mime_type,
+                        requested_by,
                     ),
                 )
                 connection.commit()
@@ -635,6 +643,38 @@ class QualityRepository(GraphRepository):
             finally:
                 cursor.close()
 
+    def record_quality_review(self, job_id: str, reviewed_by: str) -> None:
+        """Attribute the confirm/reject decision of a draft to a reviewer.
+
+        Args:
+            job_id: Quality-report job identifier.
+            reviewed_by: User id of the reviewer (XSUAA logon name, or the
+                fixed ``local-developer`` / ``public`` identity).
+
+        Raises:
+            KeyError: If the job does not exist.
+        """
+
+        with self.connection() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    UPDATE "DPP_KG_QUALITY_JOB"
+                    SET "REVIEWED_BY" = ?, "REVIEWED_AT" = CURRENT_UTCTIMESTAMP
+                    WHERE "JOB_ID" = ?
+                    """,
+                    (reviewed_by, job_id),
+                )
+                if cursor.rowcount == 0:
+                    raise KeyError(job_id)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+
     def get_quality_job(self, job_id: str) -> dict[str, Any]:
         """Return one quality job as a lower-cased-column dict.
 
@@ -663,6 +703,36 @@ class QualityRepository(GraphRepository):
                 if row is None:
                     raise KeyError(job_id)
                 return self._row_to_job(row)
+            finally:
+                cursor.close()
+
+    def count_pending_quality_jobs(self, window_seconds: int = 3600) -> int:
+        """Count quality jobs still waiting for or running their extraction.
+
+        Only jobs created within ``window_seconds`` count, so a job left in
+        ``RUNNING`` by a crashed worker cannot block new uploads forever (the
+        API start requeues those anyway).
+
+        Args:
+            window_seconds: Age limit of the counted jobs.
+
+        Returns:
+            Number of ``QUEUED`` or ``RUNNING`` jobs in the window.
+        """
+
+        with self.connection() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT COUNT(*) FROM "DPP_KG_QUALITY_JOB"
+                    WHERE "STATUS" IN ('QUEUED', 'RUNNING')
+                      AND "CREATED_AT" > ADD_SECONDS(CURRENT_UTCTIMESTAMP, ?)
+                    """,
+                    (-window_seconds,),
+                )
+                row = cursor.fetchone()
+                return int(row[0]) if row else 0
             finally:
                 cursor.close()
 
@@ -849,6 +919,9 @@ class QualityRepository(GraphRepository):
             "created_at": values["CREATED_AT"],
             "started_at": values["STARTED_AT"],
             "finished_at": values["FINISHED_AT"],
+            "requested_by": _opt_str(values["REQUESTED_BY"]),
+            "reviewed_by": _opt_str(values["REVIEWED_BY"]),
+            "reviewed_at": values["REVIEWED_AT"],
         }
 
 

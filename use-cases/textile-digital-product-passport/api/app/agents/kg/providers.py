@@ -9,6 +9,8 @@ from gen_ai_hub.proxy.langchain.google_genai import ChatGoogleGenerativeAI
 from gen_ai_hub.proxy.langchain.openai import ChatOpenAI as SAPChatOpenAI
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from app.integrations.ai_core import get_genai_proxy_client
+
 from .config import ModelSettings
 
 
@@ -41,12 +43,21 @@ def create_chat_model(settings: ModelSettings) -> BaseChatModel:
     content included, each turn carries its own reasoning and needs no
     server-side lookup.
 
+    Every wrapper receives the process-wide Gen AI Hub proxy client built from
+    the AI Core service binding, so no ``AICORE_*`` environment variable or
+    local SDK config file is ever consulted.
+
     Args:
         settings: Validated provider and model settings.
 
     Returns:
         LangChain-compatible SAP chat model.
+
+    Raises:
+        BindingConfigurationError: AI Core is not bound or the binding is invalid.
     """
+
+    proxy_client = get_genai_proxy_client()
 
     if settings.provider == "openai":
         options: dict[str, object] = {}
@@ -63,6 +74,7 @@ def create_chat_model(settings: ModelSettings) -> BaseChatModel:
         return ResponsesCompatibleChatOpenAI(
             proxy_model_name=settings.name,
             use_responses_api=settings.use_responses_api,
+            proxy_client=proxy_client,
             **options,
         )
 
@@ -70,9 +82,13 @@ def create_chat_model(settings: ModelSettings) -> BaseChatModel:
         options = {}
         if settings.max_tokens is not None:
             options["max_output_tokens"] = settings.max_tokens
-        return ChatGoogleGenerativeAI(model=settings.name, **options)
+        return ChatGoogleGenerativeAI(
+            model=settings.name, proxy_client=proxy_client, **options
+        )
 
     options = {}
     if settings.max_tokens is not None:
         options["max_tokens"] = settings.max_tokens
-    return ChatBedrockConverse(model_name=settings.name, **options)
+    return ChatBedrockConverse(
+        model_name=settings.name, proxy_client=proxy_client, **options
+    )

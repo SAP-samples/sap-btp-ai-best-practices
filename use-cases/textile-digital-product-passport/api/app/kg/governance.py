@@ -234,11 +234,36 @@ def model_ids(assertions: Iterable[FieldAssertion]) -> list[str]:
     )
 
 
-def belongs_to_model(subject_id: str, model_id: str) -> bool:
-    """Return whether a model or variant subject belongs to a product model."""
+# Product identifier shapes: 13-character models, 16-character variants whose
+# first 13 characters are the model id (digits, occasionally with a letter).
+MODEL_ID_LENGTH = 13
+VARIANT_ID_LENGTH = 16
 
-    return subject_id == model_id or (
-        subject_id.startswith(model_id) and len(subject_id) > len(model_id)
+
+def belongs_to_model(subject_id: str, model_id: str) -> bool:
+    """Return whether a model or variant subject belongs to a product model.
+
+    The subject is the model itself, or a 16-character variant of a
+    13-character model (the variant's first 13 characters). A prefix of any
+    other length is not a membership, so ids such as a 14-digit code are never
+    merged into a model (finding #46).
+
+    Args:
+        subject_id: Model or variant identifier of a fact.
+        model_id: Product model identifier.
+
+    Returns:
+        True for the model itself or one of its variants.
+    """
+
+    if subject_id == model_id:
+        return True
+    return (
+        len(model_id) == MODEL_ID_LENGTH
+        and len(subject_id) == VARIANT_ID_LENGTH
+        and model_id.isalnum()
+        and subject_id.isalnum()
+        and subject_id.startswith(model_id)
     )
 
 

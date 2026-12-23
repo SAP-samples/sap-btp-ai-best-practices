@@ -1,11 +1,11 @@
-/** Regression check for authenticated DPP downloads. */
+/** Regression check for DPP downloads through the API client. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { downloadDpp } from "../src/services/api.js";
 
-test("downloads through fetch with authentication and every export option", async () => {
+test("downloads through the API client with every export option and no key", async () => {
   const calls = [];
   const anchor = {
     clickCalled: false,
@@ -52,7 +52,9 @@ test("downloads through fetch with authentication and every export option", asyn
   assert.match(calls[0].url, /envelope=true/);
   assert.match(calls[0].url, /include_missing=true/);
   assert.match(calls[0].url, /download=true/);
-  assert.ok("X-API-Key" in calls[0].options.headers);
+  // No credential in the browser: only the AJAX marker for the approuter.
+  assert.equal(calls[0].options.headers["X-Requested-With"], "XMLHttpRequest");
+  assert.ok(!("X-API-Key" in calls[0].options.headers));
   assert.equal(anchor.download, "named-dpp.json");
   assert.equal(anchor.clickCalled, true);
   assert.equal(anchor.removeCalled, true);

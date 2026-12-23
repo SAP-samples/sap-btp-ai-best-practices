@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from app.kg.mapping.common import (
     CERTIFICATE_PERCENTAGE,
@@ -217,6 +217,62 @@ def _methods(items: Iterable[Any]) -> list[str]:
     return seen
 
 
+# Azo-arylamine verdicts that settle one substance (finding #15).
+_AZO_RESOLVED_VERDICTS = frozenset({"passed", "not_applicable"})
+
+
+def _is_not_detected(raw: str | None) -> bool:
+    """Return whether a raw chemical result explicitly reports no detection.
+
+    Unlike ``not _is_detected(raw)``, an empty result is not "not detected".
+    """
+
+    text = (raw or "").strip().casefold()
+    return bool(text) and (text in _NOT_DETECTED or text.startswith("<"))
+
+
+def _azo_state(item: Any) -> str:
+    """Classify one azo-arylamine result as failed, resolved or unresolved.
+
+    Resolved: verdict passed or not applicable, or no verdict (or
+    ``unknown``) with an explicit "not detected" result such as ``n.d.``.
+    Unresolved: not tested, not assessed, or no verdict with a detected or
+    missing result.
+    """
+
+    verdict = _plain(item.verdict)
+    if verdict == "failed":
+        return "failed"
+    if verdict in _AZO_RESOLVED_VERDICTS:
+        return "resolved"
+    if verdict in (None, "unknown") and _is_not_detected(item.value):
+        return "resolved"
+    return "unresolved"
+
+
+def azo_compliance(azo_tests: Sequence[Any]) -> str:
+    """Return the F034 value for a report's azo-arylamine results.
+
+    ``Non-compliant`` when any result failed; ``Compliant`` only when every
+    result is resolved (passed, not applicable, or reported as not detected);
+    otherwise ``Inconclusive``. Before, any report without a failure was
+    ``Compliant``, even when results were not tested or missing (finding
+    #15).
+
+    Args:
+        azo_tests: Chemical tests of the azo-arylamine family (at least one).
+
+    Returns:
+        ``Compliant``, ``Non-compliant`` or ``Inconclusive``.
+    """
+
+    states = {_azo_state(item) for item in azo_tests}
+    if "failed" in states:
+        return "Non-compliant"
+    if states == {"resolved"}:
+        return "Compliant"
+    return "Inconclusive"
+
 def derive_quality_fields(
     report: QualityReport,
     *,
@@ -312,12 +368,17 @@ def derive_quality_fields(
         if item.test_family == ChemicalTestFamily.azo_arylamines
     ]
     if azo:
-        failed = [item for item in azo if _plain(item.verdict) == "failed"]
         emit(
             "F034",
-            "Non-compliant" if failed else "Compliant",
+            azo_compliance(azo),
             substances_tested=len(azo),
-            substances_failed=[item.substance for item in failed],
+            substances_failed=[
+                item.substance for item in azo if _azo_state(item) == "failed"
+            ],
+            # Results that make F034 "Inconclusive", listed for reviewers.
+            substances_unresolved=[
+                item.substance for item in azo if _azo_state(item) == "unresolved"
+            ],
             methods=_methods(azo),
         )
 
